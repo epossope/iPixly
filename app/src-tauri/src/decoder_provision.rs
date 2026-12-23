@@ -1,10 +1,10 @@
 //! Optional end-user acquisition of the exact official LGPL release. This
-//! installer contains no decoder binary. No network request occurs at startup.
+//! installer contains no decoder binary. First start checks the pinned DLL and retrieves it if absent, without blocking the UI.
 use std::{fs::{self,OpenOptions},io::{Read,Write},path::{Path,PathBuf},sync::atomic::{AtomicBool,Ordering},time::Duration};
 use std::os::windows::fs::{MetadataExt,OpenOptionsExt};
 use sha2::{Digest,Sha256};
 use flate2::read::DeflateDecoder;
-use tauri::{AppHandle,Manager,WebviewWindow};
+use tauri::{AppHandle,Emitter,Manager,WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 const URL:&str="https://github.com/mpv-player/mpv/releases/download/v0.42.0/libmpv-v0.42.0-x86_64-w64-mingw32-lgpl.zip";
@@ -19,6 +19,7 @@ const OFFSET:usize=826_468;
 const COMPRESSED:usize=55_443_558;
 const DLL_NAME:&str="libmpv-2.dll";
 static ACTIVE:AtomicBool=AtomicBool::new(false);
+static BOOT_ATTEMPTED:AtomicBool=AtomicBool::new(false);
 type Result<T> = std::result::Result<T,String>;
 struct Busy;
 impl Busy {
@@ -95,13 +96,41 @@ async fn download()->Result<Vec<u8>>{
     Ok(bytes)
 }
 fn main_only(window:&WebviewWindow)->Result<()> {if window.label()!="main"{return Err("Main window required".into())} Ok(())}
+fn take_bootstrap_once(flag:&AtomicBool)->bool{
+    flag.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).is_ok()
+}
+fn status(app:&AppHandle,stage:&str){
+    let _=app.emit("decoder:bootstrap",stage);
+}
+async fn provision(app:AppHandle)->Result<bool>{
+    let _busy=Busy::enter()?;
+    status(&app,"checking");
+    let result=async {
+        // Existing DLL hashing is blocking IO: do it away from window startup.
+        // A changed/linked DLL is an error, never a reason to overwrite it.
+        let check=app.clone();
+        let present=tauri::async_runtime::spawn_blocking(move||installed(&bundle(&check)?))
+            .await.map_err(|_|"Decoder check interrupted")??;
+        if present{return Ok(true)}
+        status(&app,"downloading");
+        let bytes=download().await?;
+        let target=app.clone();
+        tauri::async_runtime::spawn_blocking(move||install(&target,bytes))
+            .await.map_err(|_|"Decoder installation interrupted")?
+    }.await;
+    status(&app,if matches!(&result,Ok(true)){"ready"}else{"unavailable"});
+    result
+}
+/// Once per process, after writable installation data is initialized.
+/// Network failure is nonfatal; the manual retry/ZIP flow remains available.
+pub(crate) fn start_bootstrap(app:AppHandle){
+    if !take_bootstrap_once(&BOOT_ATTEMPTED){return}
+    tauri::async_runtime::spawn(async move{let _=provision(app).await;});
+}
 #[tauri::command]
 pub async fn provision_official_decoder(app:AppHandle,window:WebviewWindow)->Result<bool>{
     main_only(&window)?;
-    let _busy=Busy::enter()?;
-    if installed(&bundle(&app)?)?{return Ok(true)}
-    let bytes=download().await?;
-    tauri::async_runtime::spawn_blocking(move||install(&app,bytes)).await.map_err(|_|"Decoder installation interrupted")?
+    provision(app).await
 }
 #[tauri::command]
 pub async fn provision_decoder_zip(app:AppHandle,window:WebviewWindow)->Result<bool>{
@@ -122,6 +151,15 @@ pub async fn provision_decoder_zip(app:AppHandle,window:WebviewWindow)->Result<b
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]fn bootstrap_gate_admits_one_attempt_without_disabling_manual_retry(){
+        let flag=AtomicBool::new(false);
+        assert!(take_bootstrap_once(&flag));
+        assert!(!take_bootstrap_once(&flag));
+        let active=Busy::enter().unwrap();
+        assert!(Busy::enter().is_err());
+        drop(active);
+        assert!(Busy::enter().is_ok());
+    }
     #[test]fn rejects_unpinned_archive_and_redirects(){assert!(check_zip(b"fake zip").is_err());for u in ["http://github.com/a","https://github.com.evil.test/a","https://user@github.com/a","https://github.com:444/a","https://localhost/"]{assert!(!allowed(&reqwest::Url::parse(u).unwrap()));}assert!(allowed(&reqwest::Url::parse(URL).unwrap()));assert!(allowed(&reqwest::Url::parse("https://release-assets.githubusercontent.com/a").unwrap()));}
     #[test]
     #[ignore="requires previously verified upstream ZIP on this development machine; no network or installation"]
