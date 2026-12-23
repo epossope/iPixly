@@ -7,9 +7,9 @@
 
 Бесплатная медиатека для Windows. Переносите фотографии, видео и Live Photo с iPhone на компьютер и храните оригиналы у себя, без облака.
 
-[![Скачать для Windows x64](docs/download-windows.svg)](https://github.com/epossope/iPixly/releases/download/v0.2.2/iPixly_0.2.2_x64-setup.exe)
+[![Скачать для Windows x64](docs/download-windows.svg)](https://github.com/epossope/iPixly/releases/download/v0.2.3/iPixly_0.2.3_x64-setup.exe)
 
-**Версия 0.2.2 · Windows 10/11, 64 бит · предварительный релиз**
+**Версия 0.2.3 · Windows 10/11, 64 бит · предварительный релиз**
 
 ### Что умеет iPixly
 

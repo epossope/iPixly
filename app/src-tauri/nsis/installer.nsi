@@ -362,10 +362,27 @@ LangString choowHowToInstall 0 ""
 ; namespace changes. No recursive removal is performed.
 !macro IPIXLY_DEFINE_PATH_CHECKS PREFIX
 Function ${PREFIX}CheckInstallAncestors
-  GetFullPathName $R0 "$INSTDIR"
+  ; NSIS GetFullPathName requires an existing path. Win32 normalization is
+  ; lexical and also supports a fresh directory before it is created.
+  StrCpy $R1 "$INSTDIR" 2 1
+  ${If} $R1 != ":\"
+    !insertmacro IPIXLY_REFUSE "Выберите обычную папку на локальном диске."
+  ${EndIf}
+  System::Call 'kernel32::GetFullPathNameW(w "$INSTDIR", i ${NSIS_MAX_STRLEN}, w .r0, p 0) i .r1'
+  ${If} $1 = 0
+  ${OrIf} $1 >= ${NSIS_MAX_STRLEN}
+    !insertmacro IPIXLY_REFUSE "Не удалось определить полный путь установки."
+  ${EndIf}
+  StrCpy $R0 $0
   StrCpy $R1 $R0 2 1
   ${If} $R1 != ":\"
     !insertmacro IPIXLY_REFUSE "Выберите обычную папку на локальном диске."
+  ${EndIf}
+  StrCpy $R2 $R0 3
+  System::Call 'kernel32::GetDriveTypeW(w "$R2") i .r7'
+  ${If} $7 != 2
+  ${AndIf} $7 != 3
+    !insertmacro IPIXLY_REFUSE "Выберите локальный или съёмный диск."
   ${EndIf}
   StrLen $R1 $R0
   ${If} $R1 <= 3
@@ -386,7 +403,7 @@ Function ${PREFIX}CheckInstallAncestors
       ${EndIf}
     ${Else}
       IntOp $R2 $8 & 0x410
-      ${If} $R2 != 0x10
+      ${If} $R2 <> 16
         !insertmacro IPIXLY_REFUSE "Папка установки или её родительская папка является ссылкой. Выберите обычную папку."
       ${EndIf}
       StrLen $R1 $R0
@@ -439,7 +456,7 @@ Function ${PREFIX}CheckPublicNoticeTargets
     Return
   ${EndIf}
   IntOp $R2 $8 & 0x410
-  ${If} $R2 != 0x10
+  ${If} $R2 <> 16
     !insertmacro IPIXLY_REFUSE "Папка лицензий является ссылкой или не является обычной папкой."
   ${EndIf}
   Push "$INSTDIR\public-notices\THIRD_PARTY_LICENSES.txt"
@@ -457,7 +474,7 @@ Function ${PREFIX}CheckDecoderTargets
     Return
   ${EndIf}
   IntOp $R2 $8 & 0x410
-  ${If} $R2 != 0x10
+  ${If} $R2 <> 16
     !insertmacro IPIXLY_REFUSE "Native decoder directory is linked or not an ordinary directory."
   ${EndIf}
   ; Installation rejects unexpected decoder entries; uninstallation preserves them.
