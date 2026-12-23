@@ -1,20 +1,32 @@
-# iPixly 0.2.1 — Windows photo archive (source preview)
+<h1><img src="app/src/brand/ipixly-mark.svg" width="44" height="44" alt="" align="middle"> iPixly</h1>
 
-iPixly is an open-source local photo/video archive for Windows. MIT covers project-owned source; other components retain their own licenses (see THIRD_PARTY_NOTICES.md). This is the reviewed source-only snapshot for the decoder-free public candidate; it contains no installer or native decoder binary. This snapshot includes the owner-selected iPixly branding and light/dark appearance, taskbar/tray branding, and explicit queue cancellation that retains verified originals and history.
+Бесплатная медиатека для Windows. Переносите фотографии, видео и Live Photo с iPhone на компьютер и храните оригиналы у себя, без облака.
 
-- Import from selected folders and trusted, unlocked iPhone through installed Apple device support. Keep originals in a separately selected archive, verify transferred sizes and SHA-256, deduplicate by content, and retain catalog/queue state.
-- Browse a local archive, albums, favorites and supported previews. Optional Apple metadata can preserve verified user albums and folder chains, supported media types, named-person metadata and recorded coordinates when the supported source schema and exact original identity are available. No local AI, face recognition, cloud upload, named-place inference, Apple Memories transfer or exact Apple sorting is promised. Live pairing depends on available verified resources.
-- LocalSend receiver on a trusted private LAN: explicitly Connect, enter the six-digit PIN on the phone, then transfer supported selected files. Admission closes after ten minutes; a previously approved active session can drain subject to inactivity/stop/network safeguards. Maximum 500 files, 16 GiB/file and 64 GiB/offer. iPhone needs a compatible LocalSend sender; Apple Wi-Fi diagnostics are separate and experimental, not full-library wireless sync.
-- App service data lives next to the executable in its writable data directory; originals use a separate user-selected location. Back up both before changing or upgrading installation. Cleanup tools are not permission to delete source originals.
+[![Скачать для Windows x64](docs/download-windows.svg)](https://github.com/epossope/iPixly/releases/download/v0.2.1/iPixly_0.2.1_x64-setup.exe)
 
-## Build for development
+**Версия 0.2.1 · Windows 10/11, 64 бит · предварительный релиз**
 
-Windows x64; Rust stable with MSVC tools, Node/pnpm, Microsoft WebView2 runtime. Official Apple support is needed for USB. From the root run pnpm --dir app install --frozen-lockfile, then pnpm --dir app build, then cargo build --locked -p ifoto-app --release. The binary target is ipixly.exe; internal Rust package and compatibility identifiers retain older names intentionally. The generated public installer uses scripts/build-public-release.ps1 and includes the aggregate third-party notices, not DLLs. First install toolchain and frontend dependencies, fetch locked Rust dependencies (cargo fetch --locked), and commit the source tree; the script intentionally runs with Cargo offline and refuses a dirty tracked tree. Installer acceptance remains separate. Its path checks refuse unexpected installation targets. Uninstall optionally removes verified app-owned service data only after explicit confirmation; archives/originals, legacy rollback data and unknown files remain. See docs/RELEASE_NOTES_0.2.1.md for the local candidate acceptance checklist. The canonical local candidate build is separate from this source-only review. The canonical decoder-free Windows installer successfully compiled; real-device and installation acceptance remain pending; the source-only tree does not distribute the DLL. No source-only snapshot build or physical-device/installer acceptance was performed for this export. Previous source-only snapshot testing does not validate this revision.
+### Что умеет iPixly
 
-## Optional native decoder (not included)
+- Импорт по USB и из папок, проверка файлов и защита от дубликатов.
+- Приём по Wi-Fi через LocalSend на iPhone.
+- Медиатека с датами, альбомами, избранным, фото и видео.
+- Светлая и тёмная темы, управление очередью и собственный выбор папки архива.
 
-The reviewed default decoder is pinned upstream libmpv v0.42.0 x86-64 LGPL variant. Download the exact archive yourself from https://github.com/mpv-player/mpv/releases/tag/v0.42.0 and run scripts/provision-native-decoder.ps1 -Archive <local ZIP path> to check pinned archive and DLL SHA-256 before extraction. Place the verified DLL in native-decoder next to the locally built executable/resource directory. The public bundle config intentionally excludes the DLL. When playback needs an unavailable decoder, iPixly offers explicit user-confirmed retrieval of the pinned official archive directly from GitHub, checks archive and DLL size/hash, and installs only the verified component; network or integrity failure leaves existing files intact. Manual local provisioning remains available. Source modifications for a compatible rebuild are allowed under applicable licenses. Optional FFmpeg/FFplay fallback requires explicitly configured trusted absolute executables via IFOTO_FFMPEG_EXE and IFOTO_FFPLAY_EXE. Without compatible local/system decoding, particular previews may be unavailable. No universal codec or playback guarantee.
+Для поддерживаемых версий iOS часть альбомов и метаданных переносится вместе с оригиналами. Полнота переноса и воспроизведение всех форматов пока не гарантированы.
 
-## Release and privacy
+### Как начать
 
-No decoder library, original media, runtime data, repository history, personal archive, credential store or packaged executable is included. The nine binary test fixtures are disposable synthetic inputs preserved from the previous reviewed source-only export. Do not use the disposable test key outside tests. This candidate requires fresh source-build/test and license/privacy review before external publication; any binary release with a decoder also requires exact corresponding-source and distribution compliance review. See SOURCE_REVIEW.md.
+1. Нажмите кнопку скачивания и запустите установщик. Он пока не подписан цифровой подписью: Windows может показать предупреждение.
+2. Выберите отдельную папку для хранения оригиналов. Для USB установите официальное приложение Apple Devices, если его ещё нет, разблокируйте iPhone и подтвердите доверие компьютеру.
+3. Выберите файлы и запустите импорт. Для Wi-Fi отправьте их через LocalSend и введите PIN, показанный iPixly.
+
+Если видео требует дополнительного декодера, программа предложит скачать бесплатный официальный компонент libmpv с вашего согласия. Он не включён в установщик.
+
+> Не удаляйте оригиналы с телефона, пока не убедитесь, что все нужные файлы перенесены. Перед обновлением сделайте отдельную резервную копию папки данных приложения.
+
+### Разработчикам
+
+Для сборки нужны Windows x64, Rust/MSVC, Node.js, pnpm и WebView2. Установите зависимости командами pnpm --dir app install --frozen-lockfile и cargo fetch --locked; затем соберите интерфейс (pnpm --dir app build) и приложение (cargo build --locked -p ifoto-app --release). Для установщика используется [скрипт публичной сборки](scripts/build-public-release.ps1), который не включает DLL декодера.
+
+[Все версии](https://github.com/epossope/iPixly/releases) · [Что нового в 0.2.1](docs/RELEASE_NOTES_0.2.1.md) · [Декодер](docs/NATIVE_DECODER.md) · [Лицензия MIT](LICENSE) · [Лицензии зависимостей](THIRD_PARTY_NOTICES.md)
