@@ -1,5 +1,6 @@
 <script lang="ts">
     import { onMount } from 'svelte';
+    import packageInfo from '../package.json';
     import Titlebar from './Titlebar.svelte';
     import AppMark from './AppMark.svelte';
     import logoLight from './brand/ipixly-logo-light.svg';
@@ -56,6 +57,58 @@
     let importing = false;
     let polling = false;
 
+    type UpdateInfo={version:string;tag:string;asset_name:string;size:number;sha256:string};
+    let updateInfo:UpdateInfo|null=null,downloadedUpdate:UpdateInfo|null=null;
+    let updateAction:'check'|'download'|'install'|null=null,updateNotice='',updateError='',updateDialog:HTMLDialogElement,updateDisposed=false,updateInstallStarted=false;
+    const currentVersion=packageInfo.version;
+    function newerVersion(version:string):boolean{
+        const parse=(v:string)=>/^\d+\.\d+\.\d+$/.test(v)?v.split(".").map(Number):[];
+        const a=parse(version),b=parse(currentVersion);
+        if(a.length!==3||b.length!==3||a.some(v=>!Number.isSafeInteger(v)))return false;
+        for(let i=0;i<3;i++){if(a[i]!==b[i])return a[i]>b[i]}
+        return false;
+    }
+    function sameUpdate(a:UpdateInfo|null,b:UpdateInfo|null){
+        return !!a&&!!b&&a.version===b.version&&a.tag===b.tag&&a.asset_name===b.asset_name&&a.size===b.size&&a.sha256===b.sha256
+    }
+    function openUpdate(){
+        if(!updateDialog?.open)updateDialog?.showModal();
+    }
+    async function checkUpdate(manual=false){
+        if(manual)openUpdate();
+        if(updateAction)return;
+        updateAction='check';if(manual){updateNotice='Проверяем версию…';updateError=''}
+        try{
+            const response=await invoke<UpdateInfo|null>('check_update');
+            const next=response&&newerVersion(response.version)?response:null;
+            if(updateDisposed)return;
+            if(!sameUpdate(next,downloadedUpdate))downloadedUpdate=null;
+            updateInfo=next;
+            if(manual)updateNotice=next?'Доступна новая версия.':'Установлена актуальная версия.';
+        }catch(e){
+            if(!updateDisposed&&manual){updateError=String(e);updateNotice=''}
+        }finally{if(!updateDisposed)updateAction=null}
+    }
+    async function downloadUpdate(){
+        if(!updateInfo||updateAction)return;
+        const expected=updateInfo;updateAction='download';updateNotice='Скачиваем и проверяем установщик…';updateError='';downloadedUpdate=null;
+        try{
+            const verified=await invoke<UpdateInfo>('download_update');
+            if(updateDisposed)return;
+            if(!sameUpdate(expected,verified)){updateInfo=newerVersion(verified.version)?verified:null;updateNotice='Версия изменилась. Проверьте обновление перед установкой.';return}
+            downloadedUpdate=verified;updateInfo=verified;updateNotice='Установщик скачан и проверен.';
+        }catch(e){if(!updateDisposed){updateError=String(e);updateNotice=''}}
+        finally{if(!updateDisposed)updateAction=null}
+    }
+    async function installUpdate(){
+        if(!sameUpdate(updateInfo,downloadedUpdate)||updateAction||updateTransferBusy||updateInstallStarted)return;
+        updateAction='install';updateNotice='Запускаем проверенный установщик…';updateError='';
+        try{await invoke('install_update');if(!updateDisposed){updateInstallStarted=true;updateNotice='Установщик запущен.'}}
+        catch(e){if(!updateDisposed){updateError=String(e);updateNotice=''}}
+        finally{if(!updateDisposed)updateAction=null}
+    }
+    onMount(()=>{void checkUpdate();const timer=setInterval(()=>{if(!updateAction&&!updateDialog?.open&&!updateInstallStarted)void checkUpdate()},6*60*60*1000);return()=>{updateDisposed=true;clearInterval(timer)}});
+    $: updateTransferBusy=!!(preparation?.active||resumeBusy||usbImporting||importing||progress?.running||wifiAttention.active||wifiAttention.starting);
     let config: Config | null = null;
     let items: Item[] = [];
     let jobs: Job[] = [];
@@ -589,6 +642,11 @@
                 {:else}<path d="M20 15.5A8.5 8.5 0 0 1 8.5 4 8.5 8.5 0 1 0 20 15.5Z"/>{/if}
             </svg>
         </button>
+        {#if updateInfo}
+            <button type="button" class="sidebar-update" aria-label={"Доступно обновление iPixly "+updateInfo.version} title={"Доступно обновление "+updateInfo.version} data-tip={"Обновление "+updateInfo.version} on:click={openUpdate}>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5"/><circle cx="12" cy="16.5" r=".8" fill="currentColor" stroke="none"/></svg>
+            </button>
+        {/if}
         <div class="sidebar-bottom">
         <button type="button" class="sidebar-archive" aria-label={config?.archive?'Архив: '+config.archive+'. Свободно: '+fmtBytes(config.free_bytes):'Выбрать архив'} title={readablePath(config?.archive,'Архив не выбран')} data-tip={readablePath(config?.archive,'Архив не выбран')} on:click={()=>section='settings'}>
             <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="7" width="18" height="12" rx="2"/><path d="m3 10 3-5h12l3 5M6 16h7"/><circle cx="17.5" cy="15.5" r=".7" fill="currentColor" stroke="none"/></svg>
@@ -622,7 +680,7 @@
                 <!-- Persistent Wi-Fi panel above. -->
             {:else if section === 'settings'}
                 <section class="storage-settings">
-                    <h2>Настройки</h2>
+                    <div class="settings-heading"><h2>Настройки</h2><button type="button" class="btn update-check-button" on:click={()=>checkUpdate(true)} disabled={updateAction==="check"}>Проверить обновления</button></div>
                     <div class="settings-grid">
                     <div class="storage-card">
                         <h3>Папка архива</h3>
@@ -699,6 +757,25 @@
         <button type="button" class="btn cancel-confirm" on:click={confirmCancelQueue}>Отменить очередь</button>
     </div>
 </dialog>
+<dialog class="update-dialog" aria-labelledby="update-title" bind:this={updateDialog}>
+    <div class="update-title-row"><h2 id="update-title">Обновление iPixly</h2><button type="button" class="update-close" aria-label="Закрыть обновление" title="Закрыть" on:click={()=>updateDialog.close()}>×</button></div>
+    <div class="update-versions"><span>Текущая версия <strong>{currentVersion}</strong></span>{#if updateInfo}<span>Новая версия <strong>{updateInfo.version}</strong></span>{/if}</div>
+    {#if updateInfo&&!downloadedUpdate}<p>Доступен проверяемый установщик обновления. Скачивание и установка выполняются только по вашему запросу.</p>{/if}
+    {#if updateTransferBusy&&downloadedUpdate}<p class="update-warning">Завершите или приостановите импорт и остановите приём по Wi-Fi перед установкой.</p>{/if}
+    {#if updateAction}<progress class="update-progress" aria-label="Выполняется проверка или загрузка обновления"></progress>{/if}
+    {#if updateNotice}<p role="status">{updateNotice}</p>{/if}
+    {#if updateError}<p class="update-error" role="alert">{updateError}</p>{/if}
+    <div class="update-actions">
+        <button type="button" class="btn" on:click={()=>updateDialog.close()}>Позже</button>
+        {#if updateInfo&&sameUpdate(updateInfo,downloadedUpdate)}
+            <button type="button" class="btn primary" disabled={!!updateAction||updateTransferBusy||updateInstallStarted} on:click={installUpdate}>{updateInstallStarted?"Запущен":"Установить"}</button>
+        {:else if updateInfo}
+            <button type="button" class="btn primary" disabled={!!updateAction} on:click={downloadUpdate}>Скачать обновление</button>
+        {:else}
+            <button type="button" class="btn primary" disabled={!!updateAction} on:click={()=>checkUpdate(true)}>Проверить</button>
+        {/if}
+    </div>
+</dialog>
 <style>
 .storage-settings{max-width:1120px;margin:0 auto;padding:12px 14px}
 .storage-settings h2{font-size:18px;font-weight:650;margin:0 0 9px}
@@ -714,4 +791,11 @@
 .cancel-queue-actions{display:flex;justify-content:flex-end;gap:7px;flex-wrap:wrap}
 .cancel-queue-actions .cancel-confirm{color:var(--danger);border-color:var(--danger-border);background:var(--danger-bg)}
 .cancel-queue-actions .cancel-confirm:hover{background:var(--danger-bg);border-color:var(--danger)}
+.settings-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:9px}.settings-heading h2{margin:0}.update-check-button{font-size:11px;color:var(--text-secondary)}
+.sidebar-update{align-self:flex-end;flex:none;display:grid;place-items:center;width:30px;height:30px;padding:5px;border:0;border-radius:7px;background:transparent;color:var(--warning);cursor:pointer;position:relative}
+.sidebar-update svg{width:18px;height:18px}.sidebar-update:hover{background:var(--warning-bg)}.sidebar.rail .sidebar-update{align-self:center}
+.update-dialog{width:min(410px,calc(100vw - 32px));border:1px solid var(--border);border-radius:15px;background:var(--glass-solid);color:var(--text-primary);padding:17px;box-shadow:var(--shadow)}
+.update-dialog::backdrop{background:#1118}.update-title-row{display:flex;justify-content:space-between;align-items:center}.update-title-row h2{font-size:17px;margin:0 0 8px}.update-close{width:26px;height:26px;border:0;border-radius:6px;background:transparent;color:var(--text-secondary);cursor:pointer;font-size:20px}
+.update-close:hover{background:var(--hover)}.update-versions{display:flex;gap:8px;margin:8px 0}.update-versions span{display:flex;flex-direction:column;gap:3px;flex:1;padding:8px 10px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:9px;color:var(--text-secondary);font-size:11px}.update-versions strong{font-size:15px;color:var(--text-primary)}
+.update-dialog p{font-size:12px;line-height:1.45;overflow-wrap:anywhere;color:var(--text-secondary);margin:8px 0}.update-dialog .update-warning{color:var(--warning)}.update-dialog .update-error{color:var(--danger)}.update-progress{width:100%;height:5px}.update-actions{display:flex;justify-content:flex-end;gap:7px;margin-top:14px}
 </style>
