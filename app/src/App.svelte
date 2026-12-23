@@ -108,7 +108,7 @@
         finally{if(!updateDisposed)updateAction=null}
     }
     onMount(()=>{void checkUpdate();const timer=setInterval(()=>{if(!updateAction&&!updateDialog?.open&&!updateInstallStarted)void checkUpdate()},6*60*60*1000);return()=>{updateDisposed=true;clearInterval(timer)}});
-    $: updateTransferBusy=!!(preparation?.active||resumeBusy||usbImporting||importing||progress?.running||wifiAttention.active||wifiAttention.starting);
+    $: updateTransferBusy=!!(preparation?.active||resumeBusy||cancelBusy||usbImporting||importing||progress?.running||queueSummary?.copying||queueSummary?.verifying||wifiAttention.active||wifiAttention.starting);
     let config: Config | null = null;
     let items: Item[] = [];
     let jobs: Job[] = [];

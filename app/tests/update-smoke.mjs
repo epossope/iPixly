@@ -20,6 +20,8 @@ const mock=fs.readFileSync(path.join(root,'mock-sidebar.js'),'utf8')+String.raw`
    if(cmd==='install_update'){await new Promise(r=>setTimeout(r,160));if(m.installFail)throw Error('Synthetic install refused: queue active');return true}
   }
   if(cmd==='get_import_status'&&m.importActive)return {total:10,done:2,imported:2,duplicates:0,failed:0,paused:false,running:true,errors:[]};
+  if(cmd==='get_import_status'&&m.importParked)return {total:10,done:2,imported:2,duplicates:0,failed:0,paused:true,running:false,errors:[]};
+  if(cmd==='get_queue_summary'&&m.importParked)return {total:10,discovered:0,queued:0,copying:0,verifying:m.importVerifying?1:0,done:2,paused:m.importVerifying?7:8,error:0,source_unavailable:0,verified_bytes:200,known_total_bytes:1000,unknown_sizes:0};
   return original(cmd,args)
  };
 })();
@@ -87,7 +89,13 @@ try{
  await ev("window.__mock.importActive=true");
  await wait("document.querySelector('.update-dialog .update-warning')&&[...document.querySelectorAll('.update-actions button')].find(x=>x.innerText==='Установить').disabled");
  assert.equal(await ev("window.__mock.calls.install_update??0"),0);
- await ev("window.__mock.importActive=false");
+ await ev("window.__mock.importActive=false;window.__mock.importParked=true;window.__mock.importVerifying=true");
+ await wait("document.querySelector('.update-dialog .update-warning')");
+ await sleep(1800);
+ assert(await ev("document.querySelector('.update-actions button.primary').disabled"),'A paused worker still verifying one file must block installation');
+ await ev("window.__mock.importVerifying=false");
+ await wait("!document.querySelector('.update-actions button.primary').disabled");
+ assert(await ev("!document.querySelector('.update-dialog .update-warning')"),'Parked pending queue does not block update');
  await wait("![...document.querySelectorAll('.update-actions button')].find(x=>x.innerText==='Установить').disabled");
  await ev("window.__mock.installFail=true;[...document.querySelectorAll('.update-actions button')].find(x=>x.innerText==='Установить').click()");
  await wait("document.querySelector('.update-error')?.innerText.includes('Synthetic install refused')");
@@ -96,5 +104,5 @@ try{
  assert.equal(await ev("window.__mock.calls.install_update"),2);
  assert.equal(errors.length,0);
  console.log('SCREENSHOTS',badge,ready);
- console.log('PASS startup old/prerelease no badge, manual error/recheck, newer badge on cold start and rail, verified download/manual installation, active transfer disabled, IPC failure/retry and duplicate guard, zero JS errors');
+ console.log('PASS startup old/prerelease no badge, manual error/recheck, newer badge on cold start and rail, verified download/manual installation, active transfer and verification disabled, parked pending queue allowed, IPC failure/retry and duplicate guard, zero JS errors');
 }finally{if(ws)ws.close();chrome.kill();server.close()}
