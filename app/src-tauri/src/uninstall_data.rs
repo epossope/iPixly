@@ -36,7 +36,7 @@ fn quoted(s:&str)->io::Result<PathBuf>{
     if x.contains('"'){return Err(bad())}let p=PathBuf::from(x);if !p.is_absolute(){return Err(bad())}Ok(p)
 }
 fn exists(p:&Path)->io::Result<bool>{match fs::symlink_metadata(p){Ok(_)=>Ok(true),Err(e) if e.kind()==io::ErrorKind::NotFound=>Ok(false),Err(e)=>Err(e)}}
-fn hold_chain(p:&Path)->io::Result<Vec<File>> {
+pub(crate) fn hold_chain(p:&Path)->io::Result<Vec<File>> {
     if !p.is_absolute(){return Err(bad())}
     let mut a:Vec<_>=p.ancestors().filter(|p|p.is_absolute()).collect();a.reverse();
     if a.is_empty(){return Err(bad())}
@@ -156,7 +156,7 @@ fn apply(plan:Plan)->io::Result<usize>{
     }
     drop(_dirs);Ok(retained)
 }
-fn registered_parent()->io::Result<(PathBuf,Vec<File>)>{
+pub(crate) fn registered_parent()->io::Result<(PathBuf,Vec<File>)>{
     let exe=std::env::current_exe()?;if exe.file_name().and_then(|x|x.to_str())!=Some("ipixly.exe"){return Err(bad())}
     let parent=exe.parent().ok_or_else(bad)?;
     let installed=quoted(&reg("InstallLocation")?)?;

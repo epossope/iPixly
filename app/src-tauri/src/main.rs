@@ -17,6 +17,7 @@ mod video_preview;
 mod native_player;
 mod native_player_commands;
 #[cfg(windows)] mod decoder_provision;
+#[cfg(windows)] mod app_update;
 mod wpd_delete_capability;
 mod localsend_ui;
 mod album_commands;
@@ -103,6 +104,9 @@ fn main() {
             native_player_commands::native_video_available,
             decoder_provision::provision_official_decoder,
             decoder_provision::provision_decoder_zip,
+            app_update::check_update,
+            app_update::download_update,
+            app_update::install_update,
             native_player_commands::native_video_open,
             native_player_commands::native_usb_video_open,
             native_player_commands::native_video_resize,
