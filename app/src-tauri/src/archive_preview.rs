@@ -371,7 +371,7 @@ pub async fn archive_thumbnails(
     }else{SLOTS.try_acquire().map_err(|_| "Миниатюры заняты, повторите")?};
     let bundle=decoder_bundle(&app);
     let task = tauri::async_runtime::spawn_blocking(move || {
-        // Keep one verified DLL/API instance for this batch; lazy for ordinary JPEGs.
+        // Keep a lightweight broker for this batch; native decoding runs only in a child.
         let mut decoder:Option<Option<crate::native_player::ThumbnailDecoder>>=None;
         let _permit = permit;
         let deadline=std::time::Instant::now()+std::time::Duration::from_secs(25);
@@ -392,8 +392,15 @@ pub async fn archive_thumbnails(
                 }
                 if let Some(cached)=THUMB_CACHE.lock().ok()?.get(&key){return Some(cached)}
                 let data=if crate::native_player::thumbnail_supports(&key.rel){
-                    let codec=decoder.get_or_insert_with(||bundle.as_ref().and_then(|dir|crate::native_player::ThumbnailDecoder::new(dir)));
-                    codec.as_ref().and_then(|c|c.frame_png(holds.last()?.try_clone().ok()?,&key.rel,size,stop.clone(),deadline)).or_else(||native_image(&p,size))
+                    let mut worker=||{
+                        let codec=decoder.get_or_insert_with(||bundle.as_ref().and_then(|dir|crate::native_player::ThumbnailDecoder::new(dir)));
+                        codec.as_ref().and_then(|c|c.frame_png(holds.last()?.try_clone().ok()?,&key.rel,size,stop.clone(),deadline))
+                    };
+                    // Windows cached covers are cheap in the grid. On failure,
+                    // an isolated decoder handles HEIC and video; the viewer
+                    // instead requests the higher-resolution child first.
+                    if size==256{native_image(&p,size).or_else(||worker())}
+                    else{worker().or_else(||native_image(&p,size))}
                 }else if size==1600{browser_photo(holds.last()?.try_clone().ok()?,&key.rel).or_else(||native_image(&p,size))}else{native_image(&p,size)}?;
                 if stop.load(Ordering::Acquire)||grant.cancelled()||holds.last()?.metadata().ok()?.modified().ok()?!=key.modified{return None}
                 if let Ok(mut cache)=THUMB_CACHE.lock(){cache.put(key,data.clone());}

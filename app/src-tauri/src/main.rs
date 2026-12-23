@@ -34,6 +34,13 @@ use tauri::{Emitter, Manager};
 
 fn main() {
     #[cfg(windows)]
+    {
+        let args:Vec<_>=std::env::args_os().skip(1).collect();
+        if args.first().is_some_and(|a|a=="--thumbnail-worker"){
+            std::process::exit(native_player::run_thumbnail_worker(&args[1..]));
+        }
+    }
+    #[cfg(windows)]
     if std::env::args_os().skip(1).collect::<Vec<_>>() == [std::ffi::OsString::from("--purge-app-data")] {
         std::process::exit(uninstall_data::run());
     }

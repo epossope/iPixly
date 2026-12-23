@@ -444,6 +444,7 @@ impl Instance {
             ("pause", "yes"),
             ("keep-open", "yes"),
             ("hwdec", "no"),
+            ("sws-allow-zimg", "no"),
             ("demuxer", "lavf"),
             ("demuxer-lavf-format", format.lavf()),
             ("demuxer-lavf-o", "protocol_whitelist=file,enable_drefs=0"),
@@ -973,4 +974,4 @@ mod tests {
 }
 
 #[path="native_thumbnail.rs"] mod native_thumbnail;
-pub(crate) use native_thumbnail::{ThumbnailDecoder, supports as thumbnail_supports};
+pub(crate) use native_thumbnail::{ThumbnailDecoder, supports as thumbnail_supports, run_thumbnail_worker};

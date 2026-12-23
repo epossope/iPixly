@@ -1,5 +1,5 @@
 //! One-frame, local-only software render using the pinned bundled libmpv.
-//! Child module reuses the parent's exact DLL pin / locked loader, no HWND or user-facing IPC.
+//! Decode in a dedicated short-lived executable process: a native assertion cannot abort the GUI.
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::time::Instant;
@@ -251,13 +251,13 @@ pub(crate) fn supports(rel: &str) -> bool {
 }
 /// Held within one archive thumbnail worker, not Send or across Tauri/UI threads.
 /// Loading hashes and locks the DLL once per batch.
-pub(crate) struct ThumbnailDecoder {
+struct SoftwareDecoder {
     api: Api,
     render: RenderApi,
     _not_send: PhantomData<Rc<()>>,
 }
 struct Frame<'a> {
-    decoder: &'a ThumbnailDecoder,
+    decoder: &'a SoftwareDecoder,
     ctx: Context,
     render_ctx: RenderCtx,
     source: Box<LimitedSource>,
@@ -307,7 +307,7 @@ impl Frame<'_> {
         Ok(())
     }
 }
-impl ThumbnailDecoder {
+impl SoftwareDecoder {
     pub(crate) fn new(bundle: &Path) -> Option<Self> {
         let api = Api::load(bundle).ok()?;
         let render = RenderApi::load(&api).ok()?;
@@ -327,7 +327,6 @@ impl ThumbnailDecoder {
         stop: Arc<AtomicBool>,
         deadline: Instant,
     ) -> Option<String> {
-        let _one = FRAME_SLOT.try_lock().ok()?;
         if !matches!(size, 256 | 1600) || stop.load(Ordering::Acquire) || Instant::now() >= deadline
         {
             return None;
@@ -379,6 +378,8 @@ impl ThumbnailDecoder {
             ("pause", "yes"),
             ("keep-open", "yes"),
             ("hwdec", "no"),
+            // Avoid zimg repack assertions in the pinned software renderer.
+            ("sws-allow-zimg", "no"),
             ("save-position-on-quit", "no"),
             ("vd-lavc-threads", "2"),
             ("vd-lavc-o", "max_pixels=67108864"),
@@ -433,6 +434,7 @@ impl ThumbnailDecoder {
                 if let (Some(w), Some(h)) =
                     (f.prop_int(c"video-params/w"), f.prop_int(c"video-params/h"))
                 {
+                    // libswscale handles source chroma alignment; destination dimensions below are even.
                     if w <= 0 || h <= 0 || w.checked_mul(h)? > MAX_INPUT_PIXELS {
                         return None;
                     }
@@ -441,9 +443,7 @@ impl ThumbnailDecoder {
                     if dw > MAX_INPUT_PIXELS || dh > MAX_INPUT_PIXELS {
                         return None;
                     }
-                    let scale = (size as f64 / (dw.max(dh) as f64)).min(1.0);
-                    let ow = ((dw as f64 * scale).round() as usize).clamp(1, size as usize);
-                    let oh = ((dh as f64 * scale).round() as usize).clamp(1, size as usize);
+                    let (ow,oh)=aligned_dimensions(dw,dh,size)?;
                     let mut dims = [ow as i32, oh as i32];
                     let mut stride = (ow * 4).div_ceil(64) * 64;
                     let mut buf = vec![0u8; stride * oh + 64];
@@ -502,9 +502,112 @@ impl ThumbnailDecoder {
         None
     }
 }
+/// Scale both axes to the largest even dimensions within the requested bound.
+/// An odd display aspect must never feed an odd destination into libmpv repack.
+fn aligned_dimensions(dw:i64,dh:i64,size:u32)->Option<(usize,usize)>{
+    if dw<=0||dh<=0||dw>MAX_INPUT_PIXELS||dh>MAX_INPUT_PIXELS||!matches!(size,256|1600){return None}
+    let scale=(size as f64/dw.max(dh) as f64).min(1.0);
+    let align=|n:i64| (((n as f64*scale).round() as usize).clamp(2,size as usize))&!1usize;
+    Some((align(dw),align(dh)))
+}
+fn extension(rel:&str)->Option<&'static str>{
+    let ext=Path::new(rel).extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str(){"heic"=>Some("heic"),"heif"=>Some("heif"),"avif"=>Some("avif"),"mov"=>Some("mov"),"mp4"=>Some("mp4"),"m4v"=>Some("m4v"),"webm"=>Some("webm"),_=>None}
+}
+const DATA_PREFIX:&str="data:image/png;base64,";
+const MAX_WIRE:usize=DATA_PREFIX.len()+((MAX_PNG+2)/3)*4;
+fn validate_output(data:Vec<u8>,size:u32)->Option<String>{
+    if data.len()>MAX_WIRE{return None}
+    let text=String::from_utf8(data).ok()?;
+    let png=STANDARD.decode(text.strip_prefix(DATA_PREFIX)?).ok()?;
+    if png.len()>MAX_PNG||png.get(..8)?!=b"\x89PNG\r\n\x1a\n"||png.get(8..12)?!=[0,0,0,13]||png.get(12..16)?!=b"IHDR"||!png.ends_with(b"IEND\xaeB\x60\x82"){return None}
+    let w=u32::from_be_bytes(png.get(16..20)?.try_into().ok()?);
+    let h=u32::from_be_bytes(png.get(20..24)?.try_into().ok()?);
+    if w==0||h==0||w>size||h>size||(w&1)!=0||(h&1)!=0{return None}
+    Some(text)
+}
+fn bundle_for_exe(exe:&Path)->Option<PathBuf>{Some(exe.parent()?.join("native-decoder"))}
+/// GUI-side broker has no libmpv API handles; only the worker loads the DLL.
+pub(crate) struct ThumbnailDecoder{exe:PathBuf}
+impl ThumbnailDecoder {
+    pub(crate) fn new(bundle:&Path)->Option<Self>{
+        let exe=std::env::current_exe().ok()?.canonicalize().ok()?;
+        let fixed=bundle_for_exe(&exe)?;
+        if bundle.canonicalize().ok()!=fixed.canonicalize().ok()||!super::decoder_present(&fixed){return None}
+        Some(Self{exe})
+    }
+    pub(crate) fn frame_png(&self,file:File,rel:&str,size:u32,stop:Arc<AtomicBool>,deadline:Instant)->Option<String>{
+        use std::{process::{Command,Stdio},os::windows::process::CommandExt,io::Read};
+        let _one=FRAME_SLOT.try_lock().ok()?;
+        let ext=extension(rel)?;
+        if !matches!(size,256|1600)||stop.load(Ordering::Acquire)||Instant::now()>=deadline{return None}
+        let deadline=deadline.min(Instant::now()+Duration::from_secs(6));
+        let mut child=Command::new(&self.exe).arg("--thumbnail-worker").arg(ext).arg(size.to_string())
+            .stdin(Stdio::from(file)).stdout(Stdio::piped()).stderr(Stdio::null())
+            .creation_flags(0x0800_0000).spawn().ok()?; // CREATE_NO_WINDOW, no shell
+        let Some(out)=child.stdout.take() else{let _=child.kill();let _=child.wait();return None};
+        let (tx,rx)=std::sync::mpsc::sync_channel(1);
+        // Always drain the bounded pipe concurrently with the child. The GUI
+        // never blocks on a crashed or stuck decoder's output.
+        if thread::Builder::new().name("ipixly-thumbnail-output".into()).spawn(move||{
+            let mut bytes=Vec::new();let result=out.take((MAX_WIRE+1) as u64).read_to_end(&mut bytes);
+            let _=tx.send(result.ok().map(|_|bytes));
+        }).is_err(){let _=child.kill();let _=child.wait();return None}
+        loop{
+            if stop.load(Ordering::Acquire)||Instant::now()>=deadline{let _=child.kill();let _=child.wait();return None}
+            match child.try_wait(){
+                Ok(Some(status))=>{if !status.success(){return None}break}
+                Ok(None)=>thread::sleep(Duration::from_millis(12)),
+                Err(_)=>{let _=child.kill();let _=child.wait();return None}
+            }
+        }
+        let remaining=deadline.saturating_duration_since(Instant::now());
+        let bytes=rx.recv_timeout(remaining.min(Duration::from_millis(500))).ok()??;
+        if stop.load(Ordering::Acquire){return None}
+        validate_output(bytes,size)
+    }
+}
+/// Earliest CLI branch, before Tauri, settings, archive, receiver, or UI.
+/// A seekable inherited file is the sole input; no source path or DLL override.
+pub(crate) fn run_thumbnail_worker(args:&[std::ffi::OsString])->i32{
+    use std::{io::Write,os::windows::io::FromRawHandle};
+    #[link(name="kernel32")] unsafe extern "system"{fn GetStdHandle(kind:u32)->*mut c_void;fn SetErrorMode(mode:u32)->u32;}
+    // Child only: never show a native crash dialog on top of the GUI.
+    unsafe{SetErrorMode(0x0001|0x0002);}
+    let result=(||->Option<()>{
+        if args.len()!=2{return None}
+        let ext=args[0].to_str()?;
+        if !matches!(ext,"heic"|"heif"|"avif"|"mov"|"mp4"|"m4v"|"webm"){return None}
+        let size=match args[1].to_str()?{"256"=>256,"1600"=>1600,_=>return None};
+        let h=unsafe{GetStdHandle(-10i32 as u32)};
+        if h.is_null()||h as isize == -1{return None}
+        let file=unsafe{File::from_raw_handle(h)};
+        let metadata=file.metadata().ok()?;
+        if !metadata.is_file()||metadata.len()==0{return None}
+        let exe=std::env::current_exe().ok()?.canonicalize().ok()?;
+        let decoder=SoftwareDecoder::new(&bundle_for_exe(&exe)?)?;
+        let frame=decoder.frame_png(file,&format!("selected.{ext}"),size,Arc::new(AtomicBool::new(false)),Instant::now()+MAX_FRAME_TIME)?;
+        if frame.len()>MAX_WIRE{return None}
+        let mut out=std::io::stdout().lock();
+        out.write_all(frame.as_bytes()).ok()?;out.flush().ok()?;
+        Some(())
+    })();
+    if result.is_some(){0}else{1}
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn odd_scaled_aspects_are_even_and_bounded(){
+        for (w,h) in [(1920,1080),(4032,3024),(1000,997),(997,1000),(1,1000),(1000,1),(127,73)] {
+            for size in [256,1600] {
+                let (x,y)=aligned_dimensions(w,h,size).unwrap();
+                assert!(x>=2&&y>=2&&x%2==0&&y%2==0&&x<=size as usize&&y<=size as usize);
+            }
+        }
+        assert!(aligned_dimensions(0,20,256).is_none());
+        assert!(aligned_dimensions(20,20,255).is_none());
+    }
     #[test]
     fn disguised_playlist_rejected() {
         let mut f = tempfile::tempfile().unwrap();
@@ -542,7 +645,7 @@ mod tests {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let bundle = root.join("target/release/native-decoder");
         let fixture = root.join("app/public/codec-test");
-        let decoder = ThumbnailDecoder::new(&bundle).expect("verified native decoder");
+        let decoder = SoftwareDecoder::new(&bundle).expect("verified native decoder");
         for path in [
             fixture.join("h264.mp4"),
             fixture.join("hevc.mp4"),
