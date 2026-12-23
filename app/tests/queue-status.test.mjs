@@ -1,0 +1,43 @@
+import assert from 'node:assert/strict';
+import {RateSampler,stateLabel,sourceLabel,statusLabel,pendingCount,queueCanCancel,queueChromeVisible,queueActionFor,queueProgress} from '../src/queueStatus.ts';
+const paused={total:5352,discovered:0,queued:0,copying:0,verifying:0,done:161,paused:5191,error:0,source_unavailable:0,verified_bytes:16100,known_total_bytes:535200,unknown_sizes:0};
+assert.equal(pendingCount(paused),5191);
+assert.equal(statusLabel(paused,{total:5191,done:0,imported:0,duplicates:0,failed:0,paused:true,running:false,errors:[]},null),'На паузе');
+assert.equal(stateLabel('copying'),'Копируется');assert.equal(sourceLabel('apple_usb'),'iPhone по USB');
+const r=new RateSampler();assert.equal(r.update(paused,false,0),null);
+let s={...paused,paused:0,queued:5191,copying:1};
+assert.equal(r.update(s,true,1000),null);
+for(let i=1;i<=6;i++){s={...s,done:161+i,verified_bytes:16100+100*i};const result=r.update(s,true,1000+1000*i);if(i===6){assert.equal(result.filesPerMinute,60);assert.equal(result.verifiedBytesPerSecond,100)}}
+assert.equal(r.update(s,false,8000),null);
+assert.equal(r.update({...s,total:5353},true,9000),null);
+console.log('PASS observed rate, pause, persisted summary and Russian labels');
+
+const running={total:5191,done:0,imported:0,duplicates:0,failed:0,paused:false,running:true,errors:[]};
+assert.equal(queueActionFor(paused,{...running,paused:true,running:false},true,null),'resume');
+assert.equal(queueActionFor({...paused,paused:200,queued:4991},running,false,null),'pause');
+assert.equal(queueActionFor({...paused,paused:0,source_unavailable:5191},{...running,running:false},false,null),'resume');
+assert.equal(queueActionFor({...paused,total:161,done:161,paused:0},{...running,running:false},false,null),'none');
+assert.equal(queueActionFor(paused,running,true,{active:true,total:10,prepared:5,committed:false}),'none');
+assert.equal(queueActionFor(null,running,false,null),'pause');
+assert.equal(queueActionFor(null,null,false,null),'none');
+console.log('PASS authoritative queue action for active/mixed/paused/unavailable/completed/preparation');
+
+// Queue progress counts verified successful records, never failed attempts
+// or bytes (which can have a very different percentage).
+assert.deepEqual(queueProgress({...paused,verified_bytes:500000},running),{total:5352,done:161,percent:3});
+const failed={...paused,total:10,done:8,paused:0,error:1,source_unavailable:1};
+assert.deepEqual(queueProgress(failed,null),{total:10,done:8,percent:80});
+assert.equal(statusLabel(failed,null,null),'Нужна проверка файлов');
+assert.deepEqual(queueProgress(null,{...running,total:10,done:10,failed:2}),{total:10,done:10,percent:100});
+assert.deepEqual(queueProgress(null,null),{total:0,done:0,percent:0});
+assert.equal(statusLabel({...paused,total:161,done:161,paused:0},null,null),'Готово');
+console.log('PASS verified record counts unaffected by byte percentage, errors not counted as done');
+const completed={...paused,total:161,done:161,paused:0,archived_cancelled:5191,archived_errors:1};
+assert.equal(queueChromeVisible(completed,{...running,running:false},null),false);
+assert.equal(queueCanCancel(completed,null),false);
+assert.equal(queueChromeVisible(paused,null,null),true);
+assert.equal(queueCanCancel(paused,null),true);
+assert.equal(queueChromeVisible(null,null,{active:true,total:10,prepared:3,committed:false}),true);
+assert.equal(queueChromeVisible(null,null,null),false);
+assert.equal(stateLabel('cancelled'),'Отменено');
+console.log('PASS titlebar hidden for completed/history-only queue, active/paused/prep visible, cancel state label');

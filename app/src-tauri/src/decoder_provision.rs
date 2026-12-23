@@ -1,0 +1,140 @@
+//! Optional end-user acquisition of the exact official LGPL release. This
+//! installer contains no decoder binary. No network request occurs at startup.
+use std::{fs::{self,OpenOptions},io::{Read,Write},path::{Path,PathBuf},sync::atomic::{AtomicBool,Ordering},time::Duration};
+use std::os::windows::fs::{MetadataExt,OpenOptionsExt};
+use sha2::{Digest,Sha256};
+use flate2::read::DeflateDecoder;
+use tauri::{AppHandle,Manager,WebviewWindow};
+use tauri_plugin_dialog::DialogExt;
+
+const URL:&str="https://github.com/mpv-player/mpv/releases/download/v0.42.0/libmpv-v0.42.0-x86_64-w64-mingw32-lgpl.zip";
+const ZIP_LEN:usize=56_277_779;
+const ZIP_SHA:&str="8e5f77430efc53ef175804ba6618527e3af0448a0dcabf04d3cc72659d1a6fce";
+const DLL_LEN:u64=125_790_720;
+const DLL_SHA:&str="94fb87247732c59915cd59808bc582e843a71c22214b7b6c1e5563aa8149cef4";
+// Derived from the exact pinned ZIP central directory: one root member,
+// local header 826426, raw DEFLATE offset 826468, compressed length 55443558.
+// Never parse an unverified archive or extract arbitrary ZIP paths.
+const OFFSET:usize=826_468;
+const COMPRESSED:usize=55_443_558;
+const DLL_NAME:&str="libmpv-2.dll";
+static ACTIVE:AtomicBool=AtomicBool::new(false);
+type Result<T> = std::result::Result<T,String>;
+struct Busy;
+impl Busy {
+    fn enter()->Result<Self>{ACTIVE.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).map_err(|_|"Decoder installation already running".to_string())?;Ok(Self)}
+}
+impl Drop for Busy {fn drop(&mut self){ACTIVE.store(false,Ordering::Release);}}
+fn hex(d:impl AsRef<[u8]>)->String{d.as_ref().iter().map(|b|format!("{b:02x}")).collect()}
+fn ordinary(path:&Path,dir:bool)->Result<()> {
+    let m=fs::symlink_metadata(path).map_err(|_|"Decoder path unavailable".to_string())?;
+    if m.file_attributes() & 0x400 != 0 || m.is_dir()!=dir || (!dir && !m.is_file()){return Err("Linked or unexpected decoder path".into())}
+    Ok(())
+}
+fn bundle(app:&AppHandle)->Result<PathBuf>{
+    let root=app.path().resource_dir().map_err(|_|"Decoder resource unavailable")?;
+    ordinary(&root,true)?;
+    let canonical=root.canonicalize().map_err(|_|"Decoder resource unavailable")?;
+    let dest=canonical.join("native-decoder");
+    match fs::create_dir(&dest){Ok(())=>{},Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{},Err(_)=>return Err("Cannot create decoder directory".into())}
+    ordinary(&dest,true)?;
+    if dest.canonicalize().map_err(|_|"Decoder resource unavailable")? != dest{return Err("Unexpected decoder directory".into())}
+    Ok(dest)
+}
+fn installed(dest:&Path)->Result<bool>{
+    let path=dest.join(DLL_NAME);
+    match fs::symlink_metadata(&path){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(false),Err(_)=>return Err("Decoder path unavailable".into()),Ok(_)=>{}}
+    ordinary(&path,false)?;
+    let mut f=OpenOptions::new().read(true).share_mode(1).custom_flags(0x00200000).open(&path).map_err(|_|"Existing decoder unreadable")?;
+    if f.metadata().map_err(|_|"Decoder unreadable")?.len()!= DLL_LEN {return Err("Existing decoder differs; not replaced".into())}
+    let mut h=Sha256::new();let mut buf=[0u8;65536];loop{let n=f.read(&mut buf).map_err(|_|"Decoder unreadable")?;if n==0{break} h.update(&buf[..n]);}
+    if hex(h.finalize())!=DLL_SHA{return Err("Existing decoder differs; not replaced".into())}
+    Ok(true)
+}
+fn check_zip(bytes:&[u8])->Result<()>{
+    if bytes.len()!=ZIP_LEN || hex(Sha256::digest(bytes))!=ZIP_SHA{return Err("Official ZIP integrity mismatch".into())}
+    Ok(())
+}
+fn inflate_exact(compressed:&[u8],length:u64,expected:&str,writer:&mut impl Write)->Result<()>{
+    let mut d=DeflateDecoder::new(compressed);let mut count=0u64;let mut h=Sha256::new();let mut buf=[0u8;65536];
+    loop{let n=d.read(&mut buf).map_err(|_|"Decoder extraction failed")?;if n==0{break} count+=n as u64;if count>length{return Err("Decoder size mismatch".into())}h.update(&buf[..n]);writer.write_all(&buf[..n]).map_err(|_|"Decoder write failed")?;}
+    if count!=length || d.total_in()!=compressed.len() as u64 || hex(h.finalize())!=expected{return Err("Decoder integrity mismatch".into())}Ok(())
+}
+fn install(app:&AppHandle,bytes:Vec<u8>)->Result<bool>{
+    check_zip(&bytes)?;
+    let dest=bundle(app)?;
+    if installed(&dest)? {return Ok(true)}
+    for entry in fs::read_dir(&dest).map_err(|_|"Decoder directory unreadable")?{
+        let path=entry.map_err(|_|"Decoder directory unreadable")?.path();
+        if path.extension().is_some_and(|e|e.eq_ignore_ascii_case("dll")){return Err("Unexpected decoder dependency; not installed".into())}
+    }
+    let mut stage=tempfile::NamedTempFile::new_in(&dest).map_err(|_|"Decoder staging failed")?;
+    inflate_exact(&bytes[OFFSET..OFFSET+COMPRESSED],DLL_LEN,DLL_SHA,stage.as_file_mut())?;
+    stage.as_file().sync_all().map_err(|_|"Decoder flush failed")?;
+    ordinary(&dest,true)?;
+    if dest.canonicalize().map_err(|_|"Decoder directory unavailable")?!=dest{return Err("Decoder directory changed".into())}
+    stage.persist_noclobber(dest.join(DLL_NAME)).map_err(|_|"Decoder not published; existing file untouched")?;
+    installed(&dest)
+}
+fn allowed(url:&reqwest::Url)->bool{
+    url.scheme()=="https" && url.port_or_known_default()==Some(443) && url.username().is_empty() && url.password().is_none() &&
+    matches!(url.host_str(),Some("github.com"|"release-assets.githubusercontent.com"|"objects.githubusercontent.com"))
+}
+async fn download()->Result<Vec<u8>>{
+    let _=rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let client=reqwest::Client::builder().https_only(true).connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(900))
+      .redirect(reqwest::redirect::Policy::custom(|attempt|if attempt.previous().len()<4 && allowed(attempt.url()){attempt.follow()}else{attempt.error("unapproved redirect")}))
+      .build().map_err(|_|"Cannot initialize official download")?;
+    let mut response=client.get(URL).send().await.map_err(|_|"Official download unavailable; select the ZIP manually")?;
+    if !response.status().is_success() || !allowed(response.url()) || response.content_length().is_some_and(|l|l!=ZIP_LEN as u64){return Err("Unexpected official download response".into())}
+    let mut bytes=Vec::with_capacity(ZIP_LEN);
+    while let Some(chunk)=response.chunk().await.map_err(|_|"Official download interrupted; select the ZIP manually")?{
+        if bytes.len().saturating_add(chunk.len())>ZIP_LEN{return Err("Official download size mismatch".into())}
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+fn main_only(window:&WebviewWindow)->Result<()> {if window.label()!="main"{return Err("Main window required".into())} Ok(())}
+#[tauri::command]
+pub async fn provision_official_decoder(app:AppHandle,window:WebviewWindow)->Result<bool>{
+    main_only(&window)?;
+    let _busy=Busy::enter()?;
+    if installed(&bundle(&app)?)?{return Ok(true)}
+    let bytes=download().await?;
+    tauri::async_runtime::spawn_blocking(move||install(&app,bytes)).await.map_err(|_|"Decoder installation interrupted")?
+}
+#[tauri::command]
+pub async fn provision_decoder_zip(app:AppHandle,window:WebviewWindow)->Result<bool>{
+    main_only(&window)?;
+    let _busy=Busy::enter()?;
+    tauri::async_runtime::spawn_blocking(move||{
+        if installed(&bundle(&app)?)? {return Ok(true)}
+        let Some(picked)=app.dialog().file().add_filter("Official libmpv ZIP",&["zip"]).blocking_pick_file() else {return Ok(false)};
+        let path=picked.into_path().map_err(|_|"Invalid ZIP selection")?;
+        ordinary(&path,false)?;
+        let f=OpenOptions::new().read(true).share_mode(1).custom_flags(0x00200000).open(path).map_err(|_|"Cannot read ZIP")?;
+        if f.metadata().map_err(|_|"Cannot read ZIP")?.len()!=ZIP_LEN as u64 {return Err("Official ZIP size mismatch".into())}
+        let mut bytes=Vec::with_capacity(ZIP_LEN);
+        f.take(ZIP_LEN as u64+1).read_to_end(&mut bytes).map_err(|_|"Cannot read ZIP")?;
+        install(&app,bytes)
+    }).await.map_err(|_|"Decoder installation interrupted")?
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]fn rejects_unpinned_archive_and_redirects(){assert!(check_zip(b"fake zip").is_err());for u in ["http://github.com/a","https://github.com.evil.test/a","https://user@github.com/a","https://github.com:444/a","https://localhost/"]{assert!(!allowed(&reqwest::Url::parse(u).unwrap()));}assert!(allowed(&reqwest::Url::parse(URL).unwrap()));assert!(allowed(&reqwest::Url::parse("https://release-assets.githubusercontent.com/a").unwrap()));}
+    #[test]
+    #[ignore="requires previously verified upstream ZIP on this development machine; no network or installation"]
+    fn official_archive_fixed_member_proof(){
+        let p=Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/mpv-proof/libmpv-v0.42.0-x86_64-w64-mingw32-lgpl.zip");
+        let bytes=fs::read(p).unwrap();
+        check_zip(&bytes).unwrap();
+        inflate_exact(&bytes[OFFSET..OFFSET+COMPRESSED],DLL_LEN,DLL_SHA,&mut std::io::sink()).unwrap();
+    }
+    #[test]fn bounded_verified_deflate(){
+        use flate2::{write::DeflateEncoder,Compression};
+        let data=b"synthetic decoder bytes";let mut enc=DeflateEncoder::new(Vec::new(),Compression::default());enc.write_all(data).unwrap();let comp=enc.finish().unwrap();let digest=hex(Sha256::digest(data));
+        let mut dst=Vec::new();inflate_exact(&comp,data.len() as u64,&digest,&mut dst).unwrap();assert_eq!(dst,data);
+        assert!(inflate_exact(&comp,1,&digest,&mut Vec::new()).is_err());assert!(inflate_exact(&comp,data.len() as u64,&"0".repeat(64),&mut Vec::new()).is_err());
+    }
+}

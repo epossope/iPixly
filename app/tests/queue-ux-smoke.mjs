@@ -1,0 +1,137 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import {fileURLToPath} from 'node:url';
+import http from 'node:http';
+import {spawn} from 'node:child_process';
+import assert from 'node:assert/strict';
+const root=path.dirname(fileURLToPath(import.meta.url));
+const dist=path.join(root,'../dist'),mock=fs.readFileSync(path.join(root,'mock.js'),'utf8')+`
+;(()=>{const original=window.__TAURI_INTERNALS__.invoke;window.__mock.transientScanFails=0;
+ let acknowledged=false,cancelled=false;const fixture={id:9001,state:'error',source:'apple_usb',transport:'apple_usb',rel_path:'imported/SYNTH_ERROR.JPG',expected_size:100,bytes_done:0,attempts:1,last_error:'Synthetic unavailable'};
+ window.__TAURI_INTERNALS__.invoke=async(cmd,args)=>{if(cmd==='usb_scan_poll'&&window.__mock.transientScanFails<2){window.__mock.transientScanFails++;throw Error('Synthetic transient USB startup')}
+ if(cmd==='cancel_queue'){window.__mock.calls.cancel_queue=(window.__mock.calls.cancel_queue??0)+1;await new Promise(r=>setTimeout(r,150));cancelled=true;return {cancelled:5190,archived_done:0,archived_errors:1}}
+ if(cmd==='get_import_status'&&cancelled){return {total:0,done:0,imported:0,duplicates:0,failed:0,paused:false,running:false,errors:[]}}
+ if(cmd==='get_queue_summary'&&cancelled){return {total:0,discovered:0,queued:0,copying:0,verifying:0,done:0,paused:0,error:0,source_unavailable:0,verified_bytes:0,known_total_bytes:0,unknown_sizes:0,archived_done:161,archived_errors:1,archived_cancelled:5190}}
+ if(cmd==='get_jobs'&&cancelled){return []}
+ if(cmd==='get_jobs_page'&&cancelled){return args.filter==='history'?{jobs:[{...fixture,id:2,state:'cancelled',rel_path:'imported/SYNTH_CANCELLED.JPG',last_error:null}],next:null}:{jobs:[],next:null}}
+ if(cmd==='archive_completed_jobs'){window.__mock.calls.archive_completed_jobs=(window.__mock.calls.archive_completed_jobs??0)+1;acknowledged=true;return 161}
+ if(cmd==='get_jobs_page'){window.__mock.calls.get_jobs_page=(window.__mock.calls.get_jobs_page??0)+1;return args.filter==='problems'?{jobs:[fixture],next:null}:args.filter==='history'&&acknowledged?{jobs:[{...fixture,id:1,state:'done',rel_path:'imported/SYNTH_1.JPG',last_error:null,bytes_done:100}],next:null}:{jobs:[],next:null}}
+ if(cmd==='get_queue_summary'&&acknowledged){const q=await original(cmd,args);return {...q,total:q.total-q.done,done:0,archived_done:161,error:1,paused:q.paused-1,verified_bytes:0,known_total_bytes:q.known_total_bytes-q.verified_bytes}}
+ return original(cmd,args)};})();
+`;
+const server=http.createServer((req,res)=>{
+ let name=req.url==='/'?'index.html':req.url.replace(/^\//,'');
+ if(name.includes('..'))return res.writeHead(404).end();
+ let p=path.join(dist,name);
+ if(!fs.existsSync(p))return res.writeHead(404).end();
+ if(name==='index.html'){res.setHeader('Content-Type','text/html');res.end(fs.readFileSync(p,'utf8').replace('<head>','<head><script>'+mock+'</script>'));return}
+ res.setHeader('Content-Type',name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'application/octet-stream');res.end(fs.readFileSync(p))
+});
+await new Promise(r=>server.listen(0,'127.0.0.1',r));
+const profiles=path.resolve(root,'../../target/ui-smoke');fs.mkdirSync(profiles,{recursive:true});const profile=fs.mkdtempSync(path.join(profiles,'queue-toggle-'));
+const chrome=spawn('C:/Program Files/Google/Chrome/Application/chrome.exe',['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-component-update','--remote-debugging-port=0','--user-data-dir='+profile,'--window-size=1360,880','about:blank'],{windowsHide:true,stdio:'ignore'});
+let ws;const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+try{
+ const portFile=path.join(profile,'DevToolsActivePort');
+ for(let i=0;i<100&&!fs.existsSync(portFile);i++)await sleep(100);
+ const port=Number(fs.readFileSync(portFile,'utf8').split(/\r?\n/)[0]);
+ const targets=await(await fetch('http://127.0.0.1:'+port+'/json',{signal:AbortSignal.timeout(5000)})).json();
+ const target=targets.find(t=>t.type==='page');ws=new WebSocket(target.webSocketDebuggerUrl);
+ await new Promise((r,j)=>{ws.onopen=r;ws.onerror=j;setTimeout(()=>j(Error("CDP websocket timeout")),7000).unref()});
+ let seq=0;const pending=new Map(),errors=[];
+ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id){const p=pending.get(m.id);pending.delete(m.id);m.error?p.reject(m.error):p.resolve(m.result)}else if(m.method==='Runtime.exceptionThrown')errors.push(m.params.exceptionDetails.text)};
+ const call=(method,params={})=>new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});setTimeout(()=>{if(pending.delete(id))reject(Error("CDP request timeout "+method))},10000).unref();ws.send(JSON.stringify({id,method,params}))});
+ const ev=async expression=>(await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true})).result.value;
+ const wait=async(expr,max=100)=>{for(let i=0;i<max;i++){if(await ev(expr))return;await sleep(100)}throw Error('timeout '+expr)};
+ await call('Runtime.enable');await call('Page.enable');
+ await call('Page.navigate',{url:'http://127.0.0.1:'+server.address().port+'/'});
+ await wait("window.__mock?.transientScanFails===1");
+ assert(await ev("!document.querySelector('.persistent-usb').innerText.includes('Synthetic transient USB startup')"));
+ await wait("document.querySelector('.usb-gallery') && document.querySelector('.photo-tile')",150);
+ assert.equal(await ev("window.__mock.transientScanFails"),2);
+ assert.equal(await ev("window.__mock.calls.usb_scan_start"),1);
+ assert(await ev("!document.querySelector('.persistent-usb').innerText.includes('Synthetic transient USB startup')"));
+ console.log('PASS transient USB scan polls recover without a new scan or warning');
+ await wait("document.querySelector('.gallery-footer')?.innerText.includes('Список загружен') && document.querySelector('.gallery-footer')?.innerText.replace(/\\s/g,'').includes('5352объектов')",200);
+ await ev("[...document.querySelectorAll('.sidebar-item')].find(b=>b.innerText.includes('Очередь')).click()");
+ await wait("document.querySelector('.queue-panel') && document.querySelector('.big')?.innerText.replace(/\\s/g,'').includes('161из5352')");
+ const paused=await ev("({text:document.querySelector('.queue-panel').innerText,button:document.querySelector('.queue-toggle')?.getAttribute('aria-label'),count:document.querySelectorAll('.queue-toggle').length})");
+ assert(paused.text.includes('На паузе'));assert(paused.text.replace(/\s/g,'').includes('5191'));assert.equal(paused.button,'Продолжить очередь');assert.equal(paused.count,1);
+ assert(await ev("!document.querySelector('.queue-panel .rate')"));
+ assert.equal(await ev("window.__mock.calls.resume_queue??0"),0,"restart never auto-resumes");
+ console.log('REOPEN paused 161/5352, 5191 paused, no fake speed');
+ await ev("[...document.querySelectorAll('.sidebar-item')].find(b=>b.innerText.includes('iPhone')).click()");
+ await wait("!document.querySelector('.persistent-usb').hidden");
+ await ev("document.querySelector('.photo-check').click()");
+ await ev("[...document.querySelectorAll('.selection-bar button')].find(x=>x.innerText==='Выбрать все').click()");
+ await wait("document.querySelector('.selection-bar')?.innerText.replace(/\\s/g,'').includes('5352выбрано')");
+ await ev("document.querySelector('.import-action').click()");
+ await wait("document.querySelector('.enqueue-progress progress')?.value>0");
+ await ev("[...document.querySelectorAll('.sidebar-item')].find(b=>b.innerText.includes('Избранное')).click()");
+ await wait("document.querySelector('.persistent-usb').hidden && document.querySelector('.queue-mini')?.innerText.includes('Подготовка очереди')");
+ const prepare=await ev("({data:document.querySelector('.queue-mini').innerText,committed:window.__mock.committed??0})");assert.equal(prepare.committed,0);
+ await wait("window.__mock.committed===5352");
+ await sleep(300);
+ assert(await ev("document.querySelector('.archive-gallery h1')?.innerText==='Избранное'"));
+ assert.deepEqual(await ev("window.__mock.queued"),[5352]);
+ console.log('NAVIGATION during prepare preserved active view and one 5352 request',JSON.stringify(prepare));
+ await ev("[...document.querySelectorAll('.sidebar-item')].find(b=>b.innerText.includes('Очередь')).click()");
+ await wait("document.querySelector('.queue-panel')");
+ // Capture a stale paused status read, then send one explicit resume despite rapid clicks.
+ await ev("window.__mock.statusDelay=700;window.__mock.queueDelay=300");
+ await wait("window.__mock.statusPending>0");
+ await ev("(()=>{const b=document.querySelector('.queue-toggle');b.click();b.click();b.click()})()");
+ await wait("window.__mock.calls.resume_queue===1&&document.querySelector('.queue-toggle')?.getAttribute('aria-label')==='Приостановить очередь'&&!document.querySelector('.queue-toggle').disabled");
+ assert.equal(await ev("window.__mock.calls.resume_queue"),1);
+ assert(await ev("document.querySelector('.big')?.innerText.replace(/\\s/g,'').includes('161из5352')"));
+ assert.equal(await ev("document.querySelectorAll('.queue-toggle').length"),1);
+ // Details on demand: no raw path/attempts by default, expand exact row.
+ assert(await ev("!document.querySelector('.job-detail')"));
+ await ev("document.querySelector('.job-details-btn').click()");
+ await wait("document.querySelector('.job-detail')?.innerText.includes('Попыток')");
+ await ev("document.querySelector('.job-details-btn').click()");
+ await wait("!document.querySelector('.job-detail')");
+ // Global pause works while browsing Favorites, and one click means one request.
+ await ev("[...document.querySelectorAll('.sidebar-item')].find(b=>b.innerText.includes('Избранное')).click()");
+ await wait("document.querySelector('.archive-gallery')&&document.querySelector('.queue-mini')&&document.querySelector('.queue-toggle')?.getAttribute('aria-label')==='Приостановить очередь'");
+ await ev("(()=>{const b=document.querySelector('.queue-toggle');b.click();b.click();b.click()})()");
+ await wait("window.__mock.calls.pause_queue===1&&document.querySelector('.queue-toggle')?.getAttribute('aria-label')==='Продолжить очередь'&&!document.querySelector('.queue-toggle').disabled");
+ assert.equal(await ev("window.__mock.calls.pause_queue"),1);
+ // A failed resume leaves paused authoritative state and offers no automatic retry.
+ await ev("window.__mock.failResume=true;document.querySelector('.queue-toggle').click()");
+ await wait("window.__mock.calls.resume_queue===2&&document.querySelector('.mini-error')&&!document.querySelector('.queue-toggle').disabled");
+ assert(await ev("document.querySelector('.queue-toggle').getAttribute('aria-label')==='Продолжить очередь'"));
+ await sleep(1000);assert.equal(await ev("window.__mock.calls.resume_queue"),2);
+ await ev("[...document.querySelectorAll('.sidebar-item')].find(b=>b.innerText.includes('Очередь')).click()");
+ await wait("document.querySelector('.queue-panel')");
+ console.log('PASS global single queue toggle, stale poll ignored, double-click guarded, failed resume leaves pause');
+ await ev("[...document.querySelectorAll('.finish-actions button')].find(x=>x.innerText.startsWith('В историю')).click()");
+ await wait("document.querySelector('.finish-actions').innerText.includes('Оригиналы')");assert.equal(await ev("window.__mock.calls.archive_completed_jobs??0"),0);
+ await ev("[...document.querySelectorAll('.finish-actions button')].find(x=>x.innerText==='Подтвердить').click()");
+ await wait("window.__mock.calls.archive_completed_jobs===1&&document.querySelector('.queue-panel').innerText.includes('В истории: 161')");
+ await ev("[...document.querySelectorAll('.filters button')].find(x=>x.innerText==='Проблемы').click()");await wait("document.querySelector('.job-name')?.innerText==='SYNTH_ERROR.JPG'");
+ await ev("[...document.querySelectorAll('.filters button')].find(x=>x.innerText==='История').click()");await wait("document.querySelector('.job-name')?.innerText==='SYNTH_1.JPG'");
+ assert.equal(await ev("window.__mock.calls.resume_queue"),2);console.log('PASS done acknowledged separately, errors and history reachable, no auto resume');
+ // Global and queue-view cancel share the same deliberate modal; dismiss never sends IPC.
+ assert.equal(await ev("document.querySelectorAll('.queue-cancel').length"),2);
+ await ev("document.querySelector('.window-titlebar .queue-cancel').click()");
+ await wait("document.querySelector('.cancel-queue-dialog').open");
+ assert.equal(await ev("window.__mock.calls.cancel_queue??0"),0);
+ assert(await ev("document.querySelector('.cancel-queue-dialog').innerText.includes('оригиналы не удаляются')"));
+ await ev("[...document.querySelectorAll('.cancel-queue-dialog button')].find(x=>x.innerText==='Продолжить работу').click()");
+ await wait("!document.querySelector('.cancel-queue-dialog').open");
+ assert.equal(await ev("window.__mock.calls.cancel_queue??0"),0);
+ await ev("document.querySelector('.queue-heading .queue-cancel').click()");
+ await wait("document.querySelector('.cancel-queue-dialog').open");
+ await ev("(()=>{const b=document.querySelector('.cancel-confirm');b.click();b.click()})()");
+ await wait("window.__mock.calls.cancel_queue===1&&!document.querySelector('.queue-mini')");
+ assert.equal(await ev("document.querySelectorAll('.queue-cancel').length"),0);
+ await ev("[...document.querySelectorAll('.filters button')].find(x=>x.innerText==='История').click()");
+ await wait("document.querySelector('.job-name')?.innerText==='SYNTH_CANCELLED.JPG'");
+ assert(await ev("document.querySelector('.job-pill').innerText==='Отменено'"));
+ assert.equal(await ev("window.__mock.calls.cancel_queue"),1);
+ console.log('PASS cancel from titlebar and queue view, dismiss no IPC, explicit confirm one call, cancelled history and hidden idle titlebar');
+ const screenshot=await call('Page.captureScreenshot',{format:'png'});fs.writeFileSync(path.join(profile,'synthetic-queue.png'),Buffer.from(screenshot.data,'base64'));
+ console.log('PASS Russian persistent queue, navigation while preparing, resume exact count, 0 JS exceptions? '+errors.length);assert.equal(errors.length,0)
+}finally{if(ws)ws.close();chrome.kill();server.close()}

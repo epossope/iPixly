@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = ["core", "probe", "app/src-tauri", "transport-localsend"]
+default-members = ["core", "probe", "app/src-tauri", "transport-localsend"]
+# Reference builds live under vendor/ and own their own manifests; they are
+# pinned clones (see docs/reuse_map.md), never workspace members.
+exclude = ["vendor/rollport/src-tauri", "transport-localsend/third_party/localsend-core"]
+
+# vendor/rollport has its own workspace and is intentionally NOT a member:
+# it is a pinned reference build (see docs/reuse_map.md), not our code.
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+rusqlite = { version = "0.43", features = ["bundled"] }
+sha2 = "0.11.3"
+fs4 = "1.1.1"

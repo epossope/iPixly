@@ -1,0 +1,58 @@
+{
+    "productName": "iPixly",
+    "version": "0.2.1",
+    "identifier": "com.ifoto.app",
+    "build": {
+        "beforeDevCommand": "pnpm dev",
+        "devUrl": "http://localhost:5173",
+        "beforeBuildCommand": "pnpm build",
+        "frontendDist": "../dist"
+    },
+    "app": {
+        "trayIcon": {
+            "id": "ipixly-tray",
+            "iconPath": "icons/tray-icon.png",
+            "tooltip": "iPixly",
+            "showMenuOnLeftClick": false,
+            "iconIsTemplate": false
+        },
+        "windows": [
+            {
+                "title": "iPixly — медиатека",
+                "width": 1280,
+                "height": 800,
+                "minWidth": 800,
+                "minHeight": 600,
+                "resizable": true,
+                "decorations": false,
+                "center": true
+            }
+        ],
+        "security": {
+            "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost data: blob:; media-src 'self' asset: http://asset.localhost blob:; style-src 'self' 'unsafe-inline'",
+            "assetProtocol": {
+                "enable": true,
+                "scope": []
+            }
+        }
+    },
+    "bundle": {
+        "active": true,
+        "targets": ["nsis"],
+        "icon": ["icons/icon.ico"],
+        "windows": {
+            "allowDowngrades": false,
+            "nsis": {
+                "installMode": "currentUser",
+                "template": "nsis/installer.nsi",
+                "installerHooks": "installer-hooks.nsh",
+                "installerIcon": "icons/icon.ico",
+                "uninstallerIcon": "icons/icon.ico",
+                "headerImage": "icons/installer-header.bmp",
+                "uninstallerHeaderImage": "icons/installer-header.bmp",
+                "sidebarImage": "icons/installer-sidebar.bmp"
+            }
+        },
+        "resources": ["public-notices/THIRD_PARTY_LICENSES.txt"]
+    }
+}

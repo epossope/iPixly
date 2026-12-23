@@ -1,0 +1,1101 @@
+; Based on Tauri CLI 2.13.1 official template; modifications for iPixly in-place upgrade.
+; SPDX-License-Identifier: MIT OR Apache-2.0 (see adjacent Tauri license files).
+Target {{installer_target}}
+Unicode {{unicode}}
+ManifestDPIAware true
+; Add in `dpiAwareness` `PerMonitorV2` to manifest for Windows 10 1607+ (note this should not affect lower versions since they should be able to ignore this and pick up `dpiAware` `true` set by `ManifestDPIAware true`)
+; Currently undocumented on NSIS's website but is in the Docs folder of source tree, see
+; https://github.com/kichik/nsis/blob/5fc0b87b819a9eec006df4967d08e522ddd651c9/Docs/src/attributes.but#L286-L300
+; https://github.com/tauri-apps/tauri/pull/10106
+ManifestDPIAwareness PerMonitorV2
+
+!if "{{compression}}" == "none"
+  SetCompress off
+!else
+  ; Set the compression algorithm. We default to LZMA.
+  SetCompressor /SOLID "{{compression}}"
+!endif
+
+; Keep above !include to stay ahead of any plugin command
+; see https://github.com/tauri-apps/tauri/pull/15422#discussion_r3289239624
+{{#if signed_plugins_path}}
+!addplugindir "{{signed_plugins_path}}"
+{{else}}
+{{#each additional_plugins_paths}}
+!addplugindir "{{this}}"
+{{/each}}
+{{/if}}
+
+!include MUI2.nsh
+!include FileFunc.nsh
+!include x64.nsh
+!include WordFunc.nsh
+!include "FileAssociation.nsh"
+!include "Win\COM.nsh"
+!include "Win\Propkey.nsh"
+!include "Win\RestartManager.nsh"
+!include "StrFunc.nsh"
+${StrCase}
+${StrLoc}
+
+; The tauri directory, i.e. the one holding `tauri.conf.json`. Defined here
+; rather than with the other defines below because the installer hooks are
+; included on the next line and a hook can only use what is already defined,
+; and pointing at a file kept next to the config is what a hook needs it for:
+;   !define MUI_UNICON "${TAURIDIR}\nsis\uninstall.ico"
+{{#if tauri_dir}}
+!define TAURIDIR "{{tauri_dir}}"
+{{/if}}
+
+{{#if installer_hooks}}
+!include "{{installer_hooks}}"
+{{/if}}
+
+!define MANUFACTURER "{{manufacturer}}"
+!define PRODUCTNAME "{{product_name}}"
+!define VERSION "{{version}}"
+!define VERSIONWITHBUILD "{{version_with_build}}"
+!define HOMEPAGE "{{homepage}}"
+!define INSTALLMODE "{{install_mode}}"
+!define LICENSE "{{license}}"
+!define INSTALLERICON "{{installer_icon}}"
+!define SIDEBARIMAGE "{{sidebar_image}}"
+!define HEADERIMAGE "{{header_image}}"
+!define UNINSTALLERICON "{{uninstaller_icon}}"
+!define UNINSTALLERHEADERIMAGE "{{uninstaller_header_image}}"
+!define MAINBINARYNAME "{{main_binary_name}}"
+!define MAINBINARYSRCPATH "{{main_binary_path}}"
+!define BUNDLEID "{{bundle_id}}"
+!define COPYRIGHT "{{copyright}}"
+!define OUTFILE "{{out_file}}"
+!define ARCH "{{arch}}"
+!define ALLOWDOWNGRADES "{{allow_downgrades}}"
+!define DISPLAYLANGUAGESELECTOR "{{display_language_selector}}"
+!define INSTALLWEBVIEW2MODE "{{install_webview2_mode}}"
+!define WEBVIEW2INSTALLERARGS "{{webview2_installer_args}}"
+!define WEBVIEW2BOOTSTRAPPERPATH "{{webview2_bootstrapper_path}}"
+!define WEBVIEW2INSTALLERPATH "{{webview2_installer_path}}"
+!define MINIMUMWEBVIEW2VERSION "{{minimum_webview2_version}}"
+!define WINDOWSUNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall"
+; iPixly retains the installed iFoto registry identity (NOT the display name).
+!define LEGACYPRODUCTNAME "iFoto"
+!define UNINSTKEY "${WINDOWSUNINSTKEY}\${LEGACYPRODUCTNAME}"
+!define MANUKEY "Software\ifoto"
+!define MANUPRODUCTKEY "${MANUKEY}\${LEGACYPRODUCTNAME}"
+!define UNINSTALLERSIGNCOMMAND "{{uninstaller_sign_cmd}}"
+!define ESTIMATEDSIZE "{{estimated_size}}"
+!define STARTMENUFOLDER "{{start_menu_folder}}"
+
+# additional plugins
+;
+; Keep above the includes below, they use plugin commands
+!addplugindir "${ADDITIONALPLUGINSPATH}"
+
+; Command line arguments without the executable path
+Var InstallerArgs
+
+; Command line flags, set to 1 when the flag was passed to the installer
+Var PassiveMode    ; /P
+Var UpdateMode     ; /UPDATE
+Var NoShortcutMode ; /NS
+
+; Start menu folder picked in the start menu page,
+; also used by the uninstaller to find the shortcut to delete
+Var AppStartMenuFolder
+
+; Uninstall registry key of a previous WiX installation,
+; empty when we are not migrating away from WiX
+Var WixUninstallKey
+
+; Install directory of a previous installation, read from the registry
+Var PreviousInstallDir
+; Registered install directory, validated before any write and never relocated.
+Var LegacyInstallDir
+
+; Main binary name of a previous installation, read from the registry.
+; We used to use the product name as main binary name,
+; so this is not necessarily `${MAINBINARYNAME}.exe`
+Var OldMainBinaryName
+
+; Install directory passed with `/D=`, empty if there is none.
+; Kept because `MULTIUSER_INIT` overwrites $INSTDIR when install mode is `both`
+Var CmdLineInstallDir
+
+; Version of a previous installation, empty if there is none
+Var ExistingVersion
+
+; How ${VERSION} compares to the version of a previous installation,
+; 0 if equal, 1 if we are upgrading and -1 if we are downgrading
+Var VersionCompareResult
+
+; Macros and variables only, with no instructions and no dependency on installer
+; state, so that they stay safe to include from anywhere in a template
+!include "console.nsh"
+!include "context.nsh"
+!include "dpi.nsh"
+!include "process.nsh"
+!include "shell.nsh"
+
+; Functions built on top of the macros above
+!include "shortcuts.nsh"
+
+Name "${PRODUCTNAME}"
+BrandingText "${COPYRIGHT}"
+OutFile "${OUTFILE}"
+
+; We don't actually use this value as default install path,
+; it's just for nsis to append the product name folder in the directory selector
+; https://nsis.sourceforge.io/Reference/InstallDir
+!define PLACEHOLDER_INSTALL_DIR "placeholder\${PRODUCTNAME}"
+InstallDir "${PLACEHOLDER_INSTALL_DIR}"
+
+VIProductVersion "${VERSIONWITHBUILD}"
+VIAddVersionKey "ProductName" "${PRODUCTNAME}"
+VIAddVersionKey "FileDescription" "${PRODUCTNAME}"
+VIAddVersionKey "LegalCopyright" "${COPYRIGHT}"
+VIAddVersionKey "FileVersion" "${VERSION}"
+VIAddVersionKey "ProductVersion" "${VERSION}"
+
+; Uninstaller signing command
+!if "${UNINSTALLERSIGNCOMMAND}" != ""
+  !uninstfinalize '${UNINSTALLERSIGNCOMMAND}'
+!endif
+
+; Handle install mode, `perUser`, `perMachine` or `both`
+!if "${INSTALLMODE}" == "perMachine"
+  RequestExecutionLevel admin
+!endif
+
+!if "${INSTALLMODE}" == "currentUser"
+  RequestExecutionLevel user
+!endif
+
+!if "${INSTALLMODE}" == "both"
+  !define MULTIUSER_MUI
+  !define MULTIUSER_INSTALLMODE_INSTDIR "${PRODUCTNAME}"
+  !define MULTIUSER_INSTALLMODE_COMMANDLINE
+  !if "${ARCH}" == "x64"
+    !define MULTIUSER_USE_PROGRAMFILES64
+  !else if "${ARCH}" == "arm64"
+    !define MULTIUSER_USE_PROGRAMFILES64
+  !endif
+  !define MULTIUSER_INSTALLMODE_DEFAULT_REGISTRY_KEY "${UNINSTKEY}"
+  !define MULTIUSER_INSTALLMODE_DEFAULT_REGISTRY_VALUENAME "CurrentUser"
+  !define MULTIUSER_INSTALLMODEPAGE_SHOWUSERNAME
+  !define MULTIUSER_INSTALLMODE_FUNCTION SetMultiUserInstallLocation
+  !define MULTIUSER_EXECUTIONLEVEL Highest
+  !include MultiUser.nsh
+!endif
+
+; Installer icon, unless an installer hook already defined one
+!if "${INSTALLERICON}" != ""
+  !ifndef MUI_ICON
+    !define MUI_ICON "${INSTALLERICON}"
+  !endif
+!endif
+
+; Installer sidebar image
+!if "${SIDEBARIMAGE}" != ""
+  !define MUI_WELCOMEFINISHPAGE_BITMAP "${SIDEBARIMAGE}"
+!endif
+
+; Enable header images for installer and uninstaller pages when either image is configured.
+!if "${HEADERIMAGE}" != ""
+  !define MUI_HEADERIMAGE
+!else if "${UNINSTALLERHEADERIMAGE}" != ""
+  !define MUI_HEADERIMAGE
+!endif
+
+; Installer header image
+!if "${HEADERIMAGE}" != ""
+  !define MUI_HEADERIMAGE_BITMAP "${HEADERIMAGE}"
+!endif
+
+; Uninstaller header image
+!if "${UNINSTALLERHEADERIMAGE}" != ""
+  !define MUI_HEADERIMAGE_UNBITMAP "${UNINSTALLERHEADERIMAGE}"
+!endif
+
+; Uninstaller icon, unless an installer hook already defined one
+!if "${UNINSTALLERICON}" != ""
+  !ifndef MUI_UNICON
+    !define MUI_UNICON "${UNINSTALLERICON}"
+  !endif
+!endif
+
+; Define registry key to store installer language
+!define MUI_LANGDLL_REGISTRY_ROOT "HKCU"
+!define MUI_LANGDLL_REGISTRY_KEY "${MANUPRODUCTKEY}"
+!define MUI_LANGDLL_REGISTRY_VALUENAME "Installer Language"
+
+; Installer pages, must be ordered as they appear
+; 1. Welcome Page
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!insertmacro MUI_PAGE_WELCOME
+
+; 2. License Page (if defined)
+!if "${LICENSE}" != ""
+  !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+  !insertmacro MUI_PAGE_LICENSE "${LICENSE}"
+!endif
+
+; 3. Install mode (if it is set to `both`)
+!if "${INSTALLMODE}" == "both"
+  !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+  !insertmacro MULTIUSER_PAGE_INSTALLMODE
+!endif
+
+; 4. Custom page to ask user if he wants to reinstall/uninstall
+;    only if a previous installation was detected
+!include "pages\reinstall.nsh"
+Page custom PageInPlaceOnly
+
+; 5. Choose install directory page
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE ValidateRegisteredDestination
+!insertmacro MUI_PAGE_DIRECTORY
+
+; 6. Start menu shortcut page
+!if "${STARTMENUFOLDER}" != ""
+  !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+  !define MUI_STARTMENUPAGE_DEFAULTFOLDER "${STARTMENUFOLDER}"
+!else
+  !define MUI_PAGE_CUSTOMFUNCTION_PRE Skip
+!endif
+!insertmacro MUI_PAGE_STARTMENU Application $AppStartMenuFolder
+
+; 7. Installation page
+!insertmacro MUI_PAGE_INSTFILES
+
+; 8. Finish page
+;
+; Don't auto jump to finish page after installation page,
+; because the installation page has useful info that can be used debug any issues with the installer.
+!define MUI_FINISHPAGE_NOAUTOCLOSE
+; Use show readme button in the finish page as a button create a desktop shortcut
+!define MUI_FINISHPAGE_SHOWREADME
+!define MUI_FINISHPAGE_SHOWREADME_TEXT "$(createDesktop)"
+!define MUI_FINISHPAGE_SHOWREADME_FUNCTION CreateOrUpdateDesktopShortcut
+; Show run app after installation.
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_FUNCTION RunMainBinary
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+; Allow hooks to `!undef` or redefine the finish page defines above
+!ifmacrodef NSIS_HOOK_PREFINISHPAGE
+  !insertmacro NSIS_HOOK_PREFINISHPAGE
+!endif
+!insertmacro MUI_PAGE_FINISH
+
+Function RunMainBinary
+  nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
+FunctionEnd
+
+; Uninstaller Pages
+; 1. Confirm uninstall page
+; Default unchecked. Cleanup is explicit and independently confirmed by the
+; installed application before it deletes exact service files. No silent wipe.
+Var PurgeDataRequested
+Var PurgeDataCheckbox
+Var PurgePageDialog
+Var PurgePageDpi
+Var PurgeBoxY
+Var PurgeBoxWidth
+Var PurgeBoxHeight
+Function un.PurgeConfirmShow
+  StrCpy $PurgeDataRequested 0
+  FindWindow $PurgePageDialog "#32770" "" $HWNDPARENT
+  System::Call "user32::GetDpiForWindow(p $PurgePageDialog) i .s"
+  Pop $PurgePageDpi
+  ${ScaleToDpi} 100 $PurgePageDpi $PurgeBoxY
+  ${ScaleToDpi} 350 $PurgePageDpi $PurgeBoxWidth
+  ${ScaleToDpi} 25 $PurgePageDpi $PurgeBoxHeight
+  System::Call 'user32::CreateWindowExW(i ${__NSD_CheckBox_EXSTYLE}, w "${__NSD_CheckBox_CLASS}", w "Удалить настройки и каталог (не оригиналы фото и видео)", i ${__NSD_CheckBox_STYLE}, i 0, i $PurgeBoxY, i $PurgeBoxWidth, i $PurgeBoxHeight, p $PurgePageDialog, p0, p0, p0) p .s'
+  Pop $PurgeDataCheckbox
+  ${If} $PurgeDataCheckbox != 0
+    SendMessage $HWNDPARENT ${WM_GETFONT} 0 0 $R0
+    SendMessage $PurgeDataCheckbox ${WM_SETFONT} $R0 1
+  ${EndIf}
+FunctionEnd
+Function un.PurgeConfirmLeave
+  StrCpy $PurgeDataRequested 0
+  ${If} $PurgeDataCheckbox != 0
+    SendMessage $PurgeDataCheckbox ${BM_GETCHECK} 0 0 $PurgeDataRequested
+  ${EndIf}
+FunctionEnd
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW un.PurgeConfirmShow
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.PurgeConfirmLeave
+!define MUI_PAGE_CUSTOMFUNCTION_PRE un.SkipIfPassive
+!insertmacro MUI_UNPAGE_CONFIRM
+
+; 2. Uninstalling Page
+!insertmacro MUI_UNPAGE_INSTFILES
+
+;Languages
+; PageReinstall reads the misspelled `choowHowToInstall` as a fallback, and makensis warns
+; about a language string that is read but never set, so default it to an empty string for
+; every language. This runs before the language files are included, so a custom language
+; file that only defines the old spelling overrides the default and the fallback shows its
+; text. `0` as the language id means the language inserted right above.
+; TODO: remove the `choowHowToInstall` fallback in a future major version
+{{#each languages}}
+!insertmacro MUI_LANGUAGE "{{this}}"
+LangString choowHowToInstall 0 ""
+{{/each}}
+!insertmacro MUI_RESERVEFILE_LANGDLL
+{{#each language_files}}
+  !include "{{this}}"
+{{/each}}
+
+; Rebranding must not invoke an old uninstaller or create a second registration.
+; A legacy record is accepted only when its quoted uninstall/location and exact
+; known binary agree. Unknown or malformed registrations fail without writes.
+; Abort alone in .onInit or a page callback can be invisible to the user.
+; Show an actionable refusal in interactive mode; silent runs use the default.
+!macro IPIXLY_REFUSE MESSAGE
+  MessageBox MB_OK|MB_ICONSTOP "${MESSAGE}" /SD IDOK
+  Abort "${MESSAGE}"
+!macroend
+
+; Validate every existing ancestor, including the drive root. Missing components
+; are allowed only for a fresh destination; errors other than not-found refuse.
+; This is path validation, not a claim of protection against concurrent hostile
+; namespace changes. No recursive removal is performed.
+!macro IPIXLY_DEFINE_PATH_CHECKS PREFIX
+Function ${PREFIX}CheckInstallAncestors
+  GetFullPathName $R0 "$INSTDIR"
+  StrCpy $R1 $R0 2 1
+  ${If} $R1 != ":\"
+    !insertmacro IPIXLY_REFUSE "Выберите обычную папку на локальном диске."
+  ${EndIf}
+  StrLen $R1 $R0
+  ${If} $R1 <= 3
+    !insertmacro IPIXLY_REFUSE "Выберите отдельную папку приложения, а не корень диска."
+  ${EndIf}
+  StrCpy $INSTDIR $R0
+  ${Do}
+    System::Call 'kernel32::GetFileAttributesW(w "$R0") i .r8 ?e'
+    Pop $R2
+    ${If} $8 = -1
+      ${If} $R2 != 2
+      ${AndIf} $R2 != 3
+        !insertmacro IPIXLY_REFUSE "Installation folder path could not be verified."
+      ${EndIf}
+      StrLen $R1 $R0
+      ${If} $R1 <= 3
+        !insertmacro IPIXLY_REFUSE "Installation drive is unavailable."
+      ${EndIf}
+    ${Else}
+      IntOp $R2 $8 & 0x410
+      ${If} $R2 != 0x10
+        !insertmacro IPIXLY_REFUSE "Папка установки или её родительская папка является ссылкой. Выберите обычную папку."
+      ${EndIf}
+      StrLen $R1 $R0
+      ${If} $R1 = 3
+        ${ExitDo}
+      ${EndIf}
+    ${EndIf}
+    ${GetParent} "$R0" $R1
+    StrLen $R2 $R1
+    ${If} $R2 = 2
+      StrCpy $R1 "$R1\"
+    ${EndIf}
+    ${If} $R1 == ""
+    ${OrIf} $R1 == $R0
+      !insertmacro IPIXLY_REFUSE "Installation folder ancestry could not be verified."
+    ${EndIf}
+    StrCpy $R0 $R1
+  ${Loop}
+FunctionEnd
+
+; Stack: path to an optional ordinary file. Return 0 when missing, 1 when
+; present. Any directory, reparse point or inaccessible target is refused.
+Function ${PREFIX}CheckOptionalInstallFile
+  Pop $R0
+  System::Call 'kernel32::GetFileAttributesW(w "$R0") i .r8 ?e'
+  Pop $R2
+  ${If} $8 = -1
+    ${If} $R2 != 2
+    ${AndIf} $R2 != 3
+      !insertmacro IPIXLY_REFUSE "Installation target could not be verified."
+    ${EndIf}
+    Push 0
+    Return
+  ${EndIf}
+  IntOp $R2 $8 & 0x414
+  ${If} $R2 != 0
+    !insertmacro IPIXLY_REFUSE "Installation target is not an ordinary file."
+  ${EndIf}
+  Push 1
+FunctionEnd
+
+Function ${PREFIX}CheckDecoderTargets
+  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\native-decoder") i .r8 ?e'
+  Pop $R2
+  ${If} $8 = -1
+    ${If} $R2 != 2
+    ${AndIf} $R2 != 3
+      !insertmacro IPIXLY_REFUSE "Native decoder directory could not be verified."
+    ${EndIf}
+    Return
+  ${EndIf}
+  IntOp $R2 $8 & 0x410
+  ${If} $R2 != 0x10
+    !insertmacro IPIXLY_REFUSE "Native decoder directory is linked or not an ordinary directory."
+  ${EndIf}
+  ; Installation rejects unexpected decoder entries; uninstallation preserves them.
+  !if "${PREFIX}" == ""
+  ; Only these three known distribution targets may exist in this directory.
+  ClearErrors
+  FindFirst $R3 $R4 "$INSTDIR\native-decoder\*"
+  ${If} ${Errors}
+    !insertmacro IPIXLY_REFUSE "Native decoder directory contents could not be verified."
+  ${EndIf}
+  ${Do}
+    ${If} $R4 != "."
+    ${AndIf} $R4 != ".."
+    ${AndIf} $R4 != "libmpv-2.dll"
+    ${AndIf} $R4 != "LICENSE.LGPL"
+    ${AndIf} $R4 != "NOTICE.txt"
+      FindClose $R3
+      !insertmacro IPIXLY_REFUSE "В папке декодера есть неизвестные файлы. Файлы не изменены."
+    ${EndIf}
+    ClearErrors
+    FindNext $R3 $R4
+    ${If} ${Errors}
+      ${ExitDo}
+    ${EndIf}
+  ${Loop}
+  FindClose $R3
+  !endif
+  Push "$INSTDIR\native-decoder\libmpv-2.dll"
+  Call ${PREFIX}CheckOptionalInstallFile
+  Pop $R1
+  Push "$INSTDIR\native-decoder\LICENSE.LGPL"
+  Call ${PREFIX}CheckOptionalInstallFile
+  Pop $R1
+  Push "$INSTDIR\native-decoder\NOTICE.txt"
+  Call ${PREFIX}CheckOptionalInstallFile
+  Pop $R1
+FunctionEnd
+!macroend
+
+!insertmacro IPIXLY_DEFINE_PATH_CHECKS ""
+!insertmacro IPIXLY_DEFINE_PATH_CHECKS "un."
+
+Function CheckFreshInstallFolder
+  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR") i .r8 ?e'
+  Pop $R2
+  ${If} $8 = -1
+    ${If} $R2 != 2
+    ${AndIf} $R2 != 3
+      !insertmacro IPIXLY_REFUSE "New installation folder could not be verified."
+    ${EndIf}
+    Return
+  ${EndIf}
+  ClearErrors
+  FindFirst $R3 $R4 "$INSTDIR\*"
+  ${If} ${Errors}
+    !insertmacro IPIXLY_REFUSE "Выберите новую или пустую папку установки."
+  ${EndIf}
+  ${Do}
+    ${If} $R4 != "."
+    ${AndIf} $R4 != ".."
+      FindClose $R3
+      !insertmacro IPIXLY_REFUSE "Выберите новую или пустую папку установки. Существующие файлы сохранены."
+    ${EndIf}
+    ClearErrors
+    FindNext $R3 $R4
+    ${If} ${Errors}
+      ${ExitDo}
+    ${EndIf}
+  ${Loop}
+  FindClose $R3
+FunctionEnd
+Function ValidateRegisteredDestination
+  Call CheckInstallAncestors
+  StrCpy $LegacyInstallDir ""
+  ReadRegStr $6 HKLM "${WINDOWSUNINSTKEY}\iFoto" "UninstallString"
+  ReadRegStr $7 HKLM "${WINDOWSUNINSTKEY}\iPixly" "UninstallString"
+  ${If} "$6$7" != ""
+    !insertmacro IPIXLY_REFUSE "A machine-wide installation is registered. This per-user update will not change it."
+  ${EndIf}
+  ReadRegStr $0 HKCU "${WINDOWSUNINSTKEY}\iPixly" "UninstallString"
+  ReadRegStr $1 HKCU "${WINDOWSUNINSTKEY}\iPixly" "DisplayName"
+  ${If} "$0$1" != ""
+    !insertmacro IPIXLY_REFUSE "A separate iPixly installation is already registered. No changes were made."
+  ${EndIf}
+  ReadRegStr $0 SHCTX "${UNINSTKEY}" "UninstallString"
+  ReadRegStr $1 SHCTX "${UNINSTKEY}" "InstallLocation"
+  ReadRegStr $2 SHCTX "${UNINSTKEY}" "MainBinaryName"
+  ReadRegStr $3 SHCTX "${UNINSTKEY}" "DisplayName"
+  ${If} "$0$1$2$3" == ""
+    Call CheckFreshInstallFolder
+    ClearErrors
+    Return
+  ${EndIf}
+  ${If} $3 != "iFoto"
+  ${AndIf} $3 != "iPixly"
+    !insertmacro IPIXLY_REFUSE "Unknown existing installation. No changes were made."
+  ${EndIf}
+  ${If} $2 != "iphoto.exe"
+  ${AndIf} $2 != "ifoto-app.exe"
+  ${AndIf} $2 != "ipixly.exe"
+    !insertmacro IPIXLY_REFUSE "Unknown previous application file. No changes were made."
+  ${EndIf}
+  StrCpy $LegacyInstallDir $1 -1 1
+  ${If} $LegacyInstallDir == ""
+    !insertmacro IPIXLY_REFUSE "Previous installation path is missing. No changes were made."
+  ${EndIf}
+  ${If} $1 != '$\"$LegacyInstallDir$\"'
+  ${OrIf} $0 != '$\"$LegacyInstallDir\uninstall.exe$\"'
+    !insertmacro IPIXLY_REFUSE "Previous installation record is inconsistent. No changes were made."
+  ${EndIf}
+  GetFullPathName $4 "$LegacyInstallDir"
+  GetFullPathName $5 "$INSTDIR"
+  ${If} $4 == ""
+  ${OrIf} $4 != $LegacyInstallDir
+  ${OrIf} $4 != $5
+    !insertmacro IPIXLY_REFUSE "Обновление возможно только в прежнюю папку установки. Файлы не изменены."
+  ${EndIf}
+  ${IfNot} ${FileExists} "$LegacyInstallDir\$2"
+    !insertmacro IPIXLY_REFUSE "Previous registered executable is missing. No files were replaced."
+  ${EndIf}
+  ${IfNot} ${FileExists} "$LegacyInstallDir\uninstall.exe"
+    !insertmacro IPIXLY_REFUSE "Previous registered uninstaller is missing. No files were replaced."
+  ${EndIf}
+  ; Refuse linked installation roots or registered executable/uninstaller files.
+  System::Call 'kernel32::GetFileAttributesW(w "$LegacyInstallDir") i .r6'
+  IntOp $7 $6 & 0x400
+  ${If} $6 = -1
+  ${OrIf} $7 != 0
+    !insertmacro IPIXLY_REFUSE "Previous installation directory is not an ordinary directory."
+  ${EndIf}
+  System::Call 'kernel32::GetFileAttributesW(w "$LegacyInstallDir\$2") i .r6'
+  IntOp $7 $6 & 0x414
+  ${If} $6 = -1
+  ${OrIf} $7 != 0
+    !insertmacro IPIXLY_REFUSE "Previous registered executable is not an ordinary file."
+  ${EndIf}
+  System::Call 'kernel32::GetFileAttributesW(w "$LegacyInstallDir\uninstall.exe") i .r6'
+  IntOp $7 $6 & 0x414
+  ${If} $6 = -1
+  ${OrIf} $7 != 0
+    !insertmacro IPIXLY_REFUSE "Previous registered uninstaller is not an ordinary file."
+  ${EndIf}
+  StrCpy $INSTDIR $4
+  StrCpy $LegacyInstallDir $4
+  ${If} $2 != "ipixly.exe"
+    Push "$INSTDIR\ipixly.exe"
+    Call CheckOptionalInstallFile
+    Pop $R1
+    ${If} $R1 != 0
+      !insertmacro IPIXLY_REFUSE "В папке уже есть ipixly.exe. Файлы не изменены."
+    ${EndIf}
+  ${EndIf}
+  Call CheckDecoderTargets
+  ; Prevent PageLeaveReinstall from executing the old uninstall command.
+  StrCpy $UpdateMode 1
+  ClearErrors
+FunctionEnd
+
+Function PageInPlaceOnly
+  ; No destructive maintenance choices in an in-place rebrand.
+  Abort
+FunctionEnd
+
+; Migrate only known shortcut filenames whose exact target is the old
+; registered binary. Never overwrite an unrelated destination shortcut.
+!macro MigrateLegacyShortcut OLD NEW
+  ${If} $OldMainBinaryName == "iphoto.exe"
+  ${OrIf} $OldMainBinaryName == "ifoto-app.exe"
+    !insertmacro IsShortcutTarget "${OLD}" "$INSTDIR\$OldMainBinaryName"
+    Pop $ShortcutTargetMatches
+    ${If} $ShortcutTargetMatches = 1
+      !insertmacro SetShortcutTarget "${OLD}" "$INSTDIR\${MAINBINARYNAME}.exe"
+      !insertmacro SetLnkAppUserModelId "${OLD}"
+      !insertmacro IsShortcutTarget "${OLD}" "$INSTDIR\${MAINBINARYNAME}.exe"
+      Pop $ShortcutTargetMatches
+      ${If} $ShortcutTargetMatches = 1
+        ${IfNot} ${FileExists} "${NEW}"
+          ClearErrors
+          Rename "${OLD}" "${NEW}"
+          ; On a locked or colliding shortcut, keep the working old link.
+          ClearErrors
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+!macroend
+Function .onInit
+  ${GetParameters} $InstallerArgs
+  ${GetOptions} $InstallerArgs "/P" $PassiveMode
+  ${IfNot} ${Errors}
+    StrCpy $PassiveMode 1
+  ${EndIf}
+
+  ${GetOptions} $InstallerArgs "/NS" $NoShortcutMode
+  ${IfNot} ${Errors}
+    StrCpy $NoShortcutMode 1
+  ${EndIf}
+
+  ${GetOptions} $InstallerArgs "/UPDATE" $UpdateMode
+  ${IfNot} ${Errors}
+    StrCpy $UpdateMode 1
+  ${EndIf}
+
+  !if "${DISPLAYLANGUAGESELECTOR}" == "true"
+    !insertmacro MUI_LANGDLL_DISPLAY
+  !endif
+
+  !insertmacro SetContext
+
+  ${If} $INSTDIR != "${PLACEHOLDER_INSTALL_DIR}"
+    ; Remember the install dir passed with `/D=`,
+    ; `MULTIUSER_INIT` overwrites $INSTDIR when install mode is `both`
+    StrCpy $CmdLineInstallDir $INSTDIR
+  ${Else}
+    ; Set default install location
+    !if "${INSTALLMODE}" == "perMachine"
+      ${If} ${RunningX64}
+        !if "${ARCH}" == "x64"
+          StrCpy $INSTDIR "$PROGRAMFILES64\${PRODUCTNAME}"
+        !else if "${ARCH}" == "arm64"
+          StrCpy $INSTDIR "$PROGRAMFILES64\${PRODUCTNAME}"
+        !else
+          StrCpy $INSTDIR "$PROGRAMFILES32\${PRODUCTNAME}"
+        !endif
+      ${Else}
+        StrCpy $INSTDIR "$PROGRAMFILES\${PRODUCTNAME}"
+      ${EndIf}
+    !else if "${INSTALLMODE}" == "currentUser"
+      StrCpy $INSTDIR "$LOCALAPPDATA\${PRODUCTNAME}"
+    !endif
+
+    Call RestorePreviousInstallLocation
+  ${EndIf}
+
+
+  !if "${INSTALLMODE}" == "both"
+    !insertmacro MULTIUSER_INIT
+  !endif
+
+  ; Display the installer before checking user-selected paths. An unregistered
+  ; old folder or invalid default must let the interactive user choose another
+  ; location. The directory page and install section both validate before writes.
+  ReadRegStr $R0 SHCTX "${UNINSTKEY}" "UninstallString"
+  ${If} $R0 != ""
+    StrCpy $UpdateMode 1
+  ${EndIf}
+  ClearErrors
+  ; Abort downgrades if they are disabled, in the modes that skip the reinstall page choice:
+  ; silent, passive and update
+  !if "${ALLOWDOWNGRADES}" == "false"
+  ${If} ${Silent}
+  ${OrIf} $PassiveMode = 1
+  ${OrIf} $UpdateMode = 1
+    ; Compare with the same installation the reinstall page would: a WiX one first
+    Call FindWixInstall
+    ${If} $WixSearchResult != ""
+      ReadRegStr $ExistingVersion HKLM "$WixSearchResult" "DisplayVersion"
+    ${Else}
+      ReadRegStr $ExistingVersion SHCTX "${UNINSTKEY}" "DisplayVersion"
+    ${EndIf}
+    nsis_tauri_utils::SemverCompare "${VERSION}" $ExistingVersion
+    Pop $VersionCompareResult
+    ; If downgrading
+    ${If} $VersionCompareResult = -1
+      ${If} ${Silent}
+        !insertmacro WriteErrorToConsole "$(silentDowngrades)"
+      ${Else}
+        MessageBox MB_ICONSTOP "$(silentDowngrades)"
+      ${EndIf}
+      Abort
+    ${EndIf}
+  ${EndIf}
+  !endif
+FunctionEnd
+
+; Sections run in the order they are declared,
+; so this has to stay above `Section Install`
+!include "webview2.nsh"
+
+; Size of the installation in KB and the amount of files and directories
+; it contains, only the size is used but `${GetSize}` needs all three
+Var InstalledSize
+Var InstalledFileCount
+Var InstalledDirCount
+
+Section Install
+  ; Recheck path and registry immediately before any filesystem write.
+  Call ValidateRegisteredDestination
+  !ifmacrodef NSIS_HOOK_PREINSTALL
+    !insertmacro NSIS_HOOK_PREINSTALL
+  !endif
+
+  ; The preinstall hook refuses running executables without terminating them.
+  Call ValidateRegisteredDestination
+  SetOutPath $INSTDIR
+
+  ; Copy main executable
+  ClearErrors
+  File "${MAINBINARYSRCPATH}"
+  ${If} ${Errors}
+    !insertmacro IPIXLY_REFUSE "New executable could not be written. Previous application and data retained."
+  ${EndIf}
+
+  ; Copy resources
+  ClearErrors
+  {{#each resources_dirs}}
+    CreateDirectory "$INSTDIR\\{{this}}"
+  {{/each}}
+  {{#each resources}}
+    File /a "/oname={{this.[1]}}" "{{no-escape @key}}"
+  {{/each}}
+
+  ; Copy external binaries
+  {{#each binaries}}
+    File /a "/oname={{this}}" "{{no-escape @key}}"
+  {{/each}}
+
+  ${If} ${Errors}
+    !insertmacro IPIXLY_REFUSE "Application resources could not be written. Previous application and data retained."
+  ${EndIf}
+
+  ; Create file associations
+  {{#each file_associations as |association| ~}}
+    {{#each association.ext as |ext| ~}}
+      {{#with (association-description association.description ext) as |description| ~}}
+         !insertmacro APP_ASSOCIATE "{{ext}}" "{{or association.name ext}}" "{{description}}" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0" "Open with ${PRODUCTNAME}" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+      {{/with}}
+    {{/each}}
+  {{/each}}
+
+  ; Register deep links
+  {{#each deep_link_protocols as |protocol| ~}}
+    WriteRegStr SHCTX "Software\Classes\\{{protocol}}" "URL Protocol" ""
+    WriteRegStr SHCTX "Software\Classes\\{{protocol}}" "" "URL:${BUNDLEID} protocol"
+    WriteRegStr SHCTX "Software\Classes\\{{protocol}}\DefaultIcon" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+    WriteRegStr SHCTX "Software\Classes\\{{protocol}}\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+  {{/each}}
+
+  ; Create uninstaller
+  ClearErrors
+  WriteUninstaller "$INSTDIR\uninstall.exe"
+  ${If} ${Errors}
+    !insertmacro IPIXLY_REFUSE "Uninstaller could not be written. Previous application and data retained."
+  ${EndIf}
+
+  ; Save $INSTDIR in registry for future installations
+  WriteRegStr SHCTX "${MANUPRODUCTKEY}" "" $INSTDIR
+
+  !if "${INSTALLMODE}" == "both"
+    ; Save install mode to be selected by default for the next installation such as updating
+    ; or when uninstalling
+    WriteRegStr SHCTX "${UNINSTKEY}" $MultiUser.InstallMode 1
+  !endif
+
+  ; Capture the previous known main name before updating the registry.
+  ReadRegStr $OldMainBinaryName SHCTX "${UNINSTKEY}" "MainBinaryName"
+
+  ; Save current MAINBINARYNAME for future updates
+  WriteRegStr SHCTX "${UNINSTKEY}" "MainBinaryName" "${MAINBINARYNAME}.exe"
+
+  ; Registry information for add/remove programs
+  WriteRegStr SHCTX "${UNINSTKEY}" "DisplayName" "${PRODUCTNAME}"
+  WriteRegStr SHCTX "${UNINSTKEY}" "DisplayIcon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\""
+  WriteRegStr SHCTX "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
+  WriteRegStr SHCTX "${UNINSTKEY}" "Publisher" "${MANUFACTURER}"
+  WriteRegStr SHCTX "${UNINSTKEY}" "InstallLocation" "$\"$INSTDIR$\""
+  WriteRegStr SHCTX "${UNINSTKEY}" "UninstallString" "$\"$INSTDIR\uninstall.exe$\""
+  WriteRegDWORD SHCTX "${UNINSTKEY}" "NoModify" "1"
+  WriteRegDWORD SHCTX "${UNINSTKEY}" "NoRepair" "1"
+
+  ${GetSize} "$INSTDIR" "/M=uninstall.exe /S=0K /G=0" $InstalledSize $InstalledFileCount $InstalledDirCount
+  IntOp $InstalledSize $InstalledSize + ${ESTIMATEDSIZE}
+  IntFmt $InstalledSize "0x%08X" $InstalledSize
+  WriteRegDWORD SHCTX "${UNINSTKEY}" "EstimatedSize" "$InstalledSize"
+
+  !if "${HOMEPAGE}" != ""
+    WriteRegStr SHCTX "${UNINSTKEY}" "URLInfoAbout" "${HOMEPAGE}"
+    WriteRegStr SHCTX "${UNINSTKEY}" "URLUpdateInfo" "${HOMEPAGE}"
+    WriteRegStr SHCTX "${UNINSTKEY}" "HelpLink" "${HOMEPAGE}"
+  !endif
+
+  ; Verify mandatory registry values before deleting the old main.
+  ReadRegStr $R0 SHCTX "${UNINSTKEY}" "MainBinaryName"
+  ReadRegStr $R1 SHCTX "${UNINSTKEY}" "InstallLocation"
+  ReadRegStr $R2 SHCTX "${UNINSTKEY}" "UninstallString"
+  ${If} $R0 != "${MAINBINARYNAME}.exe"
+  ${OrIf} $R1 != '$\"$INSTDIR$\"'
+  ${OrIf} $R2 != '$\"$INSTDIR\uninstall.exe$\"'
+    !insertmacro IPIXLY_REFUSE "Registration could not be verified. Previous executable retained."
+  ${EndIf}
+
+  ; New binary, resource files and registration exist before deleting old main.
+  ; Locked older executable stays intact; do not make a successful update
+  ; destructive or unrecoverable merely because old-name cleanup failed.
+  ${If} $OldMainBinaryName == "iphoto.exe"
+  ${OrIf} $OldMainBinaryName == "ifoto-app.exe"
+    ClearErrors
+    Delete "$INSTDIR\$OldMainBinaryName"
+    ${If} ${Errors}
+      DetailPrint "Old executable retained; close it and remove only after verifying iPixly."
+      ClearErrors
+    ${EndIf}
+  ${EndIf}
+
+  ; Update exact legacy links before regular new-install shortcuts.
+  !insertmacro MigrateLegacyShortcut "$SMPROGRAMS\iFoto.lnk" "$SMPROGRAMS\iPixly.lnk"
+  !insertmacro MigrateLegacyShortcut "$DESKTOP\iFoto.lnk" "$DESKTOP\iPixly.lnk"
+  ; Create start menu shortcut
+  !insertmacro MUI_STARTMENU_WRITE_BEGIN Application
+    Call CreateOrUpdateStartMenuShortcut
+  !insertmacro MUI_STARTMENU_WRITE_END
+
+  ; Create desktop shortcut for silent and passive installers
+  ; because finish page will be skipped
+  ${If} $PassiveMode = 1
+  ${OrIf} ${Silent}
+    Call CreateOrUpdateDesktopShortcut
+  ${EndIf}
+
+  !ifmacrodef NSIS_HOOK_POSTINSTALL
+    !insertmacro NSIS_HOOK_POSTINSTALL
+  !endif
+
+  ; Auto close this page for passive mode
+  ${If} $PassiveMode = 1
+    SetAutoClose true
+  ${EndIf}
+SectionEnd
+
+; Arguments passed with the `/ARGS` flag,
+; forwarded to the app when it is started by the installer
+Var LaunchArgs
+
+Function .onInstSuccess
+  ; Check for `/R` flag only in silent and passive installers because
+  ; GUI installer has a toggle for the user to (re)start the app
+  ${If} $PassiveMode = 1
+  ${OrIf} ${Silent}
+    ${GetParameters} $InstallerArgs
+    ${GetOptions} $InstallerArgs "/R" $LaunchArgs
+    ${IfNot} ${Errors}
+      ${GetOptions} $InstallerArgs "/ARGS" $LaunchArgs
+      nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "$LaunchArgs"
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+Function un.onInit
+  !insertmacro SetContext
+
+  !if "${INSTALLMODE}" == "both"
+    !insertmacro MULTIUSER_UNINIT
+  !endif
+
+  !insertmacro MUI_UNGETLANGUAGE
+
+  ${un.GetParameters} $InstallerArgs
+  ${GetOptions} $InstallerArgs "/P" $PassiveMode
+  ${IfNot} ${Errors}
+    StrCpy $PassiveMode 1
+  ${EndIf}
+
+  ${GetOptions} $InstallerArgs "/UPDATE" $UpdateMode
+  ${IfNot} ${Errors}
+    StrCpy $UpdateMode 1
+  ${EndIf}
+
+  ; /DELETEAPPDATA is deliberately ignored; rollback metadata is retained.
+FunctionEnd
+
+{{#if deep_link_protocols}}
+; Command a deep link protocol is registered to open,
+; used to check whether the protocol belongs to this app
+Var DeepLinkCommand
+{{/if}}
+
+Section Uninstall
+  Call un.CheckInstallAncestors
+  Call un.CheckDecoderTargets
+  Push "$INSTDIR\${MAINBINARYNAME}.exe"
+  Call un.CheckOptionalInstallFile
+  Pop $R1
+  Push "$INSTDIR\uninstall.exe"
+  Call un.CheckOptionalInstallFile
+  Pop $R1
+
+  !ifmacrodef NSIS_HOOK_PREUNINSTALL
+    !insertmacro NSIS_HOOK_PREUNINSTALL
+  !endif
+
+  !insertmacro IFOTO_REQUIRE_CLOSED "${MAINBINARYNAME}.exe"
+  ${If} $PurgeDataRequested = 1
+  ${AndIf} $PassiveMode <> 1
+  ${AndIf} $UpdateMode <> 1
+    ${IfNot} ${Silent}
+      ClearErrors
+      ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --purge-app-data' $R0
+      ${If} ${Errors}
+        MessageBox MB_OK|MB_ICONSTOP "Служебные данные сохранены: помощник удаления не запустился." /SD IDOK
+      ${ElseIf} $R0 != 0
+        MessageBox MB_OK|MB_ICONINFORMATION "Удаление служебных данных не завершено; оставшиеся файлы сохранены." /SD IDOK
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+
+  ; A separately provisioned decoder belongs to the application only if its
+  ; exact official hash matches. Never delete a modified/user-supplied DLL.
+  ClearErrors
+  ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --remove-pinned-decoder' $R0
+  ${If} ${Errors}
+  ${OrIf} $R0 != 0
+    DetailPrint "Decoder was not verified; existing library retained."
+  ${EndIf}
+
+  ; Delete the app directory and its content from disk
+  ; Copy main executable
+  Delete "$INSTDIR\${MAINBINARYNAME}.exe"
+
+  ; Delete packaged resources, except the decoder already checked above.
+  {{#each resources}}
+    !if "{{this.[1]}}" != "native-decoder\libmpv-2.dll"
+      !if "{{this.[1]}}" != "native-decoder/libmpv-2.dll"
+        Delete "$INSTDIR\\{{this.[1]}}"
+      !endif
+    !endif
+  {{/each}}
+
+  ; Delete external binaries
+  {{#each binaries}}
+    Delete "$INSTDIR\\{{this}}"
+  {{/each}}
+
+  ; Delete app associations
+  {{#each file_associations as |association| ~}}
+    {{#each association.ext as |ext| ~}}
+      !insertmacro APP_UNASSOCIATE "{{ext}}" "{{or association.name ext}}"
+    {{/each}}
+  {{/each}}
+
+  ; Delete deep links
+  {{#each deep_link_protocols as |protocol| ~}}
+    ReadRegStr $DeepLinkCommand SHCTX "Software\Classes\\{{protocol}}\shell\open\command" ""
+    ${If} $DeepLinkCommand == "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+      DeleteRegKey SHCTX "Software\Classes\\{{protocol}}"
+    ${EndIf}
+  {{/each}}
+
+
+  ; Delete uninstaller
+  Delete "$INSTDIR\uninstall.exe"
+
+  {{#each resources_ancestors}}
+  RMDir /REBOOTOK "$INSTDIR\\{{this}}"
+  {{/each}}
+  RMDir "$INSTDIR"
+
+  ; Remove shortcuts if not updating
+  ${If} $UpdateMode <> 1
+    !insertmacro DeleteAppUserModelId
+
+    ; Remove start menu shortcut
+    !insertmacro MUI_STARTMENU_GETFOLDER Application $AppStartMenuFolder
+    !insertmacro IsShortcutTarget "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
+    Pop $ShortcutTargetMatches
+    ${If} $ShortcutTargetMatches = 1
+      !insertmacro UnpinShortcut "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk"
+      Delete "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk"
+      RMDir "$SMPROGRAMS\$AppStartMenuFolder"
+    ${EndIf}
+    !insertmacro IsShortcutTarget "$SMPROGRAMS\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
+    Pop $ShortcutTargetMatches
+    ${If} $ShortcutTargetMatches = 1
+      !insertmacro UnpinShortcut "$SMPROGRAMS\${PRODUCTNAME}.lnk"
+      Delete "$SMPROGRAMS\${PRODUCTNAME}.lnk"
+    ${EndIf}
+
+    ; Remove desktop shortcuts
+    !insertmacro IsShortcutTarget "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
+    Pop $ShortcutTargetMatches
+    ${If} $ShortcutTargetMatches = 1
+      !insertmacro UnpinShortcut "$DESKTOP\${PRODUCTNAME}.lnk"
+      Delete "$DESKTOP\${PRODUCTNAME}.lnk"
+    ${EndIf}
+  ${EndIf}
+
+  ; Remove registry information for add/remove programs
+  !if "${INSTALLMODE}" == "both"
+    DeleteRegKey SHCTX "${UNINSTKEY}"
+  !else if "${INSTALLMODE}" == "perMachine"
+    DeleteRegKey HKLM "${UNINSTKEY}"
+  !else
+    DeleteRegKey HKCU "${UNINSTKEY}"
+  !endif
+
+  ; Removes the Autostart entry for ${PRODUCTNAME} from the HKCU Run key if it exists.
+  ; This ensures the program does not launch automatically after uninstallation if it exists.
+  ; If it doesn't exist, it does nothing.
+  ; We do this when not updating (to preserve the registry value on updates)
+  ${If} $UpdateMode <> 1
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
+  ${EndIf}
+
+  ; No recursive data deletion. Only the explicit helper may unlink verified service files; legacy AppData, backups and unknown files remain.
+
+  !ifmacrodef NSIS_HOOK_POSTUNINSTALL
+    !insertmacro NSIS_HOOK_POSTUNINSTALL
+  !endif
+
+  ; Auto close if passive mode or updating
+  ${If} $PassiveMode = 1
+  ${OrIf} $UpdateMode = 1
+    SetAutoClose true
+  ${EndIf}
+SectionEnd
+
+!if "${INSTALLMODE}" == "both"
+Function SetMultiUserInstallLocation
+  ; MultiUser defaults to the installer's Program Files folder. Use the app's
+  ; architecture when a native x64 installer contains a 32-bit application.
+  !if "${ARCH}" == "x86"
+    ${If} $MultiUser.InstallMode == "AllUsers"
+      StrCpy $INSTDIR "$PROGRAMFILES32\${PRODUCTNAME}"
+    ${EndIf}
+  !endif
+
+  Call RestorePreviousInstallLocation
+FunctionEnd
+!endif
+
+Function RestorePreviousInstallLocation
+  ; Install dir passed with `/D=` takes precedence
+  ${If} $CmdLineInstallDir != ""
+    StrCpy $INSTDIR $CmdLineInstallDir
+    Return
+  ${EndIf}
+
+  Call GetPreviousInstallLocation
+  StrCmp $PreviousInstallDir "" +2 0
+    StrCpy $INSTDIR $PreviousInstallDir
+FunctionEnd
+
+Function GetPreviousInstallLocation
+  ; The registered uninstaller path does not depend on the publisher, which may
+  ; have changed since the previous installation. Strip its surrounding quotes.
+  ReadRegStr $PreviousInstallDir SHCTX "${UNINSTKEY}" "UninstallString"
+  StrCpy $PreviousInstallDir $PreviousInstallDir -1 1
+  ${GetParent} $PreviousInstallDir $PreviousInstallDir
+FunctionEnd
+
+Function Skip
+  Abort
+FunctionEnd
+
+Function SkipIfPassive
+  ${IfThen} $PassiveMode = 1  ${|} Abort ${|}
+FunctionEnd
+Function un.SkipIfPassive
+  ${IfThen} $PassiveMode = 1  ${|} Abort ${|}
+FunctionEnd

@@ -1,0 +1,21 @@
+# Build & temp artifacts
+/target/
+node_modules/
+dist/
+.vite/
+
+# Vendor sources (recorded in docs/reuse_map.md instead)
+vendor/rollport/
+vendor/localsend/
+vendor/*.exe
+vendor/*.log
+
+# Local caches
+.DS_Store
+Thumbs.db
+*.local
+/release/
+
+# Pinned vendor binary: provision with scripts/provision-native-decoder.ps1
+/app/src-tauri/native-decoder/libmpv-2.dll
+/app/src-tauri/native-decoder/*.new

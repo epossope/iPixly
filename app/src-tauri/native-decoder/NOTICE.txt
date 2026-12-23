@@ -1,0 +1,14 @@
+iFoto native video decoder: libmpv v0.42.0 (official Windows x86_64 LGPL build)
+Copyright: mpv contributors, see upstream source and LICENSE.LGPL.
+This library is dynamically loaded; iFoto does not modify libmpv.
+Library filename: libmpv-2.dll
+SHA-256: 94fb87247732c59915cd59808bc582e843a71c22214b7b6c1e5563aa8149cef4
+Official archive: https://github.com/mpv-player/mpv/releases/download/v0.42.0/libmpv-v0.42.0-x86_64-w64-mingw32-lgpl.zip
+Archive SHA-256: 8e5f77430efc53ef175804ba6618527e3af0448a0dcabf04d3cc72659d1a6fce
+Verified upstream signature fingerprint: D83F25E44BD6B948724AB75F6580132338ABD4E2
+Source: https://github.com/mpv-player/mpv/tree/v0.42.0
+Source release: https://github.com/mpv-player/mpv/releases/tag/v0.42.0
+Build instructions, dependencies and build container: https://github.com/mpv-player/mpv/blob/v0.42.0/DOCS/compile-windows.md
+FFmpeg source: https://ffmpeg.org/download.html
+License text: LICENSE.LGPL (as supplied in the exact upstream archive).
+The accompanying libmpv library can be replaced by a compatible library in a locally modified build; iFoto pins the current official library for security. No restriction on modification or reverse engineering for debugging that library is intended. The current development release is for the owner's local evaluation. Before external redistribution, provide the complete corresponding source/build information and notices for the exact LGPL build and linked components and an unrestricted replacement/relinking route. No Microsoft codec is copied or redistributed.

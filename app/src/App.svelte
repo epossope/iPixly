@@ -1,0 +1,717 @@
+<script lang="ts">
+    import { onMount } from 'svelte';
+    import Titlebar from './Titlebar.svelte';
+    import AppMark from './AppMark.svelte';
+    import logoLight from './brand/ipixly-logo-light.svg';
+    import logoDark from './brand/ipixly-logo-dark.svg';
+    import {readTheme,persistTheme,applyTheme,type ThemeChoice} from './theme';
+
+    import Collections from './Collections.svelte';
+    import CleanupPanel from './CleanupPanel.svelte';
+    import RecoveryPanel from './RecoveryPanel.svelte';
+    import WifiPanel from './WifiPanel.svelte';
+    import UsbGallery from './UsbGallery.svelte';
+    import ArchiveGallery from './ArchiveGallery.svelte';
+    import PhotoViewer from './PhotoViewer.svelte';
+    import QueuePanel from './QueuePanel.svelte';
+    import {RateSampler,pendingCount,queueCanCancel,queueChromeVisible,queueActionFor,type QueueAction,type QueueSummary,type Preparation,type QueueRate,type QueueJob} from './queueStatus';
+    import { localDate,archiveDay,sortArchiveItems } from './photoLayout';
+    import { invoke, convertFileSrc } from '@tauri-apps/api/core';
+
+    type Item = {
+        asset_id: number;
+        asset_uuid: string;
+        kind: string;
+        favorite: boolean;
+        hidden: boolean;
+        taken_at_utc: string | null;
+        date_source?:'apple_capture'|'file_modified'|null;tz_offset_minutes?:number|null;imported_at?:string;
+        resource_kind: string;
+        rel_path: string;
+        abs_path: string;
+        size: number;
+        sha256: string;
+        verified_import?:boolean;available?:boolean;browse_session?:number|null;localsend_recoverable?:boolean;
+        live_companion_asset_id?:number|null;
+        live_companion_rel_path?:string|null;
+        live_is_motion?:boolean;
+    };
+    type Config = { archive: string | null; metadata_path?:string|null; install_path?:string|null; free_bytes: number; room: number; paused: boolean };
+    type Job = QueueJob;
+    type ImportStatus = { total: number; done: number; imported: number; duplicates: number; failed: number; paused: boolean; running: boolean; errors: string[] };
+    let progress: ImportStatus | null = null;
+    let queueSummary:QueueSummary|null=null;
+    let preparation:Preparation|null=null;
+    let queueRate:QueueRate|null=null;
+    const queueSampler=new RateSampler();
+    let lastLibraryRefresh=0;
+    let resumeBusy=false,queueSyncPending=false,queueControlError='',queuePollToken=0;
+    let retryingIds:number[]=[];
+    let cancelBusy=false,cancelRevision=0,cancelDialog:HTMLDialogElement,cancelKeep:HTMLButtonElement,cancelArchivePath:string|null=null;
+    $: cancelAvailable=queueCanCancel(queueSummary,progress);
+    $: cancelDisabled=resumeBusy||queueSyncPending||!!preparation?.active||!config?.archive||wifiAttention.active||wifiAttention.starting;
+    $: cancelReason=wifiAttention.active||wifiAttention.starting?"Сначала остановите приём по Wi-Fi":"Отменить оставшиеся задания очереди";
+    $: queueAction=queueActionFor(queueSummary,progress,config?.paused??false,preparation);
+    $: queueVisible=queueChromeVisible(queueSummary,progress,preparation,resumeBusy||queueSyncPending,queueControlError);
+    let importing = false;
+    let polling = false;
+
+    let config: Config | null = null;
+    let items: Item[] = [];
+    let jobs: Job[] = [];
+    let section = 'library';
+    let themeChoice=readTheme();
+    applyTheme(themeChoice);persistTheme(themeChoice);
+    function setTheme(choice:ThemeChoice){
+        themeChoice=choice;persistTheme(choice);applyTheme(choice);
+    }
+    function toggleTheme(){setTheme(themeChoice==="dark"?"light":"dark")}
+    let sidebarCollapsed=false,importExpanded=false;
+    try{sidebarCollapsed=localStorage.getItem('ifoto-sidebar-collapsed-v1')==='1';importExpanded=localStorage.getItem('ifoto-import-expanded-v1')==='1'}catch{}
+    function toggleSidebar(){
+        sidebarCollapsed=!sidebarCollapsed;try{localStorage.setItem('ifoto-sidebar-collapsed-v1',sidebarCollapsed?'1':'0')}catch{}
+    }
+    function toggleImport(){
+        importExpanded=!importExpanded;try{localStorage.setItem('ifoto-import-expanded-v1',importExpanded?'1':'0')}catch{}
+    }
+    $: importCurrent=['usb','wifi','queue'].includes(section);
+    $: if(importCurrent)importExpanded=true;
+    $: queuePending=queueSummary?pendingCount(queueSummary):jobs.filter(j=>!["done","error","source_unavailable"].includes(j.state)).length;
+    let query = '';
+    let loading = false;
+    let error = '';
+    let toast = '';
+    let viewerItem: Item | null = null;
+    let usbDevices:string[]=[];
+    let deviceSearchBusy=false;
+    let deviceSearchError='',discoveryGrace=false,discoveryErrorSince:number|null=null,discoveryTerminal=false,discoveryLastError='';
+    let discoveryGraceTimer:ReturnType<typeof setTimeout>|undefined;
+    let usbDisposed=false;
+    let usbImporting=false;
+    let wifiAttention={active:false,starting:false,offer:false};
+    let initialReady=false;
+    async function discoverUsb(){
+        if(deviceSearchBusy||usbDisposed)return;
+        deviceSearchBusy=true;
+        try{
+            const found=await invoke<string[]>('usb_devices');
+            if(usbDisposed)return;
+            const changed=found.join('|')!==usbDevices.join('|');
+            const first=usbDevices.length===0&&found.length>0;
+            if(changed)usbDevices=found;
+            clearTimeout(discoveryGraceTimer);deviceSearchError='';discoveryGrace=false;discoveryErrorSince=null;discoveryTerminal=false;discoveryLastError='';
+            // Do not interrupt a viewer or existing populated library.
+            // For an empty archive, plugging in a phone opens its feed.
+            if(first&&initialReady&&config?.archive&&section==='library'&&!viewerItem)section='usb';
+        }catch(e){
+            if(!usbDisposed){
+                const message=String(e),now=performance.now();
+                discoveryLastError=message;
+                if(discoveryErrorSince===null){
+                    discoveryErrorSince=now;
+                    discoveryGraceTimer=setTimeout(()=>{
+                        if(!usbDisposed&&discoveryErrorSince!==null&&discoveryGrace){
+                            discoveryGrace=false;deviceSearchError=discoveryLastError;
+                        }
+                    },30000);
+                }
+                // Startup service contention is retried by the existing 4.5s poll.
+                // Permission, configuration and explicit unsupported errors are terminal.
+                const terminal=/access denied|permission denied|forbidden|not allowed|unsupported|not supported|invalid|не разреш|отказано в доступе|не поддерживается|недопустим/i.test(message);
+                discoveryTerminal=discoveryTerminal||terminal;discoveryGrace=!discoveryTerminal&&now-discoveryErrorSince<30000;
+                if(!discoveryGrace)clearTimeout(discoveryGraceTimer);
+                deviceSearchError=discoveryGrace?'':message;
+            }
+        }
+        finally{deviceSearchBusy=false}
+    }
+    function enterUsb(){section='usb';void discoverUsb()}
+    async function usbQueued(e:CustomEvent<{queued:number;total:number}>){
+        toast='Добавлено в очередь: '+e.detail.queued.toLocaleString('ru-RU');
+        if(section==='usb')section='queue';await pollImport();
+        setTimeout(()=>toast='',7000);
+    }
+    const IMAGES = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'avif']);
+    const VIDEOS = new Set(['mp4', 'mov', 'm4v', 'webm','avi']);
+
+    function ext(rel: string): string {
+        const m = /\.([a-z0-9]+)$/i.exec(rel);
+        return m ? m[1].toLowerCase() : '';
+    }
+    function isImage(i: Item): boolean { return IMAGES.has(ext(i.rel_path)); }
+    function isVideo(i: Item): boolean { return VIDEOS.has(ext(i.rel_path)); }
+
+    function readablePath(value:string|null|undefined,fallback:string){
+        if(!value)return fallback;
+        // Display-only simplification. Keep the backend's original path for IPC.
+        if(value.startsWith('\\\\?\\UNC\\'))return '\\\\'+value.slice(8);
+        if(value.startsWith('\\\\?\\'))return value.slice(4);
+        return value;
+    }
+    function fmtBytes(n: number): string {
+        if (n >= 1e9) return (n / 1e9).toFixed(1) + ' ГБ';
+        if (n >= 1e6) return (n / 1e6).toFixed(1) + ' МБ';
+        if (n >= 1e3) return (n / 1e3).toFixed(0) + ' КБ';
+        return n + ' Б';
+    }
+
+    // Reactive derived list: re-runs whenever items or section change
+    // (a plain function call inside {#each} has no reactive deps in Svelte 4).
+    $: visibleItems =
+        section === 'favorites'
+            ? items.filter((i) => i.favorite && !i.hidden)
+            : section === 'hidden'
+              ? items.filter((i) => i.hidden)
+              : items.filter((i) => !i.hidden);
+
+    let libraryToken=0,archiveSwitching=false,browsePolling=false,browseRevision=-1;let browseSession=-1,browseChange=0,refreshBrowsePending=0,browseLastRefresh=0;
+    let browseStatus:{found:number;examined:number;skipped:number;done:boolean;limited:boolean;revision:number}|null=null;
+    function available(i:Item){return i.available??(!!i.abs_path||i.browse_session!=null)}
+    function thumbEntry(i:Item){return {asset_id:i.asset_id,rel_path:i.rel_path,browse_session:i.browse_session??null}}
+    async function refreshLibrary():Promise<void>{
+        const archivePath=config?.archive;if(!archivePath||archiveSwitching)return;
+        const token=++libraryToken,search=query.trim();
+        try{
+            const next=search?await invoke<Item[]>('search',{archivePath,query:search}):await invoke<Item[]>('list_library',{archivePath});
+            if(token===libraryToken&&config?.archive===archivePath&&!archiveSwitching)items=next;
+        }catch(e){if(token===libraryToken&&config?.archive===archivePath&&!archiveSwitching)error=String(e)}
+    }
+    async function refresh():Promise<void>{
+        if(!config?.archive){items=[];return}
+        if(archiveSwitching)return;
+        loading=true;error='';const archivePath=config.archive;
+        try{await refreshLibrary();const next=await invoke<Job[]>('get_jobs');if(config?.archive===archivePath&&!archiveSwitching)jobs=next}
+        catch(e){if(config?.archive===archivePath&&!archiveSwitching)error=String(e)}
+        finally{if(config?.archive===archivePath&&!archiveSwitching)loading=false}
+    }
+    async function pollBrowse(){
+        const archivePath=config?.archive;if(!archivePath||archiveSwitching||browsePolling)return;
+        browsePolling=true;
+        try{
+            const result=await invoke<{archive_path:string;session:number;status:NonNullable<typeof browseStatus>}>('get_browse_status');
+            if(config?.archive!==archivePath||result.archive_path!==archivePath||archiveSwitching)return;
+            const changedSession=browseSession!==result.session;
+            if(changedSession&&browseSession>=0){items=[];closeViewer()}
+            browseSession=result.session;
+            browseStatus=result.status;
+            if(changedSession||result.status.revision!==browseRevision){
+                if(changedSession||!items.length||result.status.done||Date.now()-browseLastRefresh>=900){
+                    browseRevision=result.status.revision;browseChange++;browseLastRefresh=Date.now();await refreshLibrary()
+                }
+            }
+        }catch{/* Older mock/runtime: normal catalog remains available. */}
+        finally{browsePolling=false}
+    }
+    async function chooseArchive():Promise<void>{
+        if(archiveSwitching||usbImporting||importing||resumeBusy||wifiAttention.active||wifiAttention.starting)return;
+        try{
+            const path=await invoke<string|null>('pick_folder');if(!path)return;
+            archiveSwitching=true;libraryToken++;queuePollToken++;polling=false;closeViewer();
+            const next=await invoke<Config>('set_archive',{path});
+            config=next;items=[];jobs=[];queueSummary=null;progress=null;preparation=null;queueRate=null;
+            browseStatus=null;browseRevision=-1;browseSession=-1;browseChange++;refreshBrowsePending=0;query='';section='library';error='';
+        }catch(e){error=String(e);return}
+        finally{archiveSwitching=false}
+        await refresh();void pollBrowse();void pollImport(true);
+    }
+
+    async function pollImport(force=false): Promise<void> {
+        if (!config?.archive || archiveSwitching || resumeBusy&&!force || polling&&!force) return;
+        const token=++queuePollToken,archivePath=config.archive;
+        const current=()=>token===queuePollToken&&config?.archive===archivePath;
+        polling=true;
+        try {
+            const previous=progress,oldSummary=queueSummary;
+            const nextProgress=await invoke<ImportStatus>('get_import_status');
+            if(!current())return;
+            let nextSummary:QueueSummary|null=null;
+            try{nextSummary=await invoke<QueueSummary>('get_queue_summary')}catch{}
+            if(!current())return;
+            progress=nextProgress;queueSummary=nextSummary;
+            if(config&&config.paused!==progress.paused)config={...config,paused:progress.paused};
+            queueSyncPending=false;
+            if((oldSummary!=null&&oldSummary.done!==nextSummary?.done)||(previous?.running&&!nextProgress.running))refreshBrowsePending=Date.now();
+            if(refreshBrowsePending&&!nextProgress.running&&Date.now()-refreshBrowsePending>=1800){
+                refreshBrowsePending=0;
+                try{await invoke("refresh_folder_browse",{archivePath});if(!current())return;void pollBrowse()}catch{}
+            }
+            queueRate=queueSummary?queueSampler.update(queueSummary,!!progress.running&&!progress.paused&&!preparation?.active):null;
+            if(section==='queue'||oldSummary?.done!==queueSummary?.done||previous?.running!==progress.running){
+                const nextJobs=await invoke<Job[]>('get_jobs');if(!current())return;jobs=nextJobs;
+            }
+            if(['library','favorites','hidden','collections'].includes(section)&&Date.now()-lastLibraryRefresh>=2500&&
+                (oldSummary?.done!==queueSummary?.done||previous?.done!==progress.done||previous?.running!==progress.running)){
+                lastLibraryRefresh=Date.now();await refreshLibrary();
+
+            }
+        }catch(e){if(current()){if(resumeBusy||queueSyncPending)queueControlError='Не удалось обновить статус очереди. '+String(e);else error=String(e)}}
+        finally{if(token===queuePollToken)polling=false}
+    }
+
+    async function importFolder(): Promise<void> {
+        importing = true;
+        try {
+            if (!config?.archive) await chooseArchive();
+            if (!config?.archive) return;
+            const path = await invoke<string | null>('pick_folder');
+            if (!path) return;
+            toast = 'Добавление файлов в очередь…';
+            const result = await invoke<{queued:number}>('import_folder', { path });
+            toast = "Добавлено в очередь: " + result.queued;
+            await pollImport();
+            setTimeout(() => (toast = ''), 7000);
+        } catch (e) {
+            error = String(e);
+            toast = '';
+        } finally { importing=false; }
+    }
+
+    async function retryJob(id:number):Promise<void>{
+        if(!config?.archive||retryingIds.includes(id))return;
+        retryingIds=[...retryingIds,id];
+        try{await invoke('retry_job',{id});await pollImport();}
+        catch(e){error=String(e);}
+        finally{retryingIds=retryingIds.filter(value=>value!==id)}
+    }
+
+    let favoriteBatchBusy=false;
+    async function favoriteBatch(list:Item[]){
+        if(favoriteBatchBusy||!config?.archive)return;
+        const archive=config.archive;favoriteBatchBusy=true;let saved=0;
+        try{
+            for(const item of list){
+                if(config?.archive!==archive)throw Error('Архив изменился.');
+                await invoke('favorite',{assetId:item.asset_id,favorite:true});
+                saved++;
+            }
+            toast='Добавлено в избранное: '+saved;setTimeout(()=>toast='',7000);
+        }catch(e){error='Обработано '+saved+' из '+list.length+': '+String(e)}
+        finally{favoriteBatchBusy=false;await refresh()}
+    }
+    async function toggleFav(i: Item): Promise<void> {
+        try {
+            const next = !i.favorite;
+            await invoke('favorite', { assetId: i.asset_id, favorite: next });
+            // Svelte 4: assign a new array — mutating a field of a function
+            // parameter alone does not invalidate the {#each} block.
+            items = items.map((it) =>
+                it.asset_id === i.asset_id ? { ...it, favorite: next } : it
+            );
+            if (viewerItem && viewerItem.asset_id === i.asset_id) {
+                viewerItem = { ...viewerItem, favorite: next };
+            }
+        } catch (e) {
+            error = String(e);
+        }
+    }
+
+    async function toggleHide(i: Item): Promise<void> {
+        try {
+            const next = !i.hidden;
+            await invoke('hide', { assetId: i.asset_id, hidden: next });
+            items = items.map((it) =>
+                it.asset_id === i.asset_id ? { ...it, hidden: next } : it
+            );
+            if (viewerItem && viewerItem.asset_id === i.asset_id) closeViewer();
+        } catch (e) {
+            error = String(e);
+        }
+    }
+
+    async function togglePause(requested:QueueAction): Promise<void> {
+        if(!config?.archive||resumeBusy||queueSyncPending||preparation?.active)return;
+        const action=queueActionFor(queueSummary,progress,config.paused,preparation);
+        if(action==='none'||action!==requested)return; // stale click must not issue the opposite command
+        const archivePath=config.archive;
+        resumeBusy=true;queueSyncPending=true;queueControlError='';toast='';
+        // An earlier background poll may have captured the pre-command pause
+        // state. Invalidate its result before sending the exact explicit action.
+        ++queuePollToken;polling=false;
+        try{
+            if(action==='resume'){
+                const r=await invoke<{config:Config;matched:number;unavailable:number;pending:number}>('resume_queue');
+                if(config?.archive!==archivePath)return;
+                config=r.config;
+                if(r.unavailable)toast='Доступно: '+r.matched.toLocaleString('ru-RU')+' · недоступно: '+r.unavailable.toLocaleString('ru-RU')+'. Готовые файлы не копируются повторно.';
+                else toast='Очередь продолжена.';
+                setTimeout(()=>toast='',7000);
+            }else{
+                const next=await invoke<Config>('pause_queue');if(config?.archive!==archivePath)return;config=next;
+            }
+        }catch(e){
+            queueControlError=String(e);
+            if(action==='resume'&&usbDevices.length&&section==='queue'&&queueControlError.includes('сканирован'))section='usb';
+        }finally{
+            if(config?.archive===archivePath)await pollImport(true);
+            else queueSyncPending=false;
+            resumeBusy=false;
+        }
+    }
+
+    function requestCancelQueue(){
+        if(!config?.archive||cancelDisabled||!queueCanCancel(queueSummary,progress)||cancelDialog?.open)return;
+        cancelArchivePath=config.archive;
+        cancelDialog.showModal();
+        cancelKeep?.focus();
+    }
+    function closeCancelQueue(){cancelDialog?.close();cancelArchivePath=null}
+    async function confirmCancelQueue(){
+        const archivePath=cancelArchivePath;
+        closeCancelQueue();
+        if(!archivePath||config?.archive!==archivePath||cancelDisabled||!queueCanCancel(queueSummary,progress))return;
+        cancelBusy=true;resumeBusy=true;queueSyncPending=true;queueControlError='';toast='';
+        ++queuePollToken;polling=false;
+        try{
+            const r=await invoke<{cancelled:number;archived_done:number;archived_errors:number}>('cancel_queue');
+            if(config?.archive!==archivePath)return;
+            cancelRevision++;toast='Очередь отменена: '+r.cancelled.toLocaleString('ru-RU')+'. Готовые оригиналы сохранены, записи в истории.';
+            setTimeout(()=>toast='',7000);
+        }catch(e){if(config?.archive===archivePath)queueControlError=String(e)}
+        finally{
+            if(config?.archive===archivePath)await pollImport(true);else queueSyncPending=false;
+            resumeBusy=false;cancelBusy=false;
+        }
+    }
+    let localImage:string|null=null,localVideo:string|null=null,localPoster:string|null=null,localQuality='',localMessage='',localBusy=false;
+    let localPreviewTicket=0,localLive=false,localPlaybackFailed=false;
+    const autoplayLive=true;
+    let liveReindexRunning=false,liveReindexCancel=false,liveReindexStatus='';
+    async function reindexLive(){
+        if(!config?.archive||liveReindexRunning)return;
+        const archivePath=config.archive;
+        liveReindexRunning=true;liveReindexCancel=false;liveReindexStatus='Проверяем метаданные оригиналов…';
+        let cursor=0,examined=0,matched=0,unavailable=0;
+        try{
+            for(let page=0;page<10000&&!liveReindexCancel;page++){
+                const r=await invoke<{next_id:number|null;examined:number;matched:number;unavailable:number}>('reindex_live_page',{archivePath,afterId:cursor,limit:32});
+                examined+=r.examined;matched+=r.matched;unavailable+=r.unavailable;
+                liveReindexStatus='Проверено '+examined+'; подтверждено идентификаторов '+matched+'; недоступно '+unavailable;
+                if(r.next_id===null)break;
+                if(r.next_id<=cursor)throw Error('Проверка не продвигается.');cursor=r.next_id;
+                await new Promise(resolve=>setTimeout(resolve,30));
+            }
+            if(liveReindexCancel)liveReindexStatus='Проверка остановлена. '+liveReindexStatus;
+            await refresh();
+        }catch(e){liveReindexStatus='Проверка не завершена: '+String(e)}
+        finally{liveReindexRunning=false}
+    }
+    let localVideoRequest="",localCompatTried=false;
+    type ArchiveVideoPreview={kind:"video"|"unavailable";path:string|null;data:null;quality:"compatible"|"original"|"unavailable";message:string|null;companion:null};
+    function localRequestId(){return typeof crypto.randomUUID==="function"?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(16)),(b,i)=>([4,6,8,10].includes(i)?"-":"")+(i===6?((b&15)|64):i===8?((b&63)|128):b).toString(16).padStart(2,"0")).join("")}
+    function closeLocalVideoRequest(){const old=localVideoRequest;localVideoRequest="";if(old)void invoke("archive_video_close",{request:old}).catch(()=>{})}
+    let localViewerQueue:Item[]|null=null;
+    $: viewerList=localViewerQueue??sortArchiveItems(visibleItems.filter(i=>i.resource_kind!=='live_video'&&!i.live_is_motion));
+    $: localViewerIndex=viewerItem?viewerList.findIndex(i=>i.asset_id===viewerItem?.asset_id&&i.rel_path===viewerItem?.rel_path):-1;
+    function findLocalCompanion(item:Item|null,list:Item[]){
+        if(!item||isVideo(item)||item.live_is_motion)return undefined;
+        return list.find(i=>available(i)&&(item.live_companion_asset_id!=null&&item.live_companion_rel_path
+            ?i.asset_id===item.live_companion_asset_id&&i.rel_path===item.live_companion_rel_path
+            :i.asset_id===item.asset_id&&i.resource_kind==='live_video'));
+    }
+    $: localCompanion=findLocalCompanion(viewerItem,items);
+    let registerBusy=false;
+    async function registerLegacy(i:Item){
+        const archivePath=config?.archive;
+        if(registerBusy||archiveSwitching||!archivePath||i.asset_id>=0||!i.localsend_recoverable||i.browse_session==null)return;
+        registerBusy=true;try{
+            const id=await invoke<number>('localsend_register_browse_item',{archivePath,browseSession:i.browse_session,assetId:i.asset_id,relPath:i.rel_path});
+            if(config?.archive!==archivePath||archiveSwitching)return;
+            if(id<=0)throw new Error('Не удалось подтвердить запись');
+            await refreshLibrary();toast='Фото добавлено в медиатеку. Теперь доступны действия.';setTimeout(()=>toast='',6000);
+        }catch(e){if(config?.archive===archivePath)error=String(e)}finally{registerBusy=false}
+    }
+    function openCleanup(){query='';section='cleanup';void refreshLibrary()}
+    async function openCleanupItem(ref:{asset_id:number;rel_path:string;browse_session:number|null}){
+        const archivePath=config?.archive;if(!archivePath||archiveSwitching||section!=='cleanup')return;
+        try{
+            const list=await invoke<Item[]>('list_library',{archivePath});
+            if(config?.archive!==archivePath||archiveSwitching||section!=='cleanup')return;
+            const item=list.find(i=>!i.hidden&&available(i)&&i.asset_id===ref.asset_id&&i.rel_path===ref.rel_path&&(i.browse_session??null)===(ref.browse_session??null));
+            if(!item)throw new Error('Файл изменился или больше недоступен. Обновите анализ.');
+            openViewer(item,[item]);
+        }catch(e){if(config?.archive===archivePath)error=String(e)}
+    }
+    function openViewer(i:Item,siblings?:Item[]):void{
+        if(!i)return;
+        viewerItem=i;localViewerQueue=siblings??null;localLive=false;localPoster=null;localMessage='';
+        const companion=findLocalCompanion(i,items);
+        if(autoplayLive&&companion&&i.live_companion_asset_id!=null&&i.live_companion_rel_path){localLive=true;localPoster=null;void loadLocal(companion);if(!localPoster)void fetchLivePoster(i,localPreviewTicket)}
+        else void loadLocal(i);
+    }
+    async function fetchLivePoster(item:Item,ticket:number){
+        const archivePath=config?.archive;if(!archivePath||!available(item))return;
+        for(let attempt=0;attempt<2;attempt++){
+            if(ticket!==localPreviewTicket||!localLive||config?.archive!==archivePath)return;
+            try{const r=await invoke<(string|null)[]>('archive_thumbnails',{archivePath,entries:[thumbEntry(item)],size:1600});
+                if(ticket!==localPreviewTicket||!localLive||config?.archive!==archivePath)return;
+                if(r[0]){localPoster=r[0];return;}
+            }catch{/* A busy thumbnail worker may become available shortly. */}
+            if(attempt===0)await new Promise(resolve=>setTimeout(resolve,500));
+        }
+    }
+    function closeViewer(): void {
+        localPreviewTicket++;closeLocalVideoRequest();viewerItem=null;localViewerQueue=null;localImage=null;localVideo=null;localPoster=null;localLive=false;localBusy=false;
+    }
+    async function loadLocal(i:Item){
+        const ticket=++localPreviewTicket;
+        closeLocalVideoRequest();localCompatTried=false;localPlaybackFailed=false;
+        localImage=null;localVideo=null;localQuality='';localMessage='';localBusy=false;
+        if(!available(i)){localMessage='Оригинал отсутствует в папке архива.';return}
+        if(isVideo(i)){localBusy=true;localMessage='Открываем видео…';return}
+
+        if(!config?.archive)return;
+        localBusy=true;
+        try{
+            const r=await invoke<(string|null)[]>('archive_thumbnails',{archivePath:config.archive,entries:[thumbEntry(i)],size:1600});
+            if(ticket!==localPreviewTicket)return;
+            localImage=r[0]??null;localQuality=localImage?'Предпросмотр':'';
+            if(!localImage)localMessage='Не удалось открыть изображение. Оригинал сохранён в архиве.';
+        }catch{if(ticket===localPreviewTicket)localMessage='Предпросмотр недоступен. Оригинал сохранён в архиве.'}
+        finally{if(ticket===localPreviewTicket)localBusy=false}
+    }
+    async function prepareNativeVideo(_item:Item,ticket:number){
+        if(!config?.archive||ticket!==localPreviewTicket)return;
+        await localMediaError();
+    }
+    async function openExternalVideo(){
+        const item=localLive&&localCompanion?localCompanion:viewerItem;
+        if(!item||!config?.archive||!isVideo(item))return;
+        try{await invoke('archive_video_external_open',{archivePath:config.archive,assetId:item.asset_id,relPath:item.rel_path,browseSession:item.browse_session??null})}
+        catch{localMessage='Внешний плеер недоступен. Оригинал остался в архиве.'}
+    }
+    $: nativeItem=localLive&&localCompanion?localCompanion:viewerItem;
+    $: nativeMedia=nativeItem&&config?.archive&&available(nativeItem)&&isVideo(nativeItem)?{archivePath:config.archive,assetId:nativeItem.asset_id,relPath:nativeItem.rel_path,browseSession:nativeItem.browse_session??null}:null;
+    function enterNativePane(){
+        // Invalidate any outstanding WebView playback/transcode before using
+        // the separately scoped native player. Never play duplicate audio.
+        localPreviewTicket++;closeLocalVideoRequest();localVideo=null;localImage=null;localBusy=false;
+    }
+    function leaveNativePane(reason:'user'|'hidden'|'error'|'unavailable'){
+        if((reason==='user'||reason==='error'||reason==='unavailable')&&nativeItem&&!document.hidden){
+            localCompatTried=false;void prepareNativeVideo(nativeItem,++localPreviewTicket);
+        }
+        else{localMessage='Встроенный плеер остановлен. Нажмите, чтобы снова открыть видео.';localBusy=false}
+    }
+    function navigateLocal(delta:number){const item=viewerList[localViewerIndex+delta];if(item)openViewer(item,viewerList)}
+    function toggleLocalLive(){if(!viewerItem||!localCompanion)return;if(localLive){localLive=false;void loadLocal(viewerItem)}else{localLive=true;localPoster=localImage;void loadLocal(localCompanion)}}
+    async function localMediaError(){
+        localImage=null;localVideo=null;if(!localLive)localPoster=null;
+        if(localQuality==='Предпросмотр'||!viewerItem||!config?.archive){localQuality='';localMessage='Не удалось открыть формат. Оригинал сохранён.';return}
+        const item=localLive&&localCompanion?localCompanion:viewerItem;
+        const archivePath=config.archive;
+        const ticket=++localPreviewTicket;localBusy=true;localQuality='';
+        if(isVideo(item)&&!localCompatTried){
+            localCompatTried=true;closeLocalVideoRequest();
+            const request=localRequestId();localVideoRequest=request;
+            localMessage='Кодек Windows не воспроизвёл оригинал. Готовим совместимую копию, оригинал не изменяется.';
+            try{
+                const r=await invoke<ArchiveVideoPreview>('archive_video_open',{archivePath,assetId:item.asset_id,relPath:item.rel_path,browseSession:item.browse_session??null,request,forceTranscode:true});
+                if(ticket!==localPreviewTicket){void invoke('archive_video_close',{request}).catch(()=>{});return}
+                if(r.quality==='compatible'&&r.kind==='video'&&r.path){
+                    localVideo=convertFileSrc(r.path);localQuality='Совместимое видео';localMessage=r.message??'Оригинал сохранён без изменений.';localBusy=false;return
+                }
+            }catch{/* a thumbnail is still useful when conversion cannot run */}
+            if(ticket!==localPreviewTicket)return;
+            closeLocalVideoRequest();
+        }else if(localVideoRequest){closeLocalVideoRequest()}
+        if(isVideo(item))localPlaybackFailed=true;
+        try{const r=await invoke<(string|null)[]>('archive_thumbnails',{archivePath,entries:[thumbEntry(item)],size:1600});if(ticket===localPreviewTicket){localImage=r[0]??null;localQuality=localImage?'Предпросмотр':'';localMessage=isVideo(item)?'Видео не воспроизводится. Показан только кадр, если он доступен; оригинал сохранён.':'Не удалось открыть изображение. Оригинал сохранён.'}}
+        catch{if(ticket===localPreviewTicket)localMessage='Не удалось открыть формат. Оригинал сохранён.'}
+        finally{if(ticket===localPreviewTicket)localBusy=false}
+    }
+    let searchTimer: ReturnType<typeof setTimeout> | undefined;
+    function onSearch(): void {
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(refresh, 250);
+    }
+
+    onMount(() => {
+        void (async () => {
+            try { config=await invoke<Config>('get_config'); if(config.archive){await refresh();await pollImport();} initialReady=true; if(config.archive&&usbDevices.length&&section==='library'&&!viewerItem)section='usb'; }
+            catch(e){error=String(e);}
+        })();
+        void discoverUsb();
+        const timer=setInterval(pollImport,1000);
+        const browseTimer=setInterval(pollBrowse,450);void pollBrowse();
+        const usbTimer=setInterval(discoverUsb,4500);
+        return ()=>{usbDisposed=true;closeLocalVideoRequest();clearInterval(timer);clearInterval(browseTimer);clearInterval(usbTimer);clearTimeout(discoveryGraceTimer);clearTimeout(searchTimer);};
+    });
+</script>
+
+
+
+
+<Titlebar>
+<div slot="brand" class="frame-brand" class:rail={sidebarCollapsed}>
+    {#if sidebarCollapsed}
+        <button type="button" class="brand-rail-toggle" aria-label="Развернуть панель" title="Развернуть панель" aria-expanded="false" aria-controls="ifoto-navigation" on:click={toggleSidebar}><span class="sidebar-logo"><AppMark/></span></button>
+    {:else}
+        <span class="sidebar-brand" aria-label="iPixly"><span class="brand-wordmark"><img class="wordmark-light" src={logoLight} alt="iPixly"/><img class="wordmark-dark" src={logoDark} alt="iPixly"/></span></span>
+        <button type="button" class="sidebar-toggle" aria-expanded="true" aria-controls="ifoto-navigation" aria-label="Свернуть панель" title="Свернуть панель" on:click={toggleSidebar}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16m7-7-3 3 3 3"/></svg>
+        </button>
+    {/if}
+</div>
+{#if queueVisible}<QueuePanel compact summary={queueSummary} runtime={progress} {preparation} rate={queueRate} toggleAction={queueAction} toggleBusy={resumeBusy} toggleDisabled={queueSyncPending||!config?.archive||!!preparation?.active} controlError={queueControlError} {cancelAvailable} {cancelDisabled} {cancelBusy} {cancelReason} on:cancel={requestCancelQueue} on:toggle={e=>togglePause(e.detail)} on:open={()=>{section='queue';void pollImport()}}/>{/if}
+</Titlebar>
+<div class="layout" class:sidebar-collapsed={sidebarCollapsed}>
+    <aside class="sidebar" class:rail={sidebarCollapsed} aria-label="Навигация">
+        <nav id="ifoto-navigation" class="sidebar-navigation" aria-label="Разделы iPixly">
+            <button type="button" class="sidebar-item" class:active={section==='library'} aria-label="Медиатека" aria-current={section==='library'?'page':undefined} title="Медиатека" data-tip="Медиатека" on:click={()=>{section='library';refresh()}}>
+                <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m3 17 6-5 4 4 3-3 5 5"/></svg><span class="nav-label">Медиатека</span>
+            </button>
+            <button type="button" class="sidebar-item" class:active={section==='favorites'} aria-label="Избранное" aria-current={section==='favorites'?'page':undefined} title="Избранное" data-tip="Избранное" on:click={()=>section='favorites'}>
+                <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M20.8 8.4c0 4.4-8.8 10-8.8 10s-8.8-5.6-8.8-10c0-5 6-6 8.8-1.7 2.8-4.3 8.8-3.3 8.8 1.7z"/></svg><span class="nav-label">Избранное</span>
+            </button>
+            <button type="button" class="sidebar-item" class:active={section==='collections'} aria-label="Коллекции" aria-current={section==='collections'?'page':undefined} title="Коллекции" data-tip="Коллекции" on:click={()=>section='collections'}>
+                <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg><span class="nav-label">Коллекции</span>
+            </button>
+            <button type="button" class="sidebar-item import-parent" class:parent-current={importCurrent} aria-label="Импорт" aria-expanded={importExpanded} aria-controls="import-navigation" title="Импорт" data-tip="Импорт" on:click={toggleImport}>
+                <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="10" height="18" rx="2.5"/><path d="M6 5h4M6 18h4M16 7h5m-2-2 2 2-2 2M21 15h-5m2-2-2 2 2 2"/></svg><span class="nav-label">Импорт</span>
+                {#if !importExpanded&&(usbDevices.length||wifiAttention.offer||queuePending)}<span class="nav-dot online" aria-hidden="true"></span>{/if}
+                <svg class="nav-chevron" class:expanded={importExpanded} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+            </button>
+            <div id="import-navigation" class="import-submenu" hidden={!importExpanded}>
+                <button type="button" class="sidebar-item sub-item" class:active={section==='usb'} aria-label="iPhone по USB" aria-current={section==='usb'?'page':undefined} title="iPhone по USB" data-tip="iPhone по USB" on:click={enterUsb}>
+                    <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M10 4h4M10 19h4"/></svg><span class="nav-label">iPhone по USB</span>{#if usbDevices.length>1}<span class="nav-badge" title={usbDevices.length+" устройств"}>{usbDevices.length}</span>{:else if usbDevices.length===1}<span class="nav-dot online" title="Подключён" aria-label="Подключён"></span>{/if}
+                </button>
+                <button type="button" class="sidebar-item sub-item" class:active={section==='wifi'} aria-label="Приём по Wi-Fi" aria-current={section==='wifi'?'page':undefined} title="Приём по Wi-Fi" data-tip="Приём по Wi-Fi" on:click={()=>section='wifi'}>
+                    <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M3 9a14 14 0 0 1 18 0M6 12.5a9 9 0 0 1 12 0M9 16a4.5 4.5 0 0 1 6 0"/><circle cx="12" cy="19" r="1" fill="currentColor" stroke="none"/></svg><span class="nav-label">Приём по Wi‑Fi</span>{#if wifiAttention.offer}<span class="nav-badge offer-badge" aria-label="Новые файлы">!</span>{:else if wifiAttention.active||wifiAttention.starting}<span class="nav-dot online" aria-hidden="true"></span>{/if}
+                </button>
+                <button type="button" class="sidebar-item sub-item" class:active={section==='queue'} aria-label="Очередь" aria-current={section==='queue'?'page':undefined} title="Очередь" data-tip="Очередь" on:click={()=>section='queue'}>
+                    <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M5 6h14M5 11h14M5 16h8"/><path d="m16 16 2 2 4-4"/></svg><span class="nav-label">Очередь</span>{#if queuePending}<span class="nav-badge" title={String(queuePending)+' в очереди'}>{queuePending>999?'999+':queuePending}</span>{/if}
+                </button>
+            </div>
+        </nav>
+        <button type="button" class="sidebar-theme" aria-label={themeChoice==="dark"?"Включить светлую тему":"Включить тёмную тему"} title={themeChoice==="dark"?"Светлая тема":"Тёмная тема"} data-tip={themeChoice==="dark"?"Светлая тема":"Тёмная тема"} on:click={toggleTheme}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                {#if themeChoice==="dark"}<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M19.07 4.93l-1.42 1.42m-11.3 11.3-1.42 1.42"/>
+                {:else}<path d="M20 15.5A8.5 8.5 0 0 1 8.5 4 8.5 8.5 0 1 0 20 15.5Z"/>{/if}
+            </svg>
+        </button>
+        <div class="sidebar-bottom">
+        <button type="button" class="sidebar-archive" aria-label={config?.archive?'Архив: '+config.archive+'. Свободно: '+fmtBytes(config.free_bytes):'Выбрать архив'} title={readablePath(config?.archive,'Архив не выбран')} data-tip={readablePath(config?.archive,'Архив не выбран')} on:click={()=>section='settings'}>
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="7" width="18" height="12" rx="2"/><path d="m3 10 3-5h12l3 5M6 16h7"/><circle cx="17.5" cy="15.5" r=".7" fill="currentColor" stroke="none"/></svg>
+            <span class="archive-nav-info"><span class="archive-nav-path">{readablePath(config?.archive,'Архив не выбран')}</span>{#if config?.archive}<small>{fmtBytes(config.free_bytes)} свободно</small>{/if}</span>
+        </button>
+            <button type="button" class="sidebar-settings" class:active={section==='settings'||section==='hidden'||section==='recovery'} aria-label="Настройки" aria-current={section==='settings'?'page':undefined} title="Настройки" data-tip="Настройки" on:click={()=>section='settings'}>
+                <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="m10 3-.6 3-2 .9-2.5-1.7-2 3.5 2.7 1.5v2.4l-2.7 1.5 2 3.5 2.5-1.7 2 .9.6 3h4l.6-3 2-.9 2.5 1.7 2-3.5-2.7-1.5v-2.4l2.7-1.5-2-3.5-2.5 1.7-2-.9L14 3z"/></svg>
+            </button>
+        </div>
+    </aside>
+
+    <main class="main">
+
+        {#if error}
+            <p class="error-text">{error}</p>
+        {/if}
+
+
+        <div class="content" class:feed-content={section==='usb'||section==='library'||section==='favorites'||section==='hidden'||section==='collections'}>
+            {#if config?.archive}
+                {#key config.archive}
+                    <section class="persistent-usb" hidden={section!=='usb'} aria-hidden={section!=='usb'}>
+                        <UsbGallery active={section==='usb'} devices={usbDevices} discovering={deviceSearchBusy||discoveryGrace} discoveryError={deviceSearchError} archiveReady={!!config.archive} {autoplayLive} on:discover={discoverUsb} on:queued={usbQueued} on:busy={e=>usbImporting=e.detail} on:preparing={e=>preparation=e.detail}/>
+                    </section>
+                {/key}
+            {/if}
+            <section class="persistent-wifi" hidden={section!=='wifi'} aria-hidden={section!=='wifi'}>
+                <WifiPanel archive={config?.archive ?? null} on:refresh={refresh} on:attention={e=>wifiAttention=e.detail} />
+            </section>
+            {#if section === 'wifi'}
+                <!-- Persistent Wi-Fi panel above. -->
+            {:else if section === 'settings'}
+                <section class="storage-settings">
+                    <h2>Настройки</h2>
+                    <div class="settings-grid">
+                    <div class="storage-card">
+                        <h3>Папка архива</h3>
+                        <p>Здесь хранятся оригиналы фотографий и видео.</p>
+                        <div class="setting-path-row"><input aria-label="Путь к архиву" readonly value={readablePath(config?.archive,'Архив не выбран')} title={readablePath(config?.archive,'Архив не выбран')}/><button class="btn" on:click={chooseArchive} disabled={archiveSwitching||usbImporting||importing||liveReindexRunning||favoriteBatchBusy||wifiAttention.active||wifiAttention.starting}>Изменить…</button></div>
+                        {#if config?.archive}<small class="storage-free">{fmtBytes(config.free_bytes)} свободно</small>{/if}
+                    </div>
+                    <div class="storage-card">
+                        <h3>Папка программы</h3>
+                        <p>Расположение установленного iPixly.</p>
+                        <input aria-label="Путь установки iPixly" readonly value={readablePath(config?.install_path,'Путь пока недоступен')} title={readablePath(config?.install_path,'Путь пока недоступен')}/>
+                    </div>
+                    <div class="storage-card action-card">
+                        <h3>Добавить с компьютера</h3>
+                        <p>Скопировать фотографии и видео из выбранной папки в архив.</p>
+                        <button class="btn" on:click={importFolder} disabled={loading||importing||usbImporting}>Выбрать папку…</button>
+                    </div>
+                    <div class="storage-card action-card">
+                        <h3>Скрытые фотографии</h3>
+                        <p>Посмотреть скрытые в медиатеке снимки.</p>
+                        <button class="btn" on:click={()=>section='hidden'} disabled={!config?.archive}>Открыть скрытые</button>
+                    </div>
+                    <div class="storage-card action-card">
+                        <h3>Проверка и восстановление</h3>
+                        <p>Проверить импортированные оригиналы и при необходимости восстановить каталог.</p>
+                        <button class="btn" on:click={()=>section='recovery'} disabled={!config?.archive}>Проверить архив…</button>
+                    </div>
+                    </div>
+                </section>
+            {:else if !config?.archive}
+                <div class="notice">
+                    <h2>Выберите папку архива</h2>
+                    <p>
+                        Оригиналы будут храниться обычными файлами в выбранной папке.<br />
+                        Ничего не удаляется и не изменяется на телефоне.
+                    </p>
+                    <button class="btn primary" on:click={chooseArchive} disabled={usbImporting||importing}>Выбрать архив…</button>
+                </div>
+            {:else if section === 'recovery'}
+                {#key config.archive}<RecoveryPanel archivePath={config.archive} on:done={refresh}/>{/key}
+            {:else if section === 'cleanup'}
+                <button class="btn" on:click={()=>{section='library';void refreshLibrary()}} aria-label="Назад в медиатеку">‹ Медиатека</button>
+                {#key config.archive}<CleanupPanel archive={config.archive} on:open={e=>openCleanupItem(e.detail)}/>{/key}
+            {:else if section === 'collections'}
+                {#key config.archive+":"+browseSession}<Collections archivePath={config.archive} browseRevision={browseChange} onOpen={openViewer}/>{/key}
+            {:else if section === 'usb'}
+                <!-- Persistent gallery mounted above. -->
+            {:else if section === 'queue'}
+                <QueuePanel summary={queueSummary} runtime={progress} {preparation} rate={queueRate} {jobs} {retryingIds} refreshKey={cancelRevision} {cancelAvailable} {cancelDisabled} {cancelBusy} {cancelReason} controlError={queueControlError} on:cancel={requestCancelQueue} on:retry={e=>retryJob(e.detail)} on:changed={()=>pollImport()}/>
+            {:else}
+                {#key config.archive+section+":"+browseSession}<ArchiveGallery archivePath={config.archive} section={section} items={visibleItems} {browseStatus} bind:query on:search={onSearch} on:open={e=>openViewer(e.detail.item,e.detail.siblings)} on:favorite={e=>toggleFav(e.detail)} on:hide={e=>toggleHide(e.detail)} selectionBusy={favoriteBatchBusy} {registerBusy} on:register={e=>registerLegacy(e.detail)} on:cleanup={openCleanup} on:favoritebatch={e=>favoriteBatch(e.detail)}/>{/key}
+            {/if}
+        </div>
+    </main>
+</div>
+
+{#if viewerItem}
+    <PhotoViewer name={viewerItem.rel_path.split(/[\\/]/).pop()??viewerItem.rel_path} detail={localDate(archiveDay(viewerItem))+' · '+fmtBytes(viewerItem.size)}
+        image={localImage} video={localVideo} poster={localPoster} busy={localBusy} quality={localQuality} message={localMessage}
+        live={!!localCompanion} playingLive={localLive} canPrevious={localViewerIndex>0} canNext={localViewerIndex>=0&&localViewerIndex<viewerList.length-1}
+        externalPlayback={localPlaybackFailed&&!localBusy&&!!(localLive?localCompanion&&isVideo(localCompanion):isVideo(viewerItem))} {nativeMedia} on:nativeenter={enterNativePane} on:nativeexit={e=>leaveNativePane(e.detail)} on:external={openExternalVideo} localActions={viewerItem.asset_id>0} favorite={viewerItem.favorite} hidden={viewerItem.hidden} on:close={closeViewer}
+        on:previous={()=>navigateLocal(-1)} on:next={()=>navigateLocal(1)} on:favorite={()=>viewerItem&&viewerItem.asset_id>0&&toggleFav(viewerItem)}
+        on:hide={()=>viewerItem&&viewerItem.asset_id>0&&toggleHide(viewerItem)} on:live={toggleLocalLive} on:mediaerror={localMediaError}/>
+{/if}
+{#if toast}
+    <div class="toast">{toast}</div>
+{/if}
+
+<dialog class="cancel-queue-dialog" aria-labelledby="cancel-queue-title" aria-describedby="cancel-queue-description" bind:this={cancelDialog} on:close={()=>cancelArchivePath=null}>
+    <h2 id="cancel-queue-title">Отменить очередь?</h2>
+    <p id="cancel-queue-description">Текущий файл может завершиться, оставшиеся задания будут отменены. Уже сохранённые оригиналы не удаляются, результаты останутся в истории.</p>
+    <div class="cancel-queue-actions">
+        <button type="button" class="btn" bind:this={cancelKeep} on:click={closeCancelQueue}>Продолжить работу</button>
+        <button type="button" class="btn cancel-confirm" on:click={confirmCancelQueue}>Отменить очередь</button>
+    </div>
+</dialog>
+<style>
+.storage-settings{max-width:1120px;margin:0 auto;padding:12px 14px}
+.storage-settings h2{font-size:18px;font-weight:650;margin:0 0 9px}
+.settings-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,285px),1fr));gap:8px}.storage-card{min-width:0;padding:10px 11px;margin:0;border-radius:13px;background:var(--bg-secondary);border:1px solid var(--border)}
+.storage-card h3{font-size:13px;font-weight:620;margin:0 0 3px}
+.storage-card p,.storage-free{font-size:11px;color:var(--text-secondary);line-height:1.4;margin:3px 0}
+.storage-card input{box-sizing:border-box;display:block;width:100%;min-width:0;font:inherit;font-size:12px;padding:6px 8px;margin:5px 0;color:var(--text-primary);background:var(--bg-grid);border:1px solid var(--border);border-radius:6px}
+.setting-path-row{display:flex;gap:6px;align-items:center}.setting-path-row button{flex:none}
+.storage-card.action-card{display:flex;flex-direction:column;align-items:flex-start}.storage-card.action-card .btn{margin-top:auto;align-self:flex-start;white-space:normal;text-align:left}
+.cancel-queue-dialog{width:min(420px,calc(100vw - 32px));border:1px solid var(--border);border-radius:15px;background:var(--glass-solid);color:var(--text-primary);padding:18px;box-shadow:var(--shadow)}
+.cancel-queue-dialog::backdrop{background:#1118}
+.cancel-queue-dialog h2{font-size:17px;margin:0 0 8px}.cancel-queue-dialog p{font-size:13px;line-height:1.5;color:var(--text-secondary);margin:0 0 15px}
+.cancel-queue-actions{display:flex;justify-content:flex-end;gap:7px;flex-wrap:wrap}
+.cancel-queue-actions .cancel-confirm{color:var(--danger);border-color:var(--danger-border);background:var(--danger-bg)}
+.cancel-queue-actions .cancel-confirm:hover{background:var(--danger-bg);border-color:var(--danger)}
+</style>

@@ -1,0 +1,551 @@
+//! Installation-owned catalog/queue and verified, non-destructive layout migration.
+use rusqlite::{Connection, OpenFlags, types::ValueRef};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+const DBS: [&str; 2] = ["catalog.db", "queue.db"];
+const MARKER: &str = "archive.path";
+
+fn validate(path: &Path, directory: bool) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(m) => {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if m.file_attributes() & 0x400 != 0 {
+                    return Err("Unsafe metadata path (reparse point)".into());
+                }
+            }
+            if m.file_type().is_symlink()
+                || (directory && !m.is_dir())
+                || (!directory && !m.is_file())
+                || path.canonicalize().map_err(|e| e.to_string())? != path
+            {
+                return Err("Unsafe metadata path".into());
+            }
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.to_string()),
+    }
+}
+fn ensure_dir(p: &Path) -> Result<(), String> {
+    if !validate(p, true)? {
+        match fs::create_dir(p) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        if !validate(p, true)? {
+            return Err("Metadata directory unavailable".into());
+        }
+    }
+    Ok(())
+}
+fn bytes(h: &mut Sha256, val: &[u8]) {
+    h.update((val.len() as u64).to_le_bytes());
+    h.update(val);
+}
+fn row_hash(h: &mut Sha256, row: &rusqlite::Row<'_>, cols: usize) -> Result<(), String> {
+    h.update(b"row");
+    for i in 0..cols {
+        match row.get_ref(i).map_err(|e| e.to_string())? {
+            ValueRef::Null => h.update(b"N"),
+            ValueRef::Integer(v) => {
+                h.update(b"I");
+                h.update(v.to_le_bytes());
+            }
+            ValueRef::Real(v) => {
+                h.update(b"R");
+                h.update(v.to_bits().to_le_bytes());
+            }
+            ValueRef::Text(v) => {
+                h.update(b"T");
+                bytes(h, v);
+            }
+            ValueRef::Blob(v) => {
+                h.update(b"B");
+                bytes(h, v);
+            }
+        }
+    }
+    Ok(())
+}
+fn quote_identifier(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+/// Compare logical schema and every row (including IDs, resource SHA, album links,
+/// statuses, pause flags, and sqlite_sequence). No user content is logged.
+fn inspect_db(p: &Path, table: &str) -> Result<(i64, i64, [u8; 32]), String> {
+    if !validate(p, false)? {
+        return Err("Required catalog/queue is missing".into());
+    }
+    let db = Connection::open_with_flags(p, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| e.to_string())?;
+    db.busy_timeout(std::time::Duration::from_secs(10))
+        .map_err(|e| e.to_string())?;
+    let mut check = db
+        .prepare("PRAGMA quick_check")
+        .map_err(|e| e.to_string())?;
+    let results = check
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(|e| e.to_string())?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| e.to_string())?;
+    if results.as_slice() != ["ok"] {
+        return Err("SQLite integrity check failed; original metadata retained".into());
+    }
+    let count = db
+        .query_row(
+            &format!("SELECT COUNT(*) FROM {}", quote_identifier(table)),
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let version = db
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    let mut hash = Sha256::new();
+    let mut schema=db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type COLLATE BINARY,name COLLATE BINARY").map_err(|e|e.to_string())?;
+    let mut rows = schema.query([]).map_err(|e| e.to_string())?;
+    while let Some(r) = rows.next().map_err(|e| e.to_string())? {
+        row_hash(&mut hash, r, 4)?;
+    }
+    drop(rows);
+    drop(schema);
+    let mut stmt = db
+        .prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name COLLATE BINARY")
+        .map_err(|e| e.to_string())?;
+    let tables = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(|e| e.to_string())?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| e.to_string())?;
+    for name in tables {
+        bytes(&mut hash, name.as_bytes());
+        let base = format!("SELECT * FROM {}", quote_identifier(&name));
+        let cols = db.prepare(&base).map_err(|e| e.to_string())?.column_count();
+        if cols == 0 {
+            return Err("Invalid SQLite table".into());
+        }
+        let order = (1..=cols)
+            .map(|i| format!("{i} COLLATE BINARY"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut st = db
+            .prepare(&format!("{base} ORDER BY {order}"))
+            .map_err(|e| e.to_string())?;
+        let mut rows = st.query([]).map_err(|e| e.to_string())?;
+        while let Some(r) = rows.next().map_err(|e| e.to_string())? {
+            row_hash(&mut hash, r, cols)?;
+        }
+        hash.update(b"end-table");
+    }
+    Ok((count, version, hash.finalize().into()))
+}
+fn snapshot(source: &Path, dest: &Path, table: &str) -> Result<(), String> {
+    let baseline = inspect_db(source, table)?;
+    let db = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| e.to_string())?;
+    db.busy_timeout(std::time::Duration::from_secs(10))
+        .map_err(|e| e.to_string())?;
+    db.execute(
+        "VACUUM INTO ?1",
+        [dest.to_str().ok_or("Invalid metadata filename")?],
+    )
+    .map_err(|e| e.to_string())?;
+    drop(db);
+    if inspect_db(dest, table)? != baseline || inspect_db(source, table)? != baseline {
+        return Err("Metadata migration verification failed; original retained".into());
+    }
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(dest)
+        .and_then(|f| f.sync_all())
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+fn files_safe(meta: &Path) -> Result<(), String> {
+    for name in [
+        "catalog.db",
+        "catalog.db-wal",
+        "catalog.db-shm",
+        "queue.db",
+        "queue.db-wal",
+        "queue.db-shm",
+        "import-worker.lock",
+        MARKER,
+    ] {
+        validate(&meta.join(name), false)?;
+    }
+    Ok(())
+}
+fn lock_file(p: &Path, err: &str) -> Result<fs::File, String> {
+    validate(p, false)?;
+    let f = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(p)
+        .map_err(|e| e.to_string())?;
+    if !validate(p, false)? {
+        return Err("Metadata lock unavailable".into());
+    }
+    f.try_lock().map_err(|_| err.to_owned())?;
+    Ok(f)
+}
+fn checked_metadata(meta: &Path, identity: &str) -> Result<(), String> {
+    files_safe(meta)?;
+    if !validate(&meta.join(MARKER), false)?
+        || fs::read_to_string(meta.join(MARKER)).map_err(|e| e.to_string())? != identity
+    {
+        return Err("Archive identity mismatch; existing metadata retained".into());
+    }
+    for db in DBS {
+        if !validate(&meta.join(db), false)? {
+            return Err("Metadata incomplete; restore before resuming".into());
+        }
+    }
+    Ok(())
+}
+pub struct PreparedMetadata {
+    pub path: PathBuf,
+    /// Keep authoritative previous-profile layout/worker guards as long as the new archive
+    /// is open. They prevent an older app concurrently importing into the stale database.
+    pub rollback_locks: Vec<fs::File>,
+}
+/// Existing profile API retained for compatibility tests. New runtime must use
+/// prepare_install_metadata, which prefers the previously authoritative profile.
+pub fn prepare_local_metadata(root: &Path, local_data: &Path) -> Result<PathBuf, String> {
+    Ok(prepare(root, local_data, None)?.path)
+}
+pub fn prepare_install_metadata(
+    root: &Path,
+    install_data: &Path,
+    previous_profile: &Path,
+) -> Result<PreparedMetadata, String> {
+    prepare(root, install_data, Some(previous_profile))
+}
+fn prepare(
+    root: &Path,
+    new_data: &Path,
+    previous_profile: Option<&Path>,
+) -> Result<PreparedMetadata, String> {
+    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    if !root.is_dir() {
+        return Err("Archive is not a directory".into());
+    }
+    // App creates and validates installation data before calling this function.
+    // Legacy public API still supports an explicit synthetic new data directory.
+    if previous_profile.is_none() {
+        fs::create_dir_all(new_data).map_err(|e| e.to_string())?;
+    }
+    let raw = fs::symlink_metadata(new_data).map_err(|e| e.to_string())?;
+    if raw.file_type().is_symlink() || !raw.is_dir() {
+        return Err("Unsafe installation metadata directory".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if raw.file_attributes() & 0x400 != 0 {
+            return Err("Unsafe installation metadata directory".into());
+        }
+    }
+    let new_data = new_data.canonicalize().map_err(|e| e.to_string())?;
+    if !validate(&new_data, true)? || new_data.starts_with(&root) || root.starts_with(&new_data) {
+        return Err("Choose an archive outside iPixly application data".into());
+    }
+    let identity = root.to_str().ok_or("Invalid archive path")?;
+    let key: String = Sha256::digest(identity.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let parent = new_data.join("archives");
+    ensure_dir(&parent)?;
+    let meta = parent.join(&key);
+    let _layout = lock_file(
+        &parent.join(format!("{key}.layout.lock")),
+        "Archive metadata is being opened in another process",
+    )?;
+    let exists = validate(&meta, true)?;
+    if exists {
+        checked_metadata(&meta, identity)?;
+    }
+    let mut rollback_locks = Vec::new();
+    let mut profile_source = None;
+    if let Some(old) = previous_profile {
+        // Missing old profile is legitimate. Do not create it merely to migrate.
+        match fs::symlink_metadata(old) {
+            Ok(m) => {
+                if !m.is_dir() || m.file_type().is_symlink() {
+                    return Err("Previous application data is unsafe".into());
+                }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    if m.file_attributes() & 0x400 != 0 {
+                        return Err("Previous application data is unsafe".into());
+                    }
+                }
+                let old = old.canonicalize().map_err(|e| e.to_string())?;
+                if old == new_data {
+                    return Err("Old and new metadata locations coincide".into());
+                }
+                if old.starts_with(&root) || root.starts_with(&old) {
+                    return Err("Previous metadata overlaps archive".into());
+                }
+                let old_parent = old.join("archives");
+                if validate(&old_parent, true)? {
+                    let old_meta = old_parent.join(&key);
+                    // Hold even if this key is absent, to prevent an old version from
+                    // concurrently creating stale metadata for this exact archive.
+                    rollback_locks.push(lock_file(
+                        &old_parent.join(format!("{key}.layout.lock")),
+                        "Close previous iFoto instance before migration",
+                    )?);
+                    if validate(&old_meta, true)? {
+                        if !exists {
+                            checked_metadata(&old_meta, identity)?;
+                        }
+                        rollback_locks.push(lock_file(
+                            &old_meta.join("import-worker.lock"),
+                            "Close previous iFoto instance before migration",
+                        )?);
+                        profile_source = Some(old_meta);
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    if exists {
+        return Ok(PreparedMetadata {
+            path: meta,
+            rollback_locks,
+        });
+    }
+    let legacy = root.join(".ifoto");
+    let has_legacy = profile_source.is_none() && validate(&legacy, true)?;
+    if has_legacy {
+        files_safe(&legacy)?;
+        rollback_locks.push(lock_file(
+            &legacy.join("import-worker.lock"),
+            "Close the old iFoto version before migrating metadata",
+        )?);
+    }
+    let stage = tempfile::Builder::new()
+        .prefix("metadata-migration-")
+        .tempdir_in(&parent)
+        .map_err(|e| e.to_string())?;
+    let stage_path = stage.path().canonicalize().map_err(|e| e.to_string())?;
+    if let Some(source) = profile_source {
+        // Existing local-profile data is authoritative even if the archived .ifoto
+        // looks newer or contains more media. Never silently recover the stale original.
+        snapshot(&source.join(DBS[0]), &stage_path.join(DBS[0]), "assets")?;
+        snapshot(&source.join(DBS[1]), &stage_path.join(DBS[1]), "jobs")?;
+    } else if has_legacy {
+        let catalog = validate(&legacy.join(DBS[0]), false)?;
+        let queue = validate(&legacy.join(DBS[1]), false)?;
+        if catalog != queue {
+            return Err(
+                "Legacy catalog or queue missing; do not replace incomplete metadata".into(),
+            );
+        }
+        if catalog {
+            snapshot(&legacy.join(DBS[0]), &stage_path.join(DBS[0]), "assets")?;
+            snapshot(&legacy.join(DBS[1]), &stage_path.join(DBS[1]), "jobs")?;
+        } else {
+            for entry in fs::read_dir(&legacy).map_err(|e| e.to_string())? {
+                if entry.map_err(|e| e.to_string())?.file_name() != "import-worker.lock" {
+                    return Err("Legacy metadata incomplete; recover first".into());
+                }
+            }
+        }
+    }
+    if !stage_path.join(DBS[0]).exists() {
+        drop(crate::catalog::Catalog::open(&stage_path.join(DBS[0])).map_err(|e| e.to_string())?);
+        drop(crate::jobs::JobManager::open(&stage_path.join(DBS[1])).map_err(|e| e.to_string())?);
+    }
+    inspect_db(&stage_path.join(DBS[0]), "assets")?;
+    inspect_db(&stage_path.join(DBS[1]), "jobs")?;
+    let mut marker = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(stage_path.join(MARKER))
+        .map_err(|e| e.to_string())?;
+    marker
+        .write_all(identity.as_bytes())
+        .and_then(|_| marker.sync_all())
+        .map_err(|e| e.to_string())?;
+    drop(marker);
+    fs::rename(&stage_path, &meta).map_err(|e| e.to_string())?;
+    Ok(PreparedMetadata {
+        path: meta,
+        rollback_locks,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fresh_metadata_is_outside_archive_and_reopens() {
+        let root = tempfile::tempdir().unwrap();
+        let local = tempfile::tempdir().unwrap();
+        let meta = prepare_local_metadata(root.path(), local.path()).unwrap();
+        assert!(!root.path().join(".ifoto").exists());
+        assert!(meta.join("catalog.db").is_file());
+        assert_eq!(
+            prepare_local_metadata(root.path(), local.path()).unwrap(),
+            meta
+        );
+        assert!(prepare_local_metadata(root.path(), root.path()).is_err());
+    }
+    #[test]
+    fn migration_preserves_catalog_queue_and_originals() {
+        let root = tempfile::tempdir().unwrap();
+        let local = tempfile::tempdir().unwrap();
+        let legacy = root.path().join(".ifoto");
+        let catalog = crate::catalog::Catalog::open(&legacy.join("catalog.db")).unwrap();
+        let jobs = crate::jobs::JobManager::open(&legacy.join("queue.db")).unwrap();
+        let device = catalog.device("safari", "synthetic", None).unwrap();
+        let asset = catalog
+            .upsert_asset(
+                device,
+                "test-asset",
+                "photo",
+                None,
+                None,
+                true,
+                false,
+                false,
+            )
+            .unwrap();
+        jobs.enqueue_usb("synthetic", "DCIM/one.jpg", "imported/2026-12/one.jpg", 9)
+            .unwrap();
+        jobs.park_folder().unwrap();
+        let before = jobs.queue_summary().unwrap();
+        drop(catalog);
+        drop(jobs);
+        fs::write(root.path().join("original.jpg"), b"unchanged").unwrap();
+        let meta = prepare_local_metadata(root.path(), local.path()).unwrap();
+        let c = crate::catalog::Catalog::open(&meta.join("catalog.db")).unwrap();
+        assert_eq!(
+            c.asset_id_by_uuid(device, "test-asset").unwrap(),
+            Some(asset)
+        );
+        let restored = crate::jobs::JobManager::open(&meta.join("queue.db")).unwrap();
+        assert_eq!(restored.queue_summary().unwrap(), before);
+        assert!(legacy.join("catalog.db").is_file());
+        assert_eq!(
+            fs::read(root.path().join("original.jpg")).unwrap(),
+            b"unchanged"
+        );
+    }
+    #[test]
+    fn incomplete_legacy_or_active_worker_blocks_migration() {
+        let root = tempfile::tempdir().unwrap();
+        let local = tempfile::tempdir().unwrap();
+        let legacy = root.path().join(".ifoto");
+        drop(crate::catalog::Catalog::open(&legacy.join("catalog.db")).unwrap());
+        assert!(prepare_local_metadata(root.path(), local.path()).is_err());
+        drop(crate::jobs::JobManager::open(&legacy.join("queue.db")).unwrap());
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(legacy.join("import-worker.lock"))
+            .unwrap();
+        lock.try_lock().unwrap();
+        assert!(prepare_local_metadata(root.path(), local.path()).is_err());
+        drop(lock);
+        assert!(prepare_local_metadata(root.path(), local.path()).is_ok());
+    }
+
+    #[test]
+    fn old_profile_is_authoritative_not_stale_archive_legacy() {
+        let root = tempfile::tempdir().unwrap();
+        let old = tempfile::tempdir().unwrap();
+        let install = tempfile::tempdir().unwrap();
+        let original = root.path().join("original.jpg");
+        fs::write(&original, b"original").unwrap();
+        let legacy = root.path().join(".ifoto");
+        let stale = crate::catalog::Catalog::open(&legacy.join("catalog.db")).unwrap();
+        let d = stale.device("usb", "legacy", None).unwrap();
+        stale
+            .upsert_asset(d, "stale", "photo", None, None, false, false, false)
+            .unwrap();
+        drop(stale);
+        drop(crate::jobs::JobManager::open(&legacy.join("queue.db")).unwrap());
+        let previous = prepare_local_metadata(root.path(), old.path()).unwrap();
+        let catalog = crate::catalog::Catalog::open(&previous.join("catalog.db")).unwrap();
+        let device = catalog.device("usb", "authoritative", None).unwrap();
+        let asset = catalog
+            .upsert_asset(device, "current", "photo", None, None, true, false, false)
+            .unwrap();
+        let jobs = crate::jobs::JobManager::open(&previous.join("queue.db")).unwrap();
+        jobs.enqueue_usb("synthetic", "DCIM/x.jpg", "imported/2026-12/x.jpg", 15)
+            .unwrap();
+        jobs.park_folder().unwrap();
+        let before = jobs.queue_summary().unwrap();
+        drop(jobs);
+        drop(catalog);
+        let migrated = prepare_install_metadata(root.path(), install.path(), old.path()).unwrap();
+        let c = crate::catalog::Catalog::open(&migrated.path.join("catalog.db")).unwrap();
+        assert_eq!(c.asset_id_by_uuid(device, "current").unwrap(), Some(asset));
+        let j = crate::jobs::JobManager::open(&migrated.path.join("queue.db")).unwrap();
+        assert_eq!(j.queue_summary().unwrap(), before);
+        assert_eq!(fs::read(&original).unwrap(), b"original");
+        assert!(previous.join("catalog.db").is_file() && legacy.join("catalog.db").is_file());
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(previous.join("import-worker.lock"))
+            .unwrap();
+        assert!(lock.try_lock().is_err());
+        drop(c);
+        drop(j);
+        let path = migrated.path.clone();
+        drop(migrated);
+        assert!(lock.try_lock().is_ok());
+        drop(lock);
+        let reopened = prepare_install_metadata(root.path(), install.path(), old.path()).unwrap();
+        assert_eq!(reopened.path, path);
+    }
+    #[test]
+    fn active_or_incomplete_authoritative_profile_never_falls_back() {
+        let root = tempfile::tempdir().unwrap();
+        let old = tempfile::tempdir().unwrap();
+        let install = tempfile::tempdir().unwrap();
+        let legacy = root.path().join(".ifoto");
+        drop(crate::catalog::Catalog::open(&legacy.join("catalog.db")).unwrap());
+        drop(crate::jobs::JobManager::open(&legacy.join("queue.db")).unwrap());
+        let prev = prepare_local_metadata(root.path(), old.path()).unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(prev.join("import-worker.lock"))
+            .unwrap();
+        lock.try_lock().unwrap();
+        assert!(prepare_install_metadata(root.path(), install.path(), old.path()).is_err());
+        drop(lock);
+        fs::remove_file(prev.join("queue.db")).unwrap();
+        assert!(prepare_install_metadata(root.path(), install.path(), old.path()).is_err());
+        let count = fs::read_dir(install.path().join("archives"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_type().unwrap().is_dir())
+            .count();
+        assert_eq!(count, 0, "no empty/stale catalog should be published");
+    }
+}

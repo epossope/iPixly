@@ -1,0 +1,10 @@
+[package]
+name = "ifoto-probe"
+version = "0.1.0"
+description = "Read-only P0-A diagnostics: list devices, read test media, compare USB vs Wi-Fi (see docs/capability_matrix.md)"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+idevice = { version = "0.1.65", features = ["afc", "usbmuxd", "pair"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "time"] }

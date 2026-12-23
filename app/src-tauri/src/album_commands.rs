@@ -1,0 +1,145 @@
+//! Tauri album commands. All mutation targets use the already-open archive;
+//! the frontend includes the archive identity to reject stale requests after
+//! a switch (especially overlapping IPC from album screen).
+use std::{path::Component, sync::Mutex};
+use serde::Serialize;
+use tauri::State;
+use crate::{commands::ItemDto,state::{AppState,Archive}};
+
+#[derive(Serialize)]
+pub struct AlbumDto { id:i64, uuid:String, name:String, visible_members:u64 }
+
+fn with_archive<T>(state:State<'_,Mutex<AppState>>,archive_path:&str,f:impl FnOnce(&Archive)->Result<T,String>)->Result<T,String>{
+    let guard=state.lock().map_err(|_|"Ошибка состояния архива".to_string())?;
+    let archive=guard.archive.as_ref().ok_or("Выберите архив")?;
+    if archive.root.to_string_lossy()!=archive_path {return Err("Архив изменился. Откройте альбомы заново.".into());}
+    f(archive)
+}
+
+fn writable_album(a:&Archive,id:i64)->Result<(),String>{
+    let albums=a.catalog.albums().map_err(|e|e.to_string())?;
+    let album=albums.into_iter().find(|album|album.id==id).ok_or("Альбом не найден")?;
+    if album.apple_collection_kind().is_some(){return Err("Коллекция iPhone доступна только для просмотра".into())}Ok(())
+}
+#[derive(Serialize)]
+pub struct AppleFolderDto {uuid:String,title:String}
+#[derive(Serialize)]
+pub struct AppleAlbumHierarchyDto {album_id:i64,source_scope:String,folders:Vec<AppleFolderDto>}
+#[tauri::command]
+pub fn list_apple_album_hierarchy(state:State<'_,Mutex<AppState>>,archive_path:String)->Result<Vec<AppleAlbumHierarchyDto>,String>{
+    with_archive(state,&archive_path,|a|Ok(a.catalog.list_apple_album_hierarchy().map_err(|e|e.to_string())?.into_iter().map(|p|AppleAlbumHierarchyDto{album_id:p.album_id,source_scope:p.source_scope,folders:p.folders.into_iter().map(|f|AppleFolderDto{uuid:f.uuid,title:f.title}).collect()}).collect()))
+}
+#[derive(Serialize)]
+pub struct AppleMediaSubtypeDto {asset_id:i64,kind:String}
+#[tauri::command]
+pub fn list_apple_media_subtypes(state:State<'_,Mutex<AppState>>,archive_path:String)->Result<Vec<AppleMediaSubtypeDto>,String>{
+    with_archive(state,&archive_path,|a|Ok(a.catalog.list_apple_media_subtypes().map_err(|e|e.to_string())?.into_iter().map(|p|AppleMediaSubtypeDto{asset_id:p.asset_id,kind:p.kind}).collect()))
+}
+#[derive(Serialize)]
+pub struct AppleLocationDto {asset_id:i64,latitude:f64,longitude:f64}
+#[tauri::command]
+pub fn list_apple_locations(state:State<'_,Mutex<AppState>>,archive_path:String)->Result<Vec<AppleLocationDto>,String>{
+    with_archive(state,&archive_path,|a|Ok(a.catalog.list_apple_locations().map_err(|e|e.to_string())?.into_iter().map(|p|AppleLocationDto{asset_id:p.asset_id,latitude:p.latitude,longitude:p.longitude}).collect()))
+}
+#[tauri::command]
+pub fn list_local_albums(state:State<'_,Mutex<AppState>>,archive_path:String)->Result<Vec<AlbumDto>,String>{
+    with_archive(state,&archive_path,|a|Ok(a.catalog.albums().map_err(|e|e.to_string())?.into_iter().map(|v|AlbumDto{id:v.id,uuid:v.uuid,name:v.name,visible_members:v.visible_members}).collect()))
+}
+#[tauri::command]
+pub fn create_local_album(state:State<'_,Mutex<AppState>>,archive_path:String,name:String)->Result<i64,String>{
+    with_archive(state,&archive_path,|a|a.catalog.create_album(&name).map_err(|e|e.to_string()))
+}
+#[tauri::command]
+pub fn rename_local_album(state:State<'_,Mutex<AppState>>,archive_path:String,album_id:i64,name:String)->Result<(),String>{
+    with_archive(state,&archive_path,|a|{writable_album(a,album_id)?;a.catalog.rename_album(album_id,&name).map_err(|e|e.to_string())})
+}
+#[tauri::command]
+pub fn delete_local_album(state:State<'_,Mutex<AppState>>,archive_path:String,album_id:i64)->Result<(),String>{
+    with_archive(state,&archive_path,|a|{writable_album(a,album_id)?;a.catalog.delete_album(album_id).map_err(|e|e.to_string())})
+}
+#[tauri::command]
+pub fn add_local_album_assets(state:State<'_,Mutex<AppState>>,archive_path:String,album_id:i64,asset_ids:Vec<i64>)->Result<usize,String>{
+    with_archive(state,&archive_path,|a|{writable_album(a,album_id)?;a.catalog.add_album_assets(album_id,&asset_ids).map_err(|e|e.to_string())})
+}
+#[tauri::command]
+pub fn remove_local_album_assets(state:State<'_,Mutex<AppState>>,archive_path:String,album_id:i64,asset_ids:Vec<i64>)->Result<usize,String>{
+    with_archive(state,&archive_path,|a|{writable_album(a,album_id)?;a.catalog.remove_album_assets(album_id,&asset_ids).map_err(|e|e.to_string())})
+}
+fn safe_items(a:&Archive,items:Vec<ifoto_core::catalog::LibraryItem>)->Vec<ItemDto>{
+    let links:std::collections::HashMap<_,_>=a.catalog.live_links().unwrap_or_default().into_iter().map(|l|(l.sha256.clone(),l)).collect();
+    items.into_iter().filter_map(|i|{
+        // The DB is portable and not an authority to read arbitrary paths.
+        // Scope still limits the asset protocol to the chosen archive.
+        let rel=std::path::Path::new(&i.rel_path);
+        if i.hidden || rel.components().any(|part|!matches!(part,Component::Normal(v) if !v.to_string_lossy().contains(':'))) ||
+           rel.components().next().is_none_or(|part|matches!(part,Component::Normal(v) if v.to_string_lossy().eq_ignore_ascii_case(".ifoto") || v.to_string_lossy().eq_ignore_ascii_case(".ifoto-staging"))){
+            return None;
+        }
+        let expected=a.root.join(rel);
+        let abs_path=expected.canonicalize().ok()
+            .filter(|p|p==&expected && p.starts_with(&a.root) && p.is_file())
+            .map(|p|p.to_string_lossy().into_owned()).unwrap_or_default();
+        let link=links.get(&i.sha256);
+        Some(ItemDto{asset_id:i.asset_id,asset_uuid:i.asset_uuid,kind:i.kind,favorite:i.favorite,hidden:i.hidden,taken_at_utc:i.taken_at_utc,date_source:i.date_source,tz_offset_minutes:i.tz_offset_minutes,imported_at:i.imported_at,resource_kind:i.resource_kind,abs_path:String::new(),rel_path:i.rel_path,size:i.size,sha256:i.sha256,live_companion_asset_id:link.map(|l|l.companion_asset_id),live_companion_rel_path:link.map(|l|l.companion_rel_path.clone()),live_is_motion:link.is_some_and(|l|l.is_motion),verified_import:true,available:!abs_path.is_empty(),browse_session:None,localsend_recoverable:false})
+    }).collect()
+}
+#[tauri::command]
+pub fn list_local_collection_items(state:State<'_,Mutex<AppState>>,archive_path:String)->Result<Vec<ItemDto>,String>{
+    with_archive(state,&archive_path,|a|Ok(crate::commands::merge_browse(a,crate::commands::to_dto(a,a.catalog.library().map_err(|e|e.to_string())?),None).into_iter().filter(|i|!i.hidden).collect()))
+}
+#[tauri::command]
+pub fn list_local_album_items(state:State<'_,Mutex<AppState>>,archive_path:String,album_id:i64)->Result<Vec<ItemDto>,String>{
+    with_archive(state,&archive_path,|a|Ok(safe_items(a,a.catalog.album_items(album_id).map_err(|e|e.to_string())?)))
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use tauri::Manager;
+    use ifoto_core::catalog::ResourceKind;
+    #[test]
+    fn album_ipc_reads_and_changes_only_active_archive() {
+        let dir=tempfile::tempdir().unwrap();
+        let archive=Archive::open(dir.path().to_path_buf()).unwrap();
+        let path=archive.root.to_string_lossy().into_owned();
+        let device=archive.catalog.device("local","synthetic",None).unwrap();
+        let photo=archive.catalog.upsert_asset(device,"x","photo",None,None,false,false,false).unwrap();
+        archive.catalog.record_resource(photo,ResourceKind::Original,"x.jpg",1,"synthetic").unwrap();
+        std::fs::write(archive.root.join("x.jpg"),b"x").unwrap();
+        let mut archive=archive;
+        archive.browse=crate::folder_browse::FolderBrowse::start(archive.root.clone());
+        for _ in 0..100 {if archive.browse.status().done{break} std::thread::sleep(std::time::Duration::from_millis(10));}
+        assert!(archive.browse.status().done);
+        let app=tauri::test::mock_app();
+        let mut state=AppState::default();state.archive=Some(archive);
+        app.manage(Mutex::new(state));
+        assert!(create_local_album(app.state(),"stale".into(),"bad".into()).is_err());
+        let alb=create_local_album(app.state(),path.clone(),"good".into()).unwrap();
+        assert_eq!(add_local_album_assets(app.state(),path.clone(),alb,vec![photo]).unwrap(),1);
+        assert_eq!(list_local_album_items(app.state(),path.clone(),alb).unwrap()[0].asset_id,photo);
+        assert_eq!(list_local_collection_items(app.state(),path.clone()).unwrap().len(),1);
+        assert!(delete_local_album(app.state(),"wrong".into(),alb).is_err());
+        assert_eq!(list_local_albums(app.state(),path.clone()).unwrap().len(),1);
+        delete_local_album(app.state(),path.clone(),alb).unwrap();
+        assert!(list_local_albums(app.state(),path.clone()).unwrap().is_empty());
+        assert_eq!(list_local_collection_items(app.state(),path).unwrap().len(),1);
+        assert_eq!(std::fs::read(dir.path().join("x.jpg")).unwrap(),b"x");
+    }
+
+    #[test]
+    fn album_dto_cannot_expose_unsafe_paths_or_missing_files() {
+        let dir=tempfile::tempdir().unwrap();
+        let archive=Archive::open(dir.path().to_path_buf()).unwrap();
+        let device=archive.catalog.device("local","synthetic",None).unwrap();
+        for (uuid,rel) in [("traverse","../not-read.jpg"),("meta",".IFOTO/catalog.db"),
+            ("ads","image.jpg:stream"),("missing","missing.jpg")] {
+            let id=archive.catalog.upsert_asset(device,uuid,"photo",None,None,false,false,false).unwrap();
+            archive.catalog.record_resource(id,ResourceKind::Original,rel,1,uuid).unwrap();
+        }
+        let rows=safe_items(&archive,archive.catalog.library().unwrap());
+        assert_eq!(rows.len(),1);
+        assert_eq!(rows[0].asset_uuid,"missing");
+        assert!(rows[0].abs_path.is_empty());
+    }
+
+}

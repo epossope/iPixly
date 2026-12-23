@@ -1,0 +1,175 @@
+//! iFoto-app — Tauri 2 + Svelte backend (ТЗ §6, §9).
+//! Thin shell: state and commands live in `state`/`commands`, all logic in
+//! ifoto-core. No data is invented here; the UI reads the real catalog.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod commands;
+#[cfg(windows)] mod uninstall_data;
+mod library_search;
+mod cleanup;
+#[cfg(all(test,windows))] mod cleanup_trash;
+mod recovery_commands;
+mod archive_preview;
+mod folder_browse;
+mod apple_cover_cache;
+mod video_preview;
+mod native_player;
+mod native_player_commands;
+#[cfg(windows)] mod decoder_provision;
+mod wpd_delete_capability;
+mod localsend_ui;
+mod album_commands;
+mod importer;
+mod state;
+mod usb; mod usb_session; mod live_identity; mod apple_photo_acquisition;
+#[cfg(windows)] mod wifi_apple_probe;
+#[cfg(windows)] mod wifi_apple_daemon_guard;
+#[cfg(windows)] mod wifi_apple_commands;
+
+use std::sync::Mutex;
+use tauri::{Emitter, Manager};
+
+fn main() {
+    #[cfg(windows)]
+    if std::env::args_os().skip(1).collect::<Vec<_>>() == [std::ffi::OsString::from("--purge-app-data")] {
+        std::process::exit(uninstall_data::run());
+    }
+    #[cfg(windows)]
+    if std::env::args_os().skip(1).collect::<Vec<_>>() == [std::ffi::OsString::from("--remove-pinned-decoder")] {
+        std::process::exit(uninstall_data::remove_pinned_decoder());
+    }
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(Mutex::new(state::AppState::default()))
+        .manage(localsend_ui::LocalSendState::default())
+        .manage(usb_session::UsbSessionState::default())
+        .manage(wifi_apple_commands::WifiProofState::default())
+        .manage(video_preview::ArchiveVideoState::default())
+        .manage(cleanup::CleanupState::default())
+        .setup(|app| {
+            let opened=(||->Result<(),String>{
+                commands::initialize_install_data(app.handle())?;
+                let config=commands::prepare_config_layout(app.handle())?;
+                let archive=config.last_archive()?.map(|path|commands::open_install_archive(app.handle(),std::path::PathBuf::from(path))).transpose()?;
+                // Settings become authoritative only after the old archive DBs were
+                // verified and atomically published to the new installation data.
+                config.commit()?;
+                if let Some(archive)=archive {
+                    // All archive media now uses validated read-only IPC, not a broad asset scope.
+                    let handle=importer::spawn_importer_at(
+                        {
+                            let app=app.handle().clone();
+                            move|p|{let _=app.emit("import:progress",p);}
+                        },
+                        archive.root.clone(),
+                        archive.meta.clone(),
+                        commands::load_source_grants(app.handle(),&archive.root),
+                    )?;
+                    let state=app.state::<Mutex<state::AppState>>();
+                    let mut g=state.lock().map_err(|_|"Не удалось открыть медиатеку")?;
+                    g.importer=Some(handle);
+                    g.archive=Some(archive);
+                }
+                Ok(())
+            })();
+            if let Err(error)=opened {
+                if let Ok(mut state)=app.state::<Mutex<state::AppState>>().lock(){
+                    state.startup_error=Some(error.clone());
+                }
+                // The current renderer may be from an earlier frontend build: show
+                // explicit native failure as well as the durable ConfigDto error.
+                use tauri_plugin_dialog::DialogExt;
+                app.dialog().message(error).title("iPixly — данные не открыты").show(|_|{});
+            }
+            Ok(())
+        })
+
+        .on_window_event(|window,event| {
+            if window.label()=="main" && (matches!(event,tauri::WindowEvent::CloseRequested{..}|tauri::WindowEvent::Destroyed) || window.is_minimized().unwrap_or(false)) {
+                native_player_commands::stop_all_on_main();
+                if matches!(event,tauri::WindowEvent::CloseRequested{..}|tauri::WindowEvent::Destroyed){window.state::<wifi_apple_commands::WifiProofState>().cancel();}
+            }
+        })
+        .on_tray_icon_event(|app,event| {
+            use tauri::tray::{TrayIconEvent,MouseButton,MouseButtonState};
+            if matches!(event,TrayIconEvent::Click{button:MouseButton::Left,button_state:MouseButtonState::Up,..}){if let Some(w)=app.get_webview_window("main"){let _=w.unminimize();let _=w.show();let _=w.set_focus();}}
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_config,
+            recovery_commands::recover_archive,
+            archive_preview::archive_thumbnails,
+            video_preview::archive_video_open,
+            native_player_commands::native_video_available,
+            decoder_provision::provision_official_decoder,
+            decoder_provision::provision_decoder_zip,
+            native_player_commands::native_video_open,
+            native_player_commands::native_usb_video_open,
+            native_player_commands::native_video_resize,
+            native_player_commands::native_video_action,
+            native_player_commands::native_video_status,
+            native_player_commands::native_video_stop,
+            video_preview::archive_video_external_open,
+            video_preview::archive_video_close,
+            wpd_delete_capability::usb_delete_capability,
+            commands::set_archive,
+            commands::pick_folder,
+            commands::import_folder,
+            commands::usb_devices,
+            commands::usb_folders,
+            commands::usb_scan,
+            commands::usb_gallery,
+            wifi_apple_commands::wifi_apple_discover,
+            wifi_apple_commands::wifi_apple_arm,
+            wifi_apple_commands::wifi_apple_probe_selected,
+            wifi_apple_commands::wifi_apple_cancel,
+            usb_session::usb_scan_start,
+            usb_session::usb_scan_poll,
+            usb_session::usb_scan_cancel,
+            usb_session::usb_preview_open,
+            usb_session::usb_preview_compatible,
+            usb_session::usb_live_preview_open,
+            usb_session::usb_preview_close,
+            commands::usb_thumbnails,
+            commands::usb_enqueue,
+            commands::get_import_status,
+            commands::retry_job,
+            commands::list_library,
+            commands::get_browse_status,
+            commands::refresh_folder_browse,
+            commands::reindex_live_page,
+            album_commands::list_local_albums,
+            album_commands::list_apple_locations,
+            album_commands::list_apple_media_subtypes,
+            album_commands::list_apple_album_hierarchy,
+            album_commands::create_local_album,
+            album_commands::rename_local_album,
+            album_commands::delete_local_album,
+            album_commands::add_local_album_assets,
+            album_commands::remove_local_album_assets,
+            album_commands::list_local_album_items,
+            album_commands::list_local_collection_items,
+            commands::search,
+            cleanup::cleanup_start,
+            cleanup::cleanup_poll,
+            cleanup::cleanup_cancel,
+            commands::favorite,
+            commands::hide,
+            commands::get_jobs,
+            commands::get_jobs_page,
+            commands::archive_completed_jobs,
+            commands::get_queue_summary,
+            commands::pause_queue,
+            commands::cancel_queue,
+            commands::resume_queue,
+            commands::cleanup_failed,
+            localsend_ui::localsend_interfaces,
+            localsend_ui::localsend_start,
+            localsend_ui::localsend_stop,
+            localsend_ui::localsend_status,
+            localsend_ui::localsend_decide,
+            localsend_ui::localsend_register_browse_item,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

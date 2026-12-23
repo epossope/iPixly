@@ -1,0 +1,12 @@
+[package]
+name = "ifoto-core"
+version = "0.1.0"
+description = "Store, Catalog and JobManager for the iFoto iPhone media archive (see docs/ARCHITECTURE.md)"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rusqlite = { workspace = true }
+sha2 = { workspace = true }
+fs4 = { workspace = true }
+tempfile = "3"
