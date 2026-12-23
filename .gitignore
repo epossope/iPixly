@@ -19,3 +19,5 @@ Thumbs.db
 # Pinned vendor binary: provision with scripts/provision-native-decoder.ps1
 /app/src-tauri/native-decoder/libmpv-2.dll
 /app/src-tauri/native-decoder/*.new
+
+/app/src-tauri/gen/
