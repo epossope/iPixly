@@ -61,8 +61,12 @@ try{
  assert.deepEqual(await ev("window.__mock.checkArgs"),[false]);
  await ev("window.dispatchEvent(new Event('focus'));window.dispatchEvent(new Event('focus'))");
  await sleep(200);assert.equal(await ev("window.__mock.calls.check_update"),1);
- await ev("window.__mock.clockOffset=16*60*1000;window.dispatchEvent(new Event('focus'))");
+ assert(await ev("Number(localStorage.getItem('ifoto-update-next-84h-v1'))-Date.now()>83*60*60*1000"));
+ await ev("window.__mock.clockOffset=83*60*60*1000;window.dispatchEvent(new Event('focus'))");
+ await sleep(200);assert.equal(await ev("window.__mock.calls.check_update"),1);
+ await ev("window.__mock.clockOffset=85*60*60*1000;window.dispatchEvent(new Event('focus'))");
  await wait("window.__mock.calls.check_update===2");
+ await ev("window.__mock.clockOffset=0");
  assert.deepEqual(await ev("window.__mock.checkArgs"),[false,false]);
  assert.equal(await ev("window.__mock.calls.download_update??0"),0);
  assert.equal(await ev("window.__mock.calls.install_update??0"),0);
@@ -79,14 +83,20 @@ try{
  await ev("document.querySelector('.update-dialog .update-close').click();localStorage.setItem('synthetic-update-version',"+JSON.stringify(newer)+")");
  await call('Page.reload');
  await wait("document.querySelector('.sidebar-update')");
- assert.equal(await ev("window.__mock.calls.check_update"),1);
+ assert.equal(await ev("window.__mock.calls.check_update??0"),0,'A restart before the saved 84-hour deadline must not fetch; badge is advisory');
+ await ev("window.dispatchEvent(new Event('focus'))");
+ await sleep(200);assert.equal(await ev("window.__mock.calls.check_update??0"),0);
  await ev("document.querySelector('[aria-label=\"Свернуть панель\"]').click()");
  await wait("document.querySelector('.sidebar.rail .sidebar-update')");
  const badge=await screenshot('update-badge-rail');
  await ev("document.querySelector('.sidebar-update').click()");
  await wait("document.querySelector('.update-dialog[open]')");
  assert.equal(await ev("window.__mock.calls.download_update??0"),0);
- assert(await ev("![...document.querySelectorAll('.update-actions button')].some(x=>x.innerText==='Установить')"));
+ assert(await ev("![...document.querySelectorAll('.update-actions button')].some(x=>x.innerText==='Установить'||x.innerText==='Скачать обновление')"));
+ assert.equal(await ev("window.__mock.calls.check_update??0"),0);
+ await ev("document.querySelector('.update-actions button.primary').click()");
+ await wait("document.querySelector('.update-actions button.primary')?.innerText==='Скачать обновление'");
+ assert.deepEqual(await ev("window.__mock.checkArgs"),[true]);
  await ev("window.__mock.downloadFail=true;(()=>{const b=[...document.querySelectorAll('.update-actions button')].find(x=>x.innerText==='Скачать обновление');b.click();b.click()})()");
  await wait("document.querySelector('.update-error')?.innerText.includes('Synthetic download failed')");
  assert.equal(await ev("window.__mock.calls.download_update"),1);
@@ -124,5 +134,5 @@ try{
  assert.equal(await ev("window.__mock.calls.install_update"),2);
  assert.equal(errors.length,0);
  console.log('SCREENSHOTS',badge,ready);
- console.log('PASS startup old/prerelease no badge, manual error/recheck, newer badge on cold start and rail, verified download/manual installation, focus due check and manual force, authoritative receiver/verification block, stale-UI parked queue and idle allowed, readiness errors and closed-dialog polling, IPC failure/retry and duplicate guard, zero JS errors');
+ console.log('PASS startup old/prerelease no badge, manual error/recheck, newer badge on cold start and rail, verified download/manual installation, 84-hour due check, no restart/focus request, cached advisory manual recheck and manual force, authoritative receiver/verification block, stale-UI parked queue and idle allowed, readiness errors and closed-dialog polling, IPC failure/retry and duplicate guard, zero JS errors');
 }finally{if(ws)ws.close();chrome.kill();server.close()}

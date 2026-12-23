@@ -66,6 +66,25 @@
     let updateReadiness:UpdateReadiness|null=null,readinessPending=false,readinessGeneration=0;
     let nextUpdateCheckAt=0,updateTimer:ReturnType<typeof setTimeout>|undefined;
     const currentVersion=packageInfo.version;
+    const UPDATE_INTERVAL_MS=84*60*60*1000;
+    const UPDATE_DUE_KEY='ifoto-update-next-84h-v1',UPDATE_BADGE_KEY='ifoto-update-known-version-v1';
+    let cachedUpdateVersion:string|null=null;
+    try{
+        const stored=Number(localStorage.getItem(UPDATE_DUE_KEY));
+        if(Number.isSafeInteger(stored)&&stored>0){nextUpdateCheckAt=Math.min(stored,Date.now()+UPDATE_INTERVAL_MS);localStorage.setItem(UPDATE_DUE_KEY,String(nextUpdateCheckAt))}
+        const known=localStorage.getItem(UPDATE_BADGE_KEY);
+        if(known&&newerVersion(known))cachedUpdateVersion=known;
+    }catch{}
+    $: availableUpdateVersion=updateInfo?.version??cachedUpdateVersion;
+    function persistUpdateCheck(){
+        nextUpdateCheckAt=Date.now()+UPDATE_INTERVAL_MS;
+        try{localStorage.setItem(UPDATE_DUE_KEY,String(nextUpdateCheckAt))}catch{}
+        scheduleUpdateCheck();
+    }
+    function rememberUpdateVersion(version:string|null){
+        cachedUpdateVersion=version;
+        try{if(version)localStorage.setItem(UPDATE_BADGE_KEY,version);else localStorage.removeItem(UPDATE_BADGE_KEY)}catch{}
+    }
     function newerVersion(version:string):boolean{
         const parse=(v:string)=>/^\d+\.\d+\.\d+$/.test(v)?v.split(".").map(Number):[];
         const a=parse(version),b=parse(currentVersion);
@@ -99,6 +118,9 @@
     function scheduleUpdateCheck(){
         clearTimeout(updateTimer);
         if(updateDisposed||updateInstallStarted)return;
+        // A backwards clock adjustment must not defer checks for months.
+        const maxDue=Date.now()+UPDATE_INTERVAL_MS;
+        if(nextUpdateCheckAt>maxDue){nextUpdateCheckAt=maxDue;try{localStorage.setItem(UPDATE_DUE_KEY,String(maxDue))}catch{}}
         const delay=Math.max(1000,nextUpdateCheckAt-Date.now());
         updateTimer=setTimeout(automaticUpdateCheck,delay);
     }
@@ -113,18 +135,18 @@
     async function checkUpdate(manual=false){
         if(manual)openUpdate();
         if(updateAction)return;
-        nextUpdateCheckAt=Date.now()+12*60*1000+Math.floor(Math.random()*3*60*1000);scheduleUpdateCheck();
+        persistUpdateCheck();
         updateAction='check';if(manual){updateNotice='Проверяем версию…';updateError=''}
         try{
             const response=await invoke<UpdateInfo|null>('check_update',{force:manual});
             const next=response&&newerVersion(response.version)?response:null;
             if(updateDisposed)return;
             if(!sameUpdate(next,downloadedUpdate)){downloadedUpdate=null;invalidateReadiness()}
-            updateInfo=next;
+            updateInfo=next;rememberUpdateVersion(next?.version??null);
             if(manual)updateNotice=next?'Доступна новая версия.':'Установлена актуальная версия.';
         }catch(e){
             if(!updateDisposed&&manual){updateError=String(e);updateNotice=''}
-        }finally{if(!updateDisposed)updateAction=null}
+        }finally{if(!updateDisposed){updateAction=null;persistUpdateCheck()}}
     }
     async function downloadUpdate(){
         if(!updateInfo||updateAction)return;
@@ -132,8 +154,8 @@
         try{
             const verified=await invoke<UpdateInfo>('download_update');
             if(updateDisposed)return;
-            if(!sameUpdate(expected,verified)){updateInfo=newerVersion(verified.version)?verified:null;updateNotice='Версия изменилась. Проверьте обновление перед установкой.';return}
-            downloadedUpdate=verified;updateInfo=verified;updateNotice='Установщик скачан и проверен.';
+            if(!sameUpdate(expected,verified)){updateInfo=newerVersion(verified.version)?verified:null;rememberUpdateVersion(updateInfo?.version??null);updateNotice='Версия изменилась. Проверьте обновление перед установкой.';return}
+            downloadedUpdate=verified;updateInfo=verified;rememberUpdateVersion(verified.version);updateNotice='Установщик скачан и проверен.';
         }catch(e){if(!updateDisposed){updateError=String(e);updateNotice=''}}
         finally{if(!updateDisposed){updateAction=null;void refreshUpdateReadiness()}}
     }
@@ -145,7 +167,7 @@
         finally{if(!updateDisposed){updateAction=null;void refreshUpdateReadiness()}}
     }
     onMount(()=>{
-        void checkUpdate();
+        automaticUpdateCheck();
         const readinessTimer=setInterval(()=>{void refreshUpdateReadiness()},2000);
         const onFocus=()=>{if(!document.hidden){automaticUpdateCheck();void refreshUpdateReadiness()}};
         window.addEventListener('focus',onFocus);document.addEventListener('visibilitychange',onFocus);
@@ -715,8 +737,8 @@
                 {:else}<path d="M20 15.5A8.5 8.5 0 0 1 8.5 4 8.5 8.5 0 1 0 20 15.5Z"/>{/if}
             </svg>
         </button>
-        {#if updateInfo}
-            <button type="button" class="sidebar-update" aria-label={"Доступно обновление iPixly "+updateInfo.version} title={"Доступно обновление "+updateInfo.version} data-tip={"Обновление "+updateInfo.version} on:click={openUpdate}>
+        {#if availableUpdateVersion}
+            <button type="button" class="sidebar-update" aria-label={"Доступно обновление iPixly "+availableUpdateVersion} title={"Доступно обновление "+availableUpdateVersion} data-tip={"Обновление "+availableUpdateVersion} on:click={openUpdate}>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5"/><circle cx="12" cy="16.5" r=".8" fill="currentColor" stroke="none"/></svg>
             </button>
         {/if}
@@ -833,8 +855,8 @@
 </dialog>
 <dialog class="update-dialog" aria-labelledby="update-title" bind:this={updateDialog}>
     <div class="update-title-row"><h2 id="update-title">Обновление iPixly</h2><button type="button" class="update-close" aria-label="Закрыть обновление" title="Закрыть" on:click={()=>updateDialog.close()}>×</button></div>
-    <div class="update-versions"><span>Текущая версия <strong>{currentVersion}</strong></span>{#if updateInfo}<span>Новая версия <strong>{updateInfo.version}</strong></span>{/if}</div>
-    {#if updateInfo&&!downloadedUpdate}<p>Доступен проверяемый установщик обновления. Скачивание и установка выполняются только по вашему запросу.</p>{/if}
+    <div class="update-versions"><span>Текущая версия <strong>{currentVersion}</strong></span>{#if availableUpdateVersion}<span>Новая версия <strong>{availableUpdateVersion}</strong></span>{/if}</div>
+    {#if updateInfo&&!downloadedUpdate}<p>Доступен проверяемый установщик обновления. Скачивание и установка выполняются только по вашему запросу.</p>{:else if cachedUpdateVersion&&!updateInfo}<p>Обновление найдено ранее. Проверьте актуальность выпуска перед скачиванием.</p>{/if}
     {#if downloadedUpdate&&updateReadiness?.ready===false}<p class="update-warning" role="status">{updateReadiness.reason??'Установка пока недоступна. Повторяем проверку…'}</p>{/if}
     {#if updateAction}<progress class="update-progress" aria-label="Выполняется проверка или загрузка обновления"></progress>{/if}
     {#if updateNotice}<p role="status">{updateNotice}</p>{/if}
@@ -845,6 +867,7 @@
             <button type="button" class="btn primary" disabled={!!updateAction||updateReadiness?.ready===false||updateInstallStarted} on:click={installUpdate}>{updateInstallStarted?"Запущен":"Установить"}</button>
         {:else if updateInfo}
             <button type="button" class="btn primary" disabled={!!updateAction} on:click={downloadUpdate}>Скачать обновление</button>
+        {:else if cachedUpdateVersion}<button type="button" class="btn primary" disabled={!!updateAction} on:click={()=>checkUpdate(true)}>Проверить обновление</button>
         {:else}
             <button type="button" class="btn primary" disabled={!!updateAction} on:click={()=>checkUpdate(true)}>Проверить</button>
         {/if}

@@ -18,7 +18,7 @@ struct Release{tag_name:String,draft:bool,prerelease:bool,published_at:Option<St
 struct Asset{name:String,size:u64,digest:Option<String>,browser_download_url:String,state:String}
 struct Ready {info:UpdateInfo,dir:tempfile::TempDir}
 static CHECKED:Mutex<Option<UpdateInfo>>=Mutex::new(None);
-const AUTO_TTL:Duration=Duration::from_secs(12*60);
+const AUTO_TTL:Duration=Duration::from_secs(84*60*60);
 const FORCE_MIN:Duration=Duration::from_secs(60);
 #[derive(Clone)]
 struct CachedPage{etag:Option<reqwest::header::HeaderValue>,releases:Vec<Release>}
@@ -261,7 +261,7 @@ mod tests{
     #[test]fn selects_highest_valid_preview(){let digest=format!("sha256:{}","a".repeat(64));let r=vec![release("0.2.10",false,&digest),release("0.3.0",true,&digest),release("0.2.2",false,&digest),release("0.4.0",false,"wrong")];assert_eq!(select(&r,"0.2.1").unwrap().unwrap().version,"0.2.10");assert!(select(&r,"0.2.10").unwrap().is_none());}
     #[test]fn rejects_invalid_versions_urls(){assert!(version("01.2.3").is_none());assert!(version("1.2.3-preview").is_none());let mut r=release("1.0.0",false,&format!("sha256:{}","a".repeat(64)));r.assets[0].browser_download_url="https://evil.example/installer.exe".into();assert!(select(&[r],"0.2.1").unwrap().is_none());assert!(!asset_host(&reqwest::Url::parse("https://github.com.evil.example/").unwrap()));}
     #[test]fn internet_zone_marker(){let d=tempfile::tempdir().unwrap();let p=d.path().join("synthetic.exe");fs::write(&p,b"not executable").unwrap();assert!(verify_mark(&p).is_err());mark_internet(&p).unwrap();assert!(verify_mark(&p).is_ok());assert_eq!(fs::read(&p).unwrap(),b"not executable");}
-    #[test]fn update_check_interval(){let t=Instant::now();assert!(due(None,t,false));assert!(!due(Some(t),t+Duration::from_secs(59),true));assert!(due(Some(t),t+FORCE_MIN,true));assert!(!due(Some(t),t+Duration::from_secs(719),false));assert!(due(Some(t),t+AUTO_TTL,false));}
+    #[test]fn update_check_interval(){let t=Instant::now();assert!(due(None,t,false));assert!(!due(Some(t),t+Duration::from_secs(59),true));assert!(due(Some(t),t+FORCE_MIN,true));assert!(!due(Some(t),t+AUTO_TTL-Duration::from_secs(1),false));assert!(due(Some(t),t+AUTO_TTL,false));}
     #[test]fn paused_queue_preserved(){assert!(queue_safe(0,0,5,true));assert!(!queue_safe(0,0,5,false));assert!(!queue_safe(1,0,0,true));assert!(!queue_safe(0,1,0,true));assert!(queue_safe(0,0,0,false));}
     #[test]fn validates_exact_bytes(){let d=tempfile::tempdir().unwrap();let p=d.path().join("synthetic.exe");fs::write(&p,b"synthetic").unwrap();let mut i=UpdateInfo{version:"1.0.0".into(),tag:"v1.0.0".into(),asset_name:"synthetic.exe".into(),size:9,sha256:hex(Sha256::digest(b"synthetic"))};assert!(verify(&p,&i).is_ok());i.sha256="0".repeat(64);assert!(verify(&p,&i).is_err());}
 }
