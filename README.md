@@ -1,4 +1,9 @@
-<h1><img src="app/src/brand/ipixly-mark.svg" width="44" height="44" alt="" align="middle"> iPixly</h1>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme-wordmark-dark.svg">
+    <img src="docs/readme-wordmark-light.svg" alt="iPixly" width="280">
+  </picture>
+</h1>
 
 Бесплатная медиатека для Windows. Переносите фотографии, видео и Live Photo с iPhone на компьютер и храните оригиналы у себя, без облака.
 
