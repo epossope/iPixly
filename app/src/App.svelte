@@ -62,6 +62,9 @@
     type UpdateInfo={version:string;tag:string;asset_name:string;size:number;sha256:string};
     let updateInfo:UpdateInfo|null=null,downloadedUpdate:UpdateInfo|null=null;
     let updateAction:'check'|'download'|'install'|null=null,updateNotice='',updateError='',updateDialog:HTMLDialogElement,updateDisposed=false,updateInstallStarted=false;
+    type UpdateReadiness={ready:boolean;reason:string|null};
+    let updateReadiness:UpdateReadiness|null=null,readinessPending=false,readinessGeneration=0;
+    let nextUpdateCheckAt=0,updateTimer:ReturnType<typeof setTimeout>|undefined;
     const currentVersion=packageInfo.version;
     function newerVersion(version:string):boolean{
         const parse=(v:string)=>/^\d+\.\d+\.\d+$/.test(v)?v.split(".").map(Number):[];
@@ -75,16 +78,48 @@
     }
     function openUpdate(){
         if(!updateDialog?.open)updateDialog?.showModal();
+        if(downloadedUpdate)void refreshUpdateReadiness();
+    }
+    function invalidateReadiness(){readinessGeneration++;updateReadiness=null;readinessPending=false}
+    async function refreshUpdateReadiness(){
+        if(updateDisposed||updateInstallStarted||readinessPending||!updateDialog?.open||!sameUpdate(updateInfo,downloadedUpdate)||updateAction)return;
+        const token=++readinessGeneration;readinessPending=true;let timeout:ReturnType<typeof setTimeout>|undefined;
+        try{
+            const status=await Promise.race([
+                invoke<UpdateReadiness>('update_install_readiness'),
+                new Promise<null>(resolve=>{timeout=setTimeout(()=>resolve(null),4000)})
+            ]);
+            if(!updateDisposed&&token===readinessGeneration)updateReadiness=typeof status?.ready==='boolean'?status:null;
+        }catch{
+            // IPC can be temporarily busy; let the authoritative install
+            // command recheck rather than permanently disabling the button.
+            if(!updateDisposed&&token===readinessGeneration)updateReadiness=null;
+        }finally{clearTimeout(timeout);if(token===readinessGeneration)readinessPending=false}
+    }
+    function scheduleUpdateCheck(){
+        clearTimeout(updateTimer);
+        if(updateDisposed||updateInstallStarted)return;
+        const delay=Math.max(1000,nextUpdateCheckAt-Date.now());
+        updateTimer=setTimeout(automaticUpdateCheck,delay);
+    }
+    function automaticUpdateCheck(){
+        if(updateDisposed||updateInstallStarted)return;
+        if(Date.now()<nextUpdateCheckAt){scheduleUpdateCheck();return}
+        if(updateAction||updateDialog?.open){
+            clearTimeout(updateTimer);updateTimer=setTimeout(automaticUpdateCheck,60000);return;
+        }
+        void checkUpdate();
     }
     async function checkUpdate(manual=false){
         if(manual)openUpdate();
         if(updateAction)return;
+        nextUpdateCheckAt=Date.now()+10*60*1000+Math.floor(Math.random()*5*60*1000);scheduleUpdateCheck();
         updateAction='check';if(manual){updateNotice='Проверяем версию…';updateError=''}
         try{
-            const response=await invoke<UpdateInfo|null>('check_update');
+            const response=await invoke<UpdateInfo|null>('check_update',{force:manual});
             const next=response&&newerVersion(response.version)?response:null;
             if(updateDisposed)return;
-            if(!sameUpdate(next,downloadedUpdate))downloadedUpdate=null;
+            if(!sameUpdate(next,downloadedUpdate)){downloadedUpdate=null;invalidateReadiness()}
             updateInfo=next;
             if(manual)updateNotice=next?'Доступна новая версия.':'Установлена актуальная версия.';
         }catch(e){
@@ -93,24 +128,29 @@
     }
     async function downloadUpdate(){
         if(!updateInfo||updateAction)return;
-        const expected=updateInfo;updateAction='download';updateNotice='Скачиваем и проверяем установщик…';updateError='';downloadedUpdate=null;
+        const expected=updateInfo;updateAction='download';updateNotice='Скачиваем и проверяем установщик…';updateError='';downloadedUpdate=null;invalidateReadiness();
         try{
             const verified=await invoke<UpdateInfo>('download_update');
             if(updateDisposed)return;
             if(!sameUpdate(expected,verified)){updateInfo=newerVersion(verified.version)?verified:null;updateNotice='Версия изменилась. Проверьте обновление перед установкой.';return}
             downloadedUpdate=verified;updateInfo=verified;updateNotice='Установщик скачан и проверен.';
         }catch(e){if(!updateDisposed){updateError=String(e);updateNotice=''}}
-        finally{if(!updateDisposed)updateAction=null}
+        finally{if(!updateDisposed){updateAction=null;void refreshUpdateReadiness()}}
     }
     async function installUpdate(){
-        if(!sameUpdate(updateInfo,downloadedUpdate)||updateAction||updateTransferBusy||updateInstallStarted)return;
-        updateAction='install';updateNotice='Запускаем проверенный установщик…';updateError='';
+        if(!sameUpdate(updateInfo,downloadedUpdate)||updateAction||updateReadiness?.ready===false||updateInstallStarted)return;
+        invalidateReadiness();updateAction='install';updateNotice='Запускаем проверенный установщик…';updateError='';
         try{await invoke('install_update');if(!updateDisposed){updateInstallStarted=true;updateNotice='Установщик запущен.'}}
         catch(e){if(!updateDisposed){updateError=String(e);updateNotice=''}}
-        finally{if(!updateDisposed)updateAction=null}
+        finally{if(!updateDisposed){updateAction=null;void refreshUpdateReadiness()}}
     }
-    onMount(()=>{void checkUpdate();const timer=setInterval(()=>{if(!updateAction&&!updateDialog?.open&&!updateInstallStarted)void checkUpdate()},6*60*60*1000);return()=>{updateDisposed=true;clearInterval(timer)}});
-    $: updateTransferBusy=!!(preparation?.active||resumeBusy||cancelBusy||usbImporting||importing||progress?.running||queueSummary?.copying||queueSummary?.verifying||wifiAttention.active||wifiAttention.starting);
+    onMount(()=>{
+        void checkUpdate();
+        const readinessTimer=setInterval(()=>{void refreshUpdateReadiness()},2000);
+        const onFocus=()=>{if(!document.hidden){automaticUpdateCheck();void refreshUpdateReadiness()}};
+        window.addEventListener('focus',onFocus);document.addEventListener('visibilitychange',onFocus);
+        return()=>{updateDisposed=true;invalidateReadiness();clearTimeout(updateTimer);clearInterval(readinessTimer);window.removeEventListener('focus',onFocus);document.removeEventListener('visibilitychange',onFocus)}
+    });
     let config: Config | null = null;
     let items: Item[] = [];
     let jobs: Job[] = [];
@@ -795,14 +835,14 @@
     <div class="update-title-row"><h2 id="update-title">Обновление iPixly</h2><button type="button" class="update-close" aria-label="Закрыть обновление" title="Закрыть" on:click={()=>updateDialog.close()}>×</button></div>
     <div class="update-versions"><span>Текущая версия <strong>{currentVersion}</strong></span>{#if updateInfo}<span>Новая версия <strong>{updateInfo.version}</strong></span>{/if}</div>
     {#if updateInfo&&!downloadedUpdate}<p>Доступен проверяемый установщик обновления. Скачивание и установка выполняются только по вашему запросу.</p>{/if}
-    {#if updateTransferBusy&&downloadedUpdate}<p class="update-warning">Завершите или приостановите импорт и остановите приём по Wi-Fi перед установкой.</p>{/if}
+    {#if downloadedUpdate&&updateReadiness?.ready===false}<p class="update-warning" role="status">{updateReadiness.reason??'Установка пока недоступна. Повторяем проверку…'}</p>{/if}
     {#if updateAction}<progress class="update-progress" aria-label="Выполняется проверка или загрузка обновления"></progress>{/if}
     {#if updateNotice}<p role="status">{updateNotice}</p>{/if}
     {#if updateError}<p class="update-error" role="alert">{updateError}</p>{/if}
     <div class="update-actions">
         <button type="button" class="btn" on:click={()=>updateDialog.close()}>Позже</button>
         {#if updateInfo&&sameUpdate(updateInfo,downloadedUpdate)}
-            <button type="button" class="btn primary" disabled={!!updateAction||updateTransferBusy||updateInstallStarted} on:click={installUpdate}>{updateInstallStarted?"Запущен":"Установить"}</button>
+            <button type="button" class="btn primary" disabled={!!updateAction||updateReadiness?.ready===false||updateInstallStarted} on:click={installUpdate}>{updateInstallStarted?"Запущен":"Установить"}</button>
         {:else if updateInfo}
             <button type="button" class="btn primary" disabled={!!updateAction} on:click={downloadUpdate}>Скачать обновление</button>
         {:else}
