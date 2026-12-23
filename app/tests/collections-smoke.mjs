@@ -116,12 +116,12 @@ try{
  await wait("document.querySelector('.create-form input')");
  await ev("document.querySelector('[aria-label=\"Отменить создание\"]').click()");
  await wait("!document.querySelector('.create-form input')");
- await ev("document.querySelector('[aria-label=\"Изменить порядок\"]').click()");
- await ev("document.querySelector('.pin-controls button:not(:disabled)').click()");
- await wait("document.querySelector('.collection-card strong').innerText==='Видео'");
- await ev("[...document.querySelectorAll('.sidebar-item')].find(x=>x.innerText.trim()==='Медиатека').click()");
- await ev("[...document.querySelectorAll('.sidebar-item')].find(x=>x.innerText.trim()==='Коллекции').click()");
- await wait("document.querySelector('.collection-card strong')?.innerText==='Видео'");
+ assert(await ev("!document.querySelector('[aria-label=\"Изменить порядок\"]')&&!document.querySelector('.pin-controls')&&!document.body.innerText.includes('Показаны только полученные с iPhone подборки')"));
+ assert(await ev("[...document.querySelectorAll('.date-card')].every(x=>x.getBoundingClientRect().width<=112&&x.getBoundingClientRect().height<=30)"));
+ await ev("window.__mock.hideRaw=true;document.querySelector('[aria-label=\"Обновить коллекции\"]').click()");
+ await wait("document.querySelectorAll('.collection-card').length===5&&!Array.from(document.querySelectorAll('.collection-card')).some(x=>x.innerText==='RAW')");
+ await ev("window.__mock.hideRaw=false;document.querySelector('[aria-label=\"Обновить коллекции\"]').click()");
+ await wait("document.querySelectorAll('.collection-card').length===6&&Array.from(document.querySelectorAll('.collection-card')).some(x=>x.innerText==='RAW')");
  await wait("document.querySelector('.album-art img') && [...document.querySelectorAll('.collection-card')].every(x=>x.querySelector('.pin-art img'))");
  await ev("window.__mock.thumbnailVideoFail=1;window.__mock.thumbnailVideoNull=1;window.__mock.thumbnailAttempts={}");
  await ev("[...document.querySelectorAll('.collection-card')].find(x=>x.innerText.includes('Недавние')).click()");
@@ -151,5 +151,5 @@ try{
  await ev("document.querySelector('.viewer-back').click()");
  await wait("!document.querySelector('.photo-viewer')");
  console.log('SCREENSHOTS',libraryScreenshot,narrowScreenshot,favoritesScreenshot,collectionsScreenshot,detailScreenshot);
- assert.equal(errors.length,0);console.log('PASS one-row library/favorites, compact cards, persistent pin order, small collection back, real album actions, context menu and photo; zero JS errors');
+ assert.equal(errors.length,0);console.log('PASS one-row library/favorites, compact cards, hidden-empty RAW and fixed-order quick access, small collection back, real album actions, context menu and photo; zero JS errors');
 }finally{if(ws)ws.close();chrome.kill();server.close()}

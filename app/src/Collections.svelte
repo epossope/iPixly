@@ -22,7 +22,7 @@
     export let onOpen: (item: Item,siblings?:Item[]) => void;
 
     let overview=true,favoriteOnly=false,recentOnly=false,locationOnly=false,dateFilter='',collectionTitle='Все объекты',expandedYear='';
-    let pinOrder=['favorite','video','live','photo','recent','raw'],editPins=false;
+    let pinOrder=['favorite','video','live','photo','recent','raw'];
     function pinKey(){
         let hash=2166136261;for(const ch of archivePath.toLowerCase()){hash^=ch.charCodeAt(0);hash=Math.imul(hash,16777619)}
         return 'ifoto-pins-v1-'+(hash>>>0).toString(16);
@@ -30,11 +30,7 @@
     function loadPins(){
         try{const raw=JSON.parse(localStorage.getItem(pinKey())??'[]');if(Array.isArray(raw))pinOrder=[...new Set([...raw.filter(x=>pinOrder.includes(x)),...pinOrder])]}catch{}
     }
-    function movePin(id:string,delta:number){
-        const index=pinOrder.indexOf(id),next=index+delta;if(index<0||next<0||next>=pinOrder.length)return;
-        const order=[...pinOrder];[order[index],order[next]]=[order[next],order[index]];pinOrder=order;
-        try{localStorage.setItem(pinKey(),JSON.stringify(order))}catch{}
-    }
+
     let albumCovers:Record<number,string|null>={},pinCovers:Record<string,string|null>={};
     async function loadPinCovers(items:Item[],seq:number){
         const candidates=filterAndSort(logical(items),'','all','newest').filter(available);
@@ -196,7 +192,7 @@
         {id:'recent',name:'Недавние',icon:'◷',count:unique.filter(i=>recentlyAdded(i)).length},
         {id:'raw',name:'RAW',icon:'▣',count:unique.filter(i=>isRawFile(i.rel_path)).length}
     ];
-    $: pinned=pinOrder.map(id=>allPins.find(card=>card.id===id)).filter(Boolean) as typeof allPins;
+    $: pinned=pinOrder.map(id=>allPins.find(card=>card.id===id)).filter(card=>card&& (card.id!=='raw'||card.count>0)) as typeof allPins;
     $: filtered = filterAndSort((mode==='view'?logical(base):base).filter(i=>(!favoriteOnly||i.favorite)&&(!locationOnly||i.asset_id>0&&available(i)&&coordinates.has(i.asset_id))&&(!sourceMediaFilter||i.asset_id>0&&available(i)&&mediaByKind.get(sourceMediaFilter)?.has(i.asset_id))&&(!recentOnly||recentlyAdded(i))&&(!dateFilter||month(i)===dateFilter||month(i).startsWith(dateFilter+'-'))),query,typeFilter,ordering);
     async function openCategory(id:string,title:string){
         await choose(null);overview=false;collectionTitle=title;
@@ -353,11 +349,11 @@
         <div class="overview-head collections-top"><h2>Коллекции</h2><button class="icon-button" aria-label="Обновить коллекции" title="Обновить" on:click={()=>reload(null)} disabled={busy||loading}>↻</button></div>
         {#if error}<p class="error" role="alert">{error}</p>{/if}
         {#if loading}<p class="empty">Загрузка коллекций…</p>{:else}
-            <div class="overview-head section-heading"><h3>Быстрый доступ</h3><button class="icon-button" aria-label={editPins?"Готово":"Изменить порядок"} title={editPins?"Готово":"Изменить порядок"} on:click={()=>editPins=!editPins}>{editPins?"✓":"↕"}</button></div>
+
             <div class="pinned-grid">{#each pinned as card(card.id)}
                 <div class="pin-wrapper">
                     <button class="collection-card" aria-label={card.name+" · "+card.count} title={card.id==="raw"?"RAW — исходные файлы камеры без обработки · "+card.count:card.count+" объектов"} on:click={()=>openCategory(card.id,card.name)}><span class="pin-art" aria-hidden="true">{#if pinCovers[card.id]}<img src={pinCovers[card.id]??''} alt="" loading="lazy" on:error={()=>pinCovers={...pinCovers,[card.id]:null}}/>{:else}<span class="collection-icon">{card.icon}</span>{/if}</span><strong>{card.name}</strong></button>
-                    {#if editPins}<div class="pin-controls"><button aria-label={'Переместить '+card.name+' раньше'} disabled={pinOrder[0]===card.id} on:click={()=>movePin(card.id,-1)}>←</button><button aria-label={'Переместить '+card.name+' позже'} disabled={pinOrder.at(-1)===card.id} on:click={()=>movePin(card.id,1)}>→</button></div>{/if}
+
                 </div>
             {/each}</div>
             <div class="overview-head section-heading"><h3>{folderSelection?.folders.at(-1)?.title??"Мои альбомы"}</h3>
@@ -394,10 +390,9 @@
                 <h3 class="section-heading source-group-heading">Типы медиа <small>С iPhone</small></h3>
                 <div class="album-grid source-group">{#each mediaCards as card(card.id)}<button class="album-card" title={card.name+' — тип из метаданных iPhone'} aria-label={card.name+' · '+card.count+' объектов с iPhone'} on:click={()=>openCategory('apple-media:'+card.id,card.name)}><div class="album-art" aria-hidden="true">{#if sourceMediaCovers[card.id]}<img src={sourceMediaCovers[card.id]??''} alt="" loading="lazy"/>{:else}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m3 17 6-5 4 4 3-3 5 5"/><circle cx="8" cy="9" r="1.4"/></svg>{/if}</div><strong>{card.name}</strong><small class="album-origin">{card.count} объектов</small></button>{/each}</div>
             {/if}
-            {#if !importedGroups.length}<p class="album-note">Подборки «Люди», «Места» и «Воспоминания» с iPhone ещё не импортированы или недоступны в данных устройства.</p>
-            {:else}<p class="album-note">Показаны только полученные с iPhone подборки и их импортированные снимки.</p>{/if}
+
             <h3 class="section-heading">По годам</h3>
-            <div class="date-grid">{#each years as year}<button class="date-card" class:year-open={expandedYear===year} aria-expanded={expandedYear===year} on:click={()=>expandedYear=expandedYear===year?'':year}><strong>{year}</strong><span>{expandedYear===year?'⌄':'›'}</span></button>{/each}
+            <div class="date-grid year-grid">{#each years as year}<button class="date-card" class:year-open={expandedYear===year} aria-expanded={expandedYear===year} on:click={()=>expandedYear=expandedYear===year?'':year}><strong>{year}</strong><span>{expandedYear===year?'⌄':'›'}</span></button>{/each}
             {#if dateGroups.some(g=>g.key==='unknown')}<button class="date-card" on:click={()=>openCategory('unknown','Без даты')}><strong>Без даты</strong><span>›</span></button>{/if}</div>
             {#if expandedYear}
                 <div class="overview-head section-heading"><h3>{expandedYear} · месяцы</h3><button class="year-all" type="button" on:click={()=>openCategory(expandedYear,expandedYear)}>Весь год</button></div>
@@ -424,7 +419,7 @@
         <div class="filters">
             <input type="search" bind:value={query} placeholder="Поиск" aria-label="Фильтр по имени или дате"/>
             <select bind:value={typeFilter} aria-label="Тип медиа">
-                <option value="all">Все</option><option value="photo">Фото</option><option value="video">Видео</option><option value="live">Live</option><option value="raw">RAW</option>
+                <option value="all">Все</option><option value="photo">Фото</option><option value="video">Видео</option><option value="live">Live</option>{#if base.some(i=>isRawFile(i.rel_path))}<option value="raw">RAW</option>{/if}
             </select>
             <select bind:value={ordering} aria-label="Порядок по дате">
                 <option value="newest">Новые</option><option value="oldest">Старые</option>
@@ -480,7 +475,7 @@ button{cursor:pointer}button:hover:not(:disabled){background:var(--bg-grid)}butt
 .icon-button:hover:not(:disabled){color:var(--text-primary);border-color:var(--border)}.icon-button svg{width:16px;height:16px}.icon-button.accent,.accent{color:var(--accent-on);background:var(--accent-fill);border-color:var(--accent-fill)}
 .back-link{width:25px;color:var(--text-primary);border-color:var(--border)}
 .compact-action{height:26px;padding:3px 7px}.filters input{width:115px;max-width:25vw}.create-form input{width:115px}
-.pin-wrapper{min-width:0}.pin-controls{display:flex;justify-content:center;gap:3px;margin-top:2px}.pin-controls button{padding:2px 6px;font-size:12px}
+.pin-wrapper{min-width:0}
 .pinned-grid,.album-grid,.date-grid{display:grid;gap:5px}
 .pinned-grid{grid-template-columns:repeat(auto-fill,minmax(118px,1fr))}
 .collection-card,.date-card,.album-card{min-width:0;width:100%;text-align:left;background:var(--bg-secondary);border:1px solid var(--border);border-radius:7px;color:var(--text-primary)}
@@ -493,9 +488,9 @@ button{cursor:pointer}button:hover:not(:disabled){background:var(--bg-grid)}butt
 .album-art{width:100%;aspect-ratio:1.6;overflow:hidden;display:grid;place-items:center;background:var(--bg-secondary);border:1px solid var(--border);border-radius:9px;color:var(--text-secondary)}
 .album-art svg{width:24px;height:24px}.album-art img{width:100%;height:100%;object-fit:cover}
 .album-empty{font-size:11px;color:var(--text-secondary);margin:5px 0}
-.date-grid{grid-template-columns:repeat(auto-fill,minmax(120px,1fr))}
-.date-card{display:flex;justify-content:space-between;align-items:center;padding:5px 7px;min-height:29px;gap:4px}
-.date-card span{color:var(--text-secondary);font-size:14px}
+.date-grid{grid-template-columns:repeat(auto-fill,minmax(72px,100px));gap:4px}.year-months{grid-template-columns:repeat(auto-fill,minmax(78px,112px))}
+.date-card{display:flex;justify-content:space-between;align-items:center;padding:3px 6px;min-height:24px;gap:3px}.date-card strong{font-size:11px}
+.date-card span{color:var(--text-secondary);font-size:12px}
 .confirm{border:1px solid var(--warning-border);background:var(--warning-bg);border-radius:6px;padding:5px;margin:3px 0}.confirm p{color:var(--warning);margin:2px 0;font-size:12px}
 p{font-size:12px;margin:3px 0;color:var(--text-secondary)}.error{color:var(--danger)!important}.success{color:var(--success)!important}
 .empty{padding:10px;text-align:center;color:var(--text-secondary)}
@@ -508,6 +503,6 @@ p{font-size:12px;margin:3px 0;color:var(--text-secondary)}.error{color:var(--dan
 .collection-card strong{text-align:center;max-width:100%;font-size:12px;line-height:1.2}
 .source-group-heading{display:flex;align-items:center;gap:6px}.source-group-heading small{font-weight:400;color:var(--text-secondary);font-size:10px}.album-origin{font-size:10px;color:var(--text-secondary)}.album-note{font-size:11px;color:var(--text-secondary);margin:8px 0}
 .date-card.year-open{border-color:var(--accent);background:var(--bg-grid)}.year-all{font-size:11px}
-@supports(backdrop-filter:blur(10px)){.collections-top,.detail-head{background:var(--glass);backdrop-filter:blur(10px)}}
-@media(prefers-reduced-transparency:reduce),(forced-colors:active){.collections-top,.detail-head{background:var(--glass-solid);backdrop-filter:none}}
+@supports(backdrop-filter:blur(10px)){.detail-head{background:var(--glass);backdrop-filter:blur(10px)}}
+@media(prefers-reduced-transparency:reduce),(forced-colors:active){.detail-head{background:var(--glass-solid);backdrop-filter:none}}
 </style>

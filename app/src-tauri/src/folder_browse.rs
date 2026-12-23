@@ -60,7 +60,7 @@ impl FolderBrowse {
 }
 impl Drop for FolderBrowse{fn drop(&mut self){self.stop.store(true,Ordering::Release)}}
 
-fn allowed_name(name:&str,dir:bool)->bool{
+pub(crate) fn allowed_name(name:&str,dir:bool)->bool{
     if name.is_empty()||name.starts_with('.')||name.starts_with('$')||name.ends_with(['.',' '])||name.chars().any(|c|c.is_control()||matches!(c,':'|'/'|'\\')){return false}
     if !dir{return true}
     !matches!(name.to_ascii_lowercase().as_str(),"windows"|"program files"|"program files (x86)"|"programdata"|"users"|"appdata"|"system volume information"|"recovery"|"boot"|"efi"|"node_modules"|"target"|"private")

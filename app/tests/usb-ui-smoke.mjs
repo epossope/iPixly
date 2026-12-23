@@ -13,10 +13,10 @@ const server=http.createServer((req,res)=>{
  let p=path.join(dist,name);
  if(!fs.existsSync(p))return res.writeHead(404).end();
  if(name==='index.html'){res.setHeader('Content-Type','text/html');res.end(fs.readFileSync(p,'utf8').replace('<head>','<head><script>'+mock+'</script>'));return}
- res.setHeader('Content-Type',name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'application/octet-stream');res.end(fs.readFileSync(p))
+ res.setHeader('Content-Type',name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':name.endsWith('.svg')?'image/svg+xml':'application/octet-stream');res.end(fs.readFileSync(p))
 });
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
-const profile=fs.mkdtempSync(path.join(root,'ifoto-ui-test-'));
+const profiles=path.resolve(root,'../../target/ui-smoke');fs.mkdirSync(profiles,{recursive:true});const profile=fs.mkdtempSync(path.join(profiles,'usb-compact-'));
 const chrome=spawn('C:/Program Files/Google/Chrome/Application/chrome.exe',['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-component-update','--remote-debugging-port=0','--user-data-dir='+profile,'--window-size=1360,880','about:blank'],{windowsHide:true,stdio:'ignore'});
 let ws;const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 try{
@@ -34,7 +34,14 @@ try{
  await call('Runtime.enable');await call('Page.enable');
  await call('Page.navigate',{url:'http://127.0.0.1:'+server.address().port+'/'});
  await wait("document.querySelector('.usb-gallery') && document.querySelector('.photo-tile')",150);
- await wait("document.body.innerText.includes('Медиатека прочитана')",200);
+ await wait("document.querySelector('.gallery-footer')?.innerText.includes('Список загружен')",200);
+ const compact=await ev("(()=>{const h=document.querySelector('.gallery-head'),c=h.getBoundingClientRect();return c.height<=45&&!!h.querySelector('.segments')&&!!h.querySelector('.rescan-button')&&!!h.querySelector('.gallery-density input')&&!!h.querySelector('.select-action')&&!document.querySelector('.gallery-controls')&&!document.body.innerText.includes('Данные Apple · скрытые и удалённые исключены')})()");
+ assert(compact,'USB controls share one compact header');
+ await call('Emulation.setDeviceMetricsOverride',{width:1050,height:740,deviceScaleFactor:1,mobile:false});
+ await sleep(100);
+ assert(await ev("document.querySelector('.gallery-head').getBoundingClientRect().height<=45"),'USB header at 1050px');
+ fs.writeFileSync(path.join(profile,'synthetic-grid-1050.png'),Buffer.from((await call('Page.captureScreenshot',{format:'png'})).data,'base64'));
+ await call('Emulation.setDeviceMetricsOverride',{width:1360,height:880,deviceScaleFactor:1,mobile:false});
  let first=await ev("({tiles:document.querySelectorAll('.photo-tile').length,total:document.body.innerText.includes('5\u00a0352')||document.body.innerText.includes('5 352'),height:document.querySelector('.photo-scroll').scrollHeight,viewport:document.querySelector('.photo-scroll').clientHeight,calls:window.__mock.calls})");
  console.log('INITIAL',JSON.stringify(first));assert(first.tiles>0&&first.tiles<200);assert(first.height>50000);assert(first.calls.usb_scan_poll===11);
  await sleep(350);
@@ -57,5 +64,5 @@ try{
  assert(preparing.prepared>0&&preparing.prepared<5352);assert.equal(preparing.total,5352);assert.equal(preparing.committed,0);assert.deepEqual(preparing.queued,[5352]);
  await wait("window.__mock.committed===5352");
  assert.deepEqual(await ev("window.__mock.queued"),[5352]);
- console.log('PASS 5352 items, 11 polling chunks, virtual DOM, viewer, selection, one transaction, actual prepared progress; exception count '+errors.length);assert.equal(errors.length,0)
+ console.log('SCREENSHOTS',profile);console.log('PASS 5352 items, 11 polling chunks, virtual DOM, viewer, selection, one transaction, actual prepared progress; exception count '+errors.length);assert.equal(errors.length,0)
 }finally{if(ws)ws.close();chrome.kill();server.close()}

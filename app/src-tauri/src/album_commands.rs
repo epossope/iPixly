@@ -43,7 +43,7 @@ pub fn list_apple_locations(state:State<'_,Mutex<AppState>>,archive_path:String)
 }
 #[tauri::command]
 pub fn list_local_albums(state:State<'_,Mutex<AppState>>,archive_path:String)->Result<Vec<AlbumDto>,String>{
-    with_archive(state,&archive_path,|a|Ok(a.catalog.albums().map_err(|e|e.to_string())?.into_iter().map(|v|AlbumDto{id:v.id,uuid:v.uuid,name:v.name,visible_members:v.visible_members}).collect()))
+    with_archive(state,&archive_path,|a|Ok(a.catalog.albums_excluding(&crate::cleanup_delete::missing_quarantined_assets(a)).map_err(|e|e.to_string())?.into_iter().map(|v|AlbumDto{id:v.id,uuid:v.uuid,name:v.name,visible_members:v.visible_members}).collect()))
 }
 #[tauri::command]
 pub fn create_local_album(state:State<'_,Mutex<AppState>>,archive_path:String,name:String)->Result<i64,String>{
@@ -67,11 +67,12 @@ pub fn remove_local_album_assets(state:State<'_,Mutex<AppState>>,archive_path:St
 }
 fn safe_items(a:&Archive,items:Vec<ifoto_core::catalog::LibraryItem>)->Vec<ItemDto>{
     let links:std::collections::HashMap<_,_>=a.catalog.live_links().unwrap_or_default().into_iter().map(|l|(l.sha256.clone(),l)).collect();
+    let removed=crate::cleanup_delete::missing_quarantined_assets(a);
     items.into_iter().filter_map(|i|{
         // The DB is portable and not an authority to read arbitrary paths.
         // Scope still limits the asset protocol to the chosen archive.
         let rel=std::path::Path::new(&i.rel_path);
-        if i.hidden || rel.components().any(|part|!matches!(part,Component::Normal(v) if !v.to_string_lossy().contains(':'))) ||
+        if i.hidden || removed.contains(&i.asset_id) || rel.components().any(|part|!matches!(part,Component::Normal(v) if !v.to_string_lossy().contains(':'))) ||
            rel.components().next().is_none_or(|part|matches!(part,Component::Normal(v) if v.to_string_lossy().eq_ignore_ascii_case(".ifoto") || v.to_string_lossy().eq_ignore_ascii_case(".ifoto-staging"))){
             return None;
         }

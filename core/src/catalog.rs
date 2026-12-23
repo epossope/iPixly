@@ -367,6 +367,13 @@ impl Catalog {
             .collect::<Result<Vec<_>,_>>()?;
         Ok(rows)
     }
+    /// Cleanup protects ambiguous/incomplete Live resources even without a unique link.
+    pub fn live_protected_assets(&self)->Result<std::collections::HashSet<i64>,CatalogError>{
+        let mut stmt=self.db.prepare("SELECT DISTINCT r.asset_id FROM resources r JOIN live_identity l ON l.resource_id=r.id WHERE l.source_sha=r.sha256 AND l.role IS NOT NULL
+            UNION SELECT DISTINCT m.asset_id FROM apple_media_subtypes m WHERE m.kind='live_photo'")?;
+        let ids=stmt.query_map([],|r|r.get::<_,i64>(0))?.collect::<Result<std::collections::HashSet<_>,_>>()?;
+        Ok(ids)
+    }
     /// Bounded cursor over known catalog media which has not been inspected
     /// for the current SHA. Only metadata/index operations touch this table.
     pub fn unindexed_live_resources(&self,after_id:i64,limit:u32)->Result<Vec<Resource>,CatalogError>{

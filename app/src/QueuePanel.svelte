@@ -105,7 +105,7 @@
                     <div class="state-card" class:empty={entry.value===0}><span class={'state-dot '+entry.kind}></span><span>{entry.label}</span><strong>{n(entry.value)}</strong></div>
                 {/each}
             </div>
-            {#if rate}<p class="rate">{Math.round(rate.filesPerMinute).toLocaleString('ru-RU')} файлов/мин · {bytesLabel(rate.verifiedBytesPerSecond)}/с проверено</p>{/if}
+            {#if rate}<p class="rate">{Math.round(rate.filesPerMinute).toLocaleString('ru-RU')} файлов/мин · {bytesLabel(rate.verifiedBytesPerSecond)}/с в среднем</p>{/if}
             {#if summary.done>0}<div class="finish-actions"><button class="retry-button" type="button" disabled={archiveBusy||!!preparation?.active||summary.copying+summary.verifying>0||(!runtime?.paused&&summary.queued+summary.discovered>0)} on:click={()=>confirmArchive=!confirmArchive}>В историю ({n(summary.done)})</button>{#if confirmArchive}<p>Перенести только проверенные файлы в историю? Оригиналы, ожидающие и проблемные записи останутся.</p><button class="retry-button" type="button" disabled={archiveBusy||!!preparation?.active||summary.copying+summary.verifying>0||(!runtime?.paused&&summary.queued+summary.discovered>0)} on:click={archiveDone}>Подтвердить</button><button class="retry-button" type="button" on:click={()=>confirmArchive=false}>Отмена</button>{/if}</div>{/if}
             {#if summary.error||summary.source_unavailable}<button class="retry-button" type="button" on:click={()=>chooseFilter('problems')}>Проверить проблемные файлы ({n(summary.error+summary.source_unavailable)})</button>{/if}
             {#if archiveNote}<p role="status">{archiveNote}</p>{/if}

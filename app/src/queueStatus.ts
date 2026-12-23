@@ -86,7 +86,7 @@ export class RateSampler {
         if(!active||last&&(s.total!==last.total||s.done<last.done||s.verified_bytes<last.bytes||now-last.at>4500))this.samples=[];
         if(!active)return null;
         this.samples.push({at:now,done:s.done,bytes:s.verified_bytes,total:s.total});
-        this.samples=this.samples.filter(x=>now-x.at<=20000);
+        this.samples=this.samples.filter(x=>now-x.at<=45000);
         const first=this.samples[0],elapsed=(now-first.at)/1000,done=s.done-first.done,bytes=s.verified_bytes-first.bytes;
         if(elapsed<5||done<=0||bytes<0)return null;
         return {filesPerMinute:done*60/elapsed,verifiedBytesPerSecond:bytes/elapsed};

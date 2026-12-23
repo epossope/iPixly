@@ -818,8 +818,7 @@
             {:else if section === 'recovery'}
                 {#key config.archive}<RecoveryPanel archivePath={config.archive} on:done={refresh} on:browse={()=>{section='library';void refreshLibrary()}}/>{/key}
             {:else if section === 'cleanup'}
-                <button class="btn" on:click={()=>{section='library';void refreshLibrary()}} aria-label="Назад в медиатеку">‹ Медиатека</button>
-                {#key config.archive}<CleanupPanel archive={config.archive} on:open={e=>openCleanupItem(e.detail)}/>{/key}
+                {#key config.archive}<CleanupPanel archive={config.archive} deletionEnabled={true} importActive={wifiAttention.active||wifiAttention.starting||!!preparation?.active||queuePending>0||!!queueSummary&&(queueSummary.copying+queueSummary.verifying>0)} on:open={e=>openCleanupItem(e.detail)} on:back={()=>{section='library';void refreshLibrary()}} on:changed={()=>void refreshLibrary()}/>{/key}
             {:else if section === 'collections'}
                 {#key config.archive+":"+browseSession}<Collections archivePath={config.archive} browseRevision={browseChange} onOpen={openViewer}/>{/key}
             {:else if section === 'usb'}

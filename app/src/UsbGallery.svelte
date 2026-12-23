@@ -294,18 +294,22 @@
 <svelte:window on:keydown={keydown}/>
 <div class="usb-gallery">
     <header class="gallery-head">
-        <div><div class="eyebrow"><span class:online={!!device} class="status-dot"></span>{device?'iPHONE • USB':'УСТРОЙСТВА'}</div><h1>Фото с iPhone</h1><p>{device?(allLoaded?files.length.toLocaleString('ru-RU')+' файлов':'Найдено '+files.length.toLocaleString('ru-RU')+' файлов'):'Подключите iPhone для импорта'}</p></div>
+        <div class="usb-title"><span class:online={!!device} class="status-dot" title={device?'iPhone подключён по USB':'iPhone не подключён'}></span><h1>Фото с iPhone</h1><span class="usb-count">{device?(allLoaded?files.length.toLocaleString('ru-RU'):'Найдено '+files.length.toLocaleString('ru-RU')):''}</span></div>
         <div class="head-controls">
             {#if device && phase!=='needs_raw'}
                 <div class="segments" role="group" aria-label="Фильтр медиафайлов">
-                    {#each [{id:'all',label:'Все'},{id:'photo',label:'Фото'},{id:'video',label:'Видео'},...(metadata?[{id:'live',label:'Live Photo'},{id:'favorite',label:'Избранное'}]:[])] as f}
+                    {#each [{id:'all',label:'Все'},{id:'photo',label:'Фото'},{id:'video',label:'Видео'},...(metadata?[{id:'live',label:'Live'},{id:'favorite',label:'Избранное'}]:[])] as f}
                         <button type="button" class:active={filter===f.id} aria-pressed={filter===f.id} on:click={()=>setFilter(f.id)}>{f.label}</button>
                     {/each}
                 </div>
             {/if}
             {#if devices.length>1}<select aria-label="Выбрать iPhone" value={device} on:change={chooseDevice} disabled={importing}><option value="">Выберите iPhone</option>{#each devices as id,i}<option value={id}>iPhone {i+1}</option>{/each}</select>{/if}
             {#if !device}<button class="btn" type="button" disabled={importing||discovering} on:click={()=>dispatch('discover')}>⟳ {discovering?'Поиск…':'Повторить поиск'}</button>
-            {:else}<button class="btn rescan-button" type="button" disabled={importing} title="Снова прочитать медиатеку iPhone. Ничего не удаляет." on:click={requestRescan}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></svg><span>Пересканировать</span></button>{/if}
+            {:else}<button class="btn rescan-button" type="button" disabled={importing} title="Снова прочитать медиатеку iPhone. Ничего не удаляет." aria-label="Пересканировать" on:click={requestRescan}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></svg><span>Пересканировать</span></button>{/if}
+            {#if device&&phase!=='needs_raw'}
+                <div class="gallery-density"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 12h16M12 4v16"/></svg><input type="range" min="92" max="220" step="16" bind:value={density} aria-label="Размер миниатюр" title="Размер миниатюр"/></div>
+                <button type="button" class="select-action" class:active={selectMode} aria-pressed={selectMode} aria-label={selectMode?'Готово':'Выбрать'} title={selectMode?'Готово':'Выбрать'} on:click={()=>selectMode=!selectMode} disabled={importing}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12 3 3 5-6"/></svg><span>{selectMode?'Готово':'Выбрать'}</span></button>
+            {/if}
         </div>
     </header>
     {#if rescanConfirm}
@@ -316,17 +320,14 @@
     {:else if phase==='needs_raw'}
         <div class="gallery-empty"><div class="empty-icon">!</div><h2>Не удалось прочитать медиатеку Apple</h2><p>Скрытые и недавно удалённые снимки могут присутствовать в обычных файлах DCIM. Без метаданных автоматически не открываем их.</p><button class="btn primary" on:click={()=>start(true)}>Показать файлы DCIM без фильтра Apple</button></div>
     {:else}
-        <div class="gallery-controls">
-            <div class="gallery-density"><span>▦</span><input type="range" min="92" max="220" step="16" bind:value={density} aria-label="Размер миниатюр" title="Размер миниатюр"/></div>
-            <button class="btn" class:active={selectMode} on:click={()=>selectMode=!selectMode} disabled={importing}>{selectMode?'Готово':'Выбрать'}</button>
-        </div>
+
         {#if scanning||raw||error}
             <div class="gallery-info" class:warn={!!error||raw}>
                 {#if scanning}<i class="spin"></i> {phase==='metadata'?'Читаем метаданные Apple…':'Сканируем iPhone автоматически. Уже получено '+files.length.toLocaleString('ru-RU')+' объектов.'}{/if}
                 {#if raw}<span>DCIM без фильтра Apple · дата по файлу, скрытые/удалённые не исключены.</span>{/if}
                 {#if error}<span role="alert">{error}</span>{/if}
             </div>
-        {:else if metadata}<div class="gallery-info clean"><span>Данные Apple · скрытые и удалённые исключены · Live Photo по доступным метаданным.</span></div>{/if}
+        {/if}
         {#if selectMode||selected.size}
             <div class="selection-bar"><strong>{selected.size.toLocaleString('ru-RU')} выбрано</strong><button type="button" on:click={selectAll} disabled={importing||!filtered.length}>{allLoaded?'Выбрать все':'Выбрать все найденные'}</button><button type="button" on:click={clear} disabled={importing}>Снять выбор</button>{#if metadata&&[...selected].some(id=>!!metaMap.get(id)?.companion&&!selected.has(metaMap.get(id)?.companion??'')&&fileMap.has(metaMap.get(id)?.companion??''))}<button type="button" on:click={addLiveCompanions} disabled={importing}>＋ Видео Live (отдельные файлы)</button>{/if}{#if allMode&&scanning}<span>Новые подходящие файлы тоже выбираются.</span>{/if}
                 {#if selected.size}<button type="button" class="btn delete-action" disabled={importing} on:click={checkDelete} title="Проверка возможности удаления без изменения iPhone"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg>Удалить с iPhone</button>{/if}<button type="button" class="btn primary import-action" disabled={!selected.size||importing||!archiveReady||phase==='cancelled'||(allMode&&scanning)} on:click={()=>enqueue()}>{importing?(queuedCount?'Записано '+queuedCount+' / '+importTotal:'Подготовка '+preparedCount+' / '+importTotal):allMode&&scanning?'Ожидаем всю медиатеку…':'Импортировать выбранное'}</button>
@@ -378,18 +379,15 @@
 {/if}
 <style>
 .usb-gallery{display:flex;flex-direction:column;height:100%;min-height:0;overflow:hidden}
-.gallery-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 14px 5px;flex-shrink:0;flex-wrap:wrap}
-.gallery-head h1{font-weight:690;letter-spacing:-1px;margin:2px 0;font-size:22px;line-height:1.15}
-.gallery-head p{margin:0;color:var(--text-secondary);font-size:12px}
-.eyebrow{display:flex;align-items:center;gap:7px;font-weight:700;letter-spacing:1px;color:var(--text-secondary);font-size:10px}
-.status-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--status-neutral)}.status-dot.online{background:var(--status-success);box-shadow:0 0 10px var(--separator)}
-.head-controls{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-left:auto;flex-wrap:wrap}.head-controls select{background:var(--bg-secondary);border:1px solid var(--border);border-radius:8px;color:var(--text-primary);padding:7px}
-.gallery-controls{display:flex;align-items:center;gap:10px;padding:2px 14px 3px;flex-shrink:0;flex-wrap:wrap}
-.segments{display:flex;background:var(--bg-secondary);border:1px solid var(--border);border-radius:12px;padding:3px;gap:2px}
-.segments button{color:var(--text-secondary);border:0;background:transparent;font-size:12px;padding:7px 12px;border-radius:8px;cursor:pointer;white-space:nowrap}.segments button.active{background:var(--bg-grid);color:var(--text-primary);box-shadow:0 1px 4px #0003}
-.gallery-density{margin-left:auto;display:flex;gap:6px;align-items:center;color:var(--text-secondary);font-size:15px}.gallery-density input{width:90px;accent-color:var(--accent)}
-.gallery-controls>.active{color:var(--accent)}
-.gallery-info{flex-shrink:0;display:flex;align-items:center;gap:8px;padding:4px 14px;color:var(--info);font-size:11px;flex-wrap:wrap}.gallery-info.clean{padding-top:3px;padding-bottom:4px;color:var(--text-secondary)}.warn{color:var(--warning)!important}
+.gallery-head{display:flex;align-items:center;gap:8px;padding:5px 10px;flex:none;min-height:38px;flex-wrap:wrap}
+.usb-title{display:flex;align-items:center;gap:6px;min-width:0;white-space:nowrap}.gallery-head h1{font-weight:650;letter-spacing:-.25px;margin:0;font-size:17px;line-height:1.2}.usb-count{font-size:10px;color:var(--text-secondary)}
+.status-dot{display:inline-block;width:7px;height:7px;border-radius:50%;flex:none;background:var(--status-neutral)}.status-dot.online{background:var(--status-success)}
+.head-controls{display:flex;align-items:center;justify-content:flex-end;gap:5px;margin-left:auto;flex-wrap:wrap}.head-controls select{background:var(--bg-secondary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:11px;padding:4px 6px;max-width:100px}
+.head-controls .btn,.select-action{display:inline-flex;align-items:center;gap:4px;min-height:27px;padding:4px 7px;border:1px solid var(--border);border-radius:6px;background:transparent;color:var(--text-secondary);font:inherit;font-size:11px;cursor:pointer;white-space:nowrap}.head-controls .btn:hover:not(:disabled),.select-action:hover:not(:disabled){background:var(--bg-grid);color:var(--text-primary)}.select-action.active{background:var(--bg-grid);color:var(--accent)}.select-action:disabled{opacity:.45;cursor:default}.select-action svg,.gallery-density svg{width:16px;height:16px;flex:none}
+.segments{display:flex;background:var(--bg-secondary);border:1px solid var(--border);border-radius:7px;padding:2px;gap:1px;flex-shrink:0}
+.segments button{color:var(--text-secondary);border:0;background:transparent;font-size:11px;padding:4px 7px;border-radius:5px;cursor:pointer;white-space:nowrap}.segments button.active{background:var(--bg-grid);color:var(--text-primary)}
+.gallery-density{display:flex;gap:4px;align-items:center;color:var(--text-secondary)}.gallery-density input{width:60px;accent-color:var(--accent)}
+.gallery-info{flex-shrink:0;display:flex;align-items:center;gap:6px;padding:3px 10px;color:var(--info);font-size:11px;flex-wrap:wrap}.warn{color:var(--warning)!important}
 .spin{display:inline-block;width:13px;height:13px;border:2px solid var(--border);border-top-color:var(--accent);border-radius:50%;animation:spin .7s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
 .selection-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:5px 14px;border-top:1px solid var(--border);border-bottom:1px solid var(--border);font-size:12px;flex-shrink:0;min-height:34px;background:var(--bg-secondary)}
 .selection-bar strong{color:var(--text-primary)}.selection-bar>button:not(.btn){color:var(--accent);border:0;background:none;cursor:pointer;padding:4px 0}.selection-bar>span{color:var(--text-secondary);font-size:11px}.selection-bar .import-action{margin-left:auto}
@@ -401,7 +399,7 @@
 .rescan-confirm{display:flex;gap:9px;align-items:center;flex-wrap:wrap;margin:3px 24px;padding:8px 10px;border:1px solid var(--border);border-radius:9px;font-size:12px;color:var(--text-secondary)}.rescan-confirm span{flex:1;min-width:200px}
 .capability-backdrop{position:fixed;inset:0;z-index:1250;background:#0009;display:grid;place-items:center;padding:20px}
 .capability-dialog{width:min(570px,100%);padding:22px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:16px;box-shadow:0 20px 70px #0008;font-size:13px;line-height:1.6}.capability-dialog h2{margin:0;font-size:22px;letter-spacing:-.4px}.capability-dialog p{color:var(--text-secondary)}.dialog-top,.dialog-actions{display:flex;justify-content:space-between;align-items:center;gap:8px}.dialog-actions{justify-content:flex-end}
-@media(max-width:1050px){.head-controls{gap:5px}.gallery-head{padding:14px 16px 7px}.segments button{padding:6px 9px}.gallery-controls{padding:2px 16px 5px}.rescan-button span{font-size:11px}}
+@media(max-width:1050px){.head-controls{gap:4px}.segments button{padding:4px 6px}.gallery-density input{width:46px}.rescan-button span,.select-action span{display:none}.head-controls .btn,.select-action{padding:4px 5px}}
 .enqueue-progress{display:flex;align-items:center;gap:12px;padding:4px 14px;border-bottom:1px solid var(--border);font-size:12px;color:var(--info);flex-shrink:0;flex-wrap:wrap}.enqueue-progress progress{width:min(200px,100%);accent-color:var(--accent)}.enqueue-progress small{color:var(--text-secondary)}
 .scan-details{flex-shrink:0;max-height:220px;overflow:auto;margin:0 14px 4px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--bg-secondary);font-size:12px;color:var(--text-secondary)}
 .scan-details-top{display:flex;align-items:center;justify-content:space-between;color:var(--text-primary)}.scan-details-close,.scan-details-toggle{background:transparent;color:inherit;border:0;cursor:pointer;display:inline-flex;align-items:center;gap:5px;padding:2px 5px;border-radius:5px}.scan-details-close:hover,.scan-details-toggle:hover{background:var(--bg-grid)}.scan-details-toggle.warn{color:var(--warning)}.scan-details dl{margin:6px 0;display:grid;gap:3px}.scan-details dl div{display:flex;justify-content:space-between;gap:12px}.scan-details dd{margin:0;white-space:nowrap;font-variant-numeric:tabular-nums}.scan-details p{margin:6px 0;line-height:1.4}

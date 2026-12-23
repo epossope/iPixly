@@ -148,6 +148,17 @@ impl Catalog {
         }))?.collect::<Result<Vec<_>,_>>()?;
         Ok(albums)
     }
+    /// Preserve virtual membership while excluding explicit quarantine IDs from visible counts.
+    pub fn albums_excluding(&self, excluded:&std::collections::HashSet<i64>)->Result<Vec<Album>,CatalogError>{
+        let mut albums=self.albums()?;
+        if excluded.is_empty(){return Ok(albums)}
+        let mut stmt=self.db.prepare("SELECT m.album_id,m.asset_id FROM album_members m JOIN assets a ON m.asset_id=a.id WHERE a.hidden=0 AND EXISTS(SELECT 1 FROM resources r WHERE r.asset_id=a.id)")?;
+        let mut removals=std::collections::HashMap::<i64,u64>::new();
+        let rows=stmt.query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?)))?;
+        for row in rows{let (album,id)=row?;if excluded.contains(&id){*removals.entry(album).or_default()+=1}}
+        for album in &mut albums{album.visible_members=album.visible_members.saturating_sub(removals.get(&album.id).copied().unwrap_or(0));}
+        Ok(albums)
+    }
     pub fn create_album(&self, name: &str) -> Result<i64, CatalogError> {
         let name = name_checked(name)?;
         Ok(self.db.query_row(

@@ -11,6 +11,11 @@ for(let i=1;i<=6;i++){s={...s,done:161+i,verified_bytes:16100+100*i};const resul
 assert.equal(r.update(s,false,8000),null);
 assert.equal(r.update({...s,total:5353},true,9000),null);
 console.log('PASS observed rate, pause, persisted summary and Russian labels');
+// A single large completion stays averaged across the last 45s, not discarded after 20s.
+const smooth=new RateSampler();let burst={...paused,total:100,done:0,verified_bytes:0,paused:0,queued:100};
+for(let i=0;i<=40;i++){if(i===10)burst={...burst,done:1,verified_bytes:4500000};const v=smooth.update(burst,true,i*1000);if(i===40){assert.equal(v.verifiedBytesPerSecond,112500);assert.equal(v.filesPerMinute,1.5)}}
+assert.equal(smooth.update(burst,false,41000),null);
+console.log('PASS 45s average keeps large-file completion stable and resets on pause');
 
 const running={total:5191,done:0,imported:0,duplicates:0,failed:0,paused:false,running:true,errors:[]};
 assert.equal(queueActionFor(paused,{...running,paused:true,running:false},true,null),'resume');

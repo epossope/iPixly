@@ -16,7 +16,11 @@ use std::{
 
 pub const SOURCE: &str = "apple_usb";
 const MAX_FILES: usize = 5000;
-const CHUNK: usize = 128 * 1024;
+const CHUNK: usize = 128 * 1024; // bounded interactive preview
+// idevice 0.1.68's AFC MAX_TRANSFER is 1 MiB per request. Import can
+// amortize USB round trips without changing validation or preview budgets.
+const IMPORT_CHUNK: usize = 1024 * 1024;
+fn import_read_size(remaining:u64)->usize{remaining.min(IMPORT_CHUNK as u64) as usize}
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Debug, Serialize)]
@@ -521,7 +525,7 @@ async fn download_connected(
     let result: Result<(), String> = async {
         let mut remaining = expected.size;
         while remaining > 0 {
-            let n = remaining.min(CHUNK as u64) as usize;
+            let n = import_read_size(remaining);
             let bytes = timed(file.read_n(n), "Обрыв чтения USB").await?;
             if bytes.is_empty() || bytes.len() > n {
                 return Err("Неполный или некорректный поток USB".into());
@@ -640,6 +644,26 @@ pub fn runtime() -> Result<tokio::runtime::Runtime, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn import_chunks_use_afc_limit_without_overreading_or_changing_preview(){
+        assert_eq!(CHUNK,128*1024);
+        assert_eq!(IMPORT_CHUNK,1024*1024);
+        assert_eq!(import_read_size(0),0);
+        assert_eq!(import_read_size(1),1);
+        assert_eq!(import_read_size(IMPORT_CHUNK as u64-1),IMPORT_CHUNK-1);
+        assert_eq!(import_read_size(IMPORT_CHUNK as u64+1),IMPORT_CHUNK);
+        assert_eq!(import_read_size(u64::MAX),IMPORT_CHUNK);
+        let mut remaining=2*IMPORT_CHUNK as u64+13;
+        let mut requests=Vec::new();
+        while remaining>0{let n=import_read_size(remaining);requests.push(n);remaining-=n as u64;}
+        assert_eq!(requests,vec![IMPORT_CHUNK,IMPORT_CHUNK,13]);
+        // A transport may return a short successful read. Next request still
+        // accounts only for actual bytes, never past the expected file size.
+        let mut remaining=IMPORT_CHUNK as u64+7;
+        let first=import_read_size(remaining);assert_eq!(first,IMPORT_CHUNK);
+        remaining-=17;
+        assert_eq!(import_read_size(remaining),IMPORT_CHUNK-10);
+    }
     #[test]
     fn rejects_outside_paths_and_special_names() {
         for p in [

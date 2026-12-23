@@ -12,7 +12,7 @@
 //!   absolute paths);
 //! - free space is checked before writing, keeping a reserve free.
 
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -76,6 +76,22 @@ pub struct StoredFile {
     pub sha256: String,
 }
 
+/// A downloaded stage is independently size/hash checked through its exact
+/// handle. Windows fast path denies other writers/deleters and publishes that
+/// handle, not another file reopened by name. Drop closes the file before
+/// removing a failed stage; successful publication disables TempPath cleanup.
+#[derive(Debug)]
+pub struct VerifiedUsbStage {
+    file: std::fs::File,
+    path: tempfile::TempPath,
+    direct: bool,
+    size: u64,
+    sha: String,
+}
+impl VerifiedUsbStage {
+    pub fn path(&self)->&Path{self.path.as_ref()}
+    pub fn exclusively_verified(&self)->bool{self.direct}
+}
 pub struct Store {
     root: PathBuf,
 }
@@ -183,6 +199,71 @@ impl Store {
         self.publish_inner(reader, rel_path, Some(expected_size), Some(expected_sha))
     }
 
+    /// Only same-store generated USB staging names are eligible. Verification
+    /// remains independent of the AFC stream hash, including duplicate jobs.
+    pub fn prepare_usb_stage(&self,stage:tempfile::NamedTempFile,size:u64,sha:&str)->Result<VerifiedUsbStage,StoreError>{
+        let path=stage.path().to_owned();
+        if size==0||path.parent()!=Some(self.staging().as_path())||!self.ensure_directory(&self.staging(),false)?||
+            !path.file_name().and_then(|s|s.to_str()).is_some_and(|n|n.starts_with("usb-")&&n.ends_with(".part"))||
+            path.canonicalize()?!=path{return Err(StoreError::BadPath("invalid USB stage".into()))}
+        let (file,path)=stage.into_parts();
+        #[cfg(windows)] let (mut file,direct)=stage_windows::lock_stage(file,&path);
+        #[cfg(not(windows))] let (mut file,direct)=(file,false);
+        let checked=(||{
+            if file.metadata()?.len()!=size{return Err(StoreError::LengthMismatch{expected:size,got:file.metadata()?.len()})}
+            file.seek(SeekFrom::Start(0))?;
+            let mut h=Sha256::new();let mut buf=[0u8;128*1024];let mut got=0u64;
+            loop{let n=file.read(&mut buf)?;if n==0{break}got=got.saturating_add(n as u64);if got>size{return Err(StoreError::LengthMismatch{expected:size,got})}h.update(&buf[..n]);}
+            if got!=size||file.metadata()?.len()!=size{return Err(StoreError::LengthMismatch{expected:size,got})}
+            let actual=hex(&h.finalize());if !actual.eq_ignore_ascii_case(sha){return Err(StoreError::HashMismatch{expected:sha.to_string(),got:actual})}
+            Ok(actual)
+        })();
+        match checked{Ok(sha)=>Ok(VerifiedUsbStage{file,path,direct,size,sha}),Err(e)=>{drop(file);drop(path);Err(e)}}
+    }
+    /// Reuses a previously verified stage in a safe no-copy path. Unsupported
+    /// filesystem/locking uses the exact saved handle with the existing checked
+    /// streaming implementation, preserving all original integrity checks.
+    pub fn publish_usb_stage(&self,stage:&mut VerifiedUsbStage,rel:&str)->Result<StoredFile,StoreError>{
+        let final_path=self.resolve(rel,true)?;
+        if stage.path.parent()!=Some(self.staging().as_path())||!self.ensure_directory(&self.staging(),false)?{return Err(StoreError::BadPath("invalid USB stage".into()))}
+        #[cfg(windows)]
+        if stage.direct{
+            let _source_holds=stage_windows::hold_parents(stage.path())?;
+            let _destination_holds=stage_windows::hold_parents(&final_path)?;
+            if stage_windows::final_path(&stage.file)?!=stage.path()||self.resolve(rel,true)?!=final_path{return Err(StoreError::BadPath("staging changed".into()))}
+            // Existing original is never replaced; retain the exact stage for a
+            // suffix retry if contents differ.
+            if final_path.exists(){
+                if self.verify(rel,stage.size,&stage.sha)?==Some(true){return Ok(StoredFile{rel_path:rel.into(),size:stage.size,sha256:stage.sha.clone()})}
+                return Err(StoreError::OverwriteForbidden(final_path));
+            }
+            // Clear Windows temporary-file attributes before publication, then
+            // flush the actual stage and publish by handle (no overwrite).
+            stage_windows::make_normal(&stage.file)?;
+            stage.file.sync_all()?;
+            match stage_windows::rename(&stage.file,&final_path){
+                Ok(())=>{
+                    stage.path.disable_cleanup(true);
+                    stage.file.sync_all()?;
+                    return Ok(StoredFile{rel_path:rel.into(),size:stage.size,sha256:stage.sha.clone()})
+                },
+                Err(e)=>{
+                    if final_path.exists(){
+                        if self.verify(rel,stage.size,&stage.sha)?==Some(true){return Ok(StoredFile{rel_path:rel.into(),size:stage.size,sha256:stage.sha.clone()})}
+                        return Err(StoreError::OverwriteForbidden(final_path));
+                    }
+                    // Known unsupported atomic handle operation: use the old
+                    // verified stream only while the original stage remains held.
+                    if !matches!(e.raw_os_error(),Some(1|50|87)){return Err(e.into())}
+                    if stage_windows::final_path(&stage.file)?!=stage.path(){return Err(StoreError::BadPath("staging changed".into()))}
+                    stage.direct=false;
+                }
+            }
+        }
+        stage.file.seek(SeekFrom::Start(0))?;
+        self.publish_checked(&mut stage.file,rel,stage.size,&stage.sha)
+    }
+
     fn publish_inner<R: Read>(&self, mut reader: R, rel_path: &str, expected_size: Option<u64>, expected_sha: Option<&str>) -> Result<StoredFile, StoreError> {
         let final_path = self.resolve(rel_path,true)?;
         self.ensure_staging_dir()?;
@@ -284,6 +365,61 @@ impl Store {
     }
 }
 
+#[cfg(windows)]
+mod stage_windows {
+    use std::{ffi::{OsString,c_void},fs::{File,OpenOptions},io,mem::{offset_of,size_of},os::windows::{ffi::{OsStrExt,OsStringExt},fs::{MetadataExt,OpenOptionsExt},io::{AsRawHandle,FromRawHandle}},path::{Path,PathBuf},ptr};
+    #[link(name="kernel32")] unsafe extern "system" {
+        fn ReOpenFile(handle:*mut c_void,access:u32,share:u32,flags:u32)->*mut c_void;
+        fn GetFinalPathNameByHandleW(handle:*mut c_void,path:*mut u16,count:u32,flags:u32)->u32;
+        fn GetFileInformationByHandle(handle:*mut c_void,info:*mut u32)->i32;
+        fn SetFileInformationByHandle(handle:*mut c_void,class:i32,info:*const c_void,len:u32)->i32;
+    }
+    fn reopen(f:&File,access:u32,share:u32)->io::Result<File>{
+        let h=unsafe{ReOpenFile(f.as_raw_handle(),access,share,0)};
+        if h.is_null()||h as isize == -1{Err(io::Error::last_os_error())}else{Ok(unsafe{File::from_raw_handle(h)})}
+    }
+    pub(super) fn final_path(f:&File)->io::Result<PathBuf>{
+        let mut v=vec![0u16;32768];let n=unsafe{GetFinalPathNameByHandleW(f.as_raw_handle(),v.as_mut_ptr(),v.len() as u32,0)};
+        if n==0||n as usize>=v.len(){return Err(io::Error::last_os_error())}
+        Ok(PathBuf::from(OsString::from_wide(&v[..n as usize])))
+    }
+    pub(super) fn lock_stage(file:File,path:&Path)->(File,bool){
+        // ReOpenFile works by exact file identity. First acquire a reader
+        // while the original writable handle is alive, then drop that writer.
+        // The final handle permits other readers but no writers or deleters.
+        let Ok(reader)=reopen(&file,0x8000_0000,7)else{return(file,false)};
+        drop(file);
+        let Ok(exclusive)=reopen(&reader,0xC001_0000,1)else{return(reader,false)};
+        drop(reader);
+        let mut info=[0u32;13];
+        let ordinary=unsafe{GetFileInformationByHandle(exclusive.as_raw_handle(),info.as_mut_ptr())}!=0&&info[10]==1&&info[0]&(0x400|0x10)==0&&final_path(&exclusive).ok().as_deref()==Some(path);
+        (exclusive,ordinary)
+    }
+    pub(super) fn hold_parents(path:&Path)->io::Result<Vec<File>>{
+        let mut dirs=path.parent().ok_or_else(||io::Error::other("missing parent"))?.ancestors().filter(|p|p.has_root()).collect::<Vec<_>>();
+        dirs.reverse();let mut holds=Vec::new();
+        for dir in dirs{
+            let f=OpenOptions::new().access_mode(0x80).share_mode(3).custom_flags(0x0200_0000|0x0020_0000).open(dir)?;
+            let m=f.metadata()?;if !m.is_dir()||m.file_attributes()&0x400!=0||final_path(&f)?!=dir{return Err(io::Error::other("unsafe archive ancestor"))}
+            holds.push(f);
+        }Ok(holds)
+    }
+    #[repr(C)] struct Basic{creation:i64,access:i64,write:i64,change:i64,attributes:u32}
+    pub(super) fn make_normal(f:&File)->io::Result<()>{
+        let attrs=f.metadata()?.file_attributes()&!0x100;
+        let info=Basic{creation:0,access:0,write:0,change:0,attributes:if attrs==0{0x80}else{attrs}};
+        if unsafe{SetFileInformationByHandle(f.as_raw_handle(),0,(&info as *const Basic).cast(),size_of::<Basic>() as u32)}==0{Err(io::Error::last_os_error())}else{Ok(())}
+    }
+    #[repr(C)] struct Rename{flags:u32,root:*mut c_void,name_len:u32,name:[u16;1]}
+    pub(super) fn rename(f:&File,path:&Path)->io::Result<()>{
+        let name=path.as_os_str().encode_wide().collect::<Vec<_>>();
+        let len=offset_of!(Rename,name)+name.len()*2+2;
+        let mut storage=vec![0usize;len.div_ceil(size_of::<usize>())];let p=storage.as_mut_ptr().cast::<Rename>();
+        let ok=unsafe{ptr::addr_of_mut!((*p).flags).write(0);ptr::addr_of_mut!((*p).root).write(ptr::null_mut());ptr::addr_of_mut!((*p).name_len).write((name.len()*2) as u32);ptr::copy_nonoverlapping(name.as_ptr(),ptr::addr_of_mut!((*p).name).cast::<u16>(),name.len());SetFileInformationByHandle(f.as_raw_handle(),3,p.cast(),len as u32)};
+        if ok==0{Err(io::Error::last_os_error())}else{Ok(())}
+    }
+}
+
 // Windows MoveFileExW without REPLACE_EXISTING: same-volume move fails
 // if target already exists, including FAT/exFAT where hard links fail.
 #[cfg(windows)]
@@ -353,6 +489,34 @@ mod tests {
         tempfile::tempdir().unwrap()
     }
 
+    fn usb_stage(store:&Store,bytes:&[u8])->tempfile::NamedTempFile{
+        let mut stage=tempfile::Builder::new().prefix("usb-").suffix(".part").tempfile_in(store.ensure_staging_dir().unwrap()).unwrap();
+        stage.write_all(bytes).unwrap();stage.as_file().sync_all().unwrap();stage
+    }
+    #[test]
+    fn usb_stage_checked_atomic_move_and_collision(){
+        let dir=root();let store=Store::new(dir.path()).unwrap();let bytes=b"verified USB bytes";let sha=hex(&Sha256::digest(bytes));
+        let mut stage=store.prepare_usb_stage(usb_stage(&store,bytes),bytes.len() as u64,&sha).unwrap();let old=stage.path().to_owned();
+        store.publish(&b"old original"[..],"imported/a.jpg",None).unwrap();
+        assert!(matches!(store.publish_usb_stage(&mut stage,"imported/a.jpg"),Err(StoreError::OverwriteForbidden(_))));
+        assert!(old.exists());assert_eq!(std::fs::read(dir.path().join("imported/a.jpg")).unwrap(),b"old original");
+        let published=store.publish_usb_stage(&mut stage,"imported/b.jpg").unwrap();
+        assert_eq!(published.sha256,sha);
+        #[cfg(windows)]{assert!(stage.direct,"NTFS fixture should use the direct handle path");assert!(!old.exists());assert_eq!(stage_windows::final_path(&stage.file).unwrap(),store.root().join("imported/b.jpg"));}
+        drop(stage);assert!(!old.exists());assert_eq!(std::fs::read(dir.path().join("imported/b.jpg")).unwrap(),bytes);
+    }
+    #[test]
+    fn usb_stage_bad_size_hash_and_duplicate_are_safe(){
+        let dir=root();let store=Store::new(dir.path()).unwrap();let bytes=b"same";
+        let sha=hex(&Sha256::digest(bytes));
+        assert!(matches!(store.prepare_usb_stage(usb_stage(&store,bytes),5,&sha),Err(StoreError::LengthMismatch{..})));
+        assert!(matches!(store.prepare_usb_stage(usb_stage(&store,bytes),4,&"0".repeat(64)),Err(StoreError::HashMismatch{..})));
+        store.publish(&bytes[..],"a.jpg",None).unwrap();
+        let mut stage=store.prepare_usb_stage(usb_stage(&store,bytes),4,&sha).unwrap();let old=stage.path().to_owned();
+        assert_eq!(store.publish_usb_stage(&mut stage,"a.jpg").unwrap().sha256,sha);drop(stage);assert!(!old.exists());
+        assert_eq!(std::fs::read_dir(store.ensure_staging_dir().unwrap()).unwrap().count(),0);
+        assert_eq!(std::fs::read(dir.path().join("a.jpg")).unwrap(),bytes);
+    }
     #[test]
     fn closing_removes_only_empty_staging_and_next_store_recreates_it() {
         let dir=root();

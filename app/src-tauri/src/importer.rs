@@ -402,13 +402,16 @@ fn process_usb_claim(job:&ifoto_core::jobs::Job,catalog:&Catalog,store:&Store,gr
         Ok(v)=>v,
         Err(why)=>return Outcome::Fail{retryable:false,why},
     };
-    // Stream hash from the AFC read must match the staging bytes before
-    // even the duplicate/restore branch is allowed to use them.
-    if sha256_file(stage.path()).ok().as_deref()!=Some(sha.as_str()) {
-        return Outcome::Fail{retryable:true,why:"Хэш USB временной копии не совпал".into()}
-    }
+    // Independently verify exactly the transferred handle before even the
+    // duplicate branch. Keep Live metadata from this verified source before a
+    // successful atomic move makes the original temporary pathname disappear.
+    let mut stage=match store.prepare_usb_stage(stage,f.size,&sha){
+        Ok(v)=>v,Err(e)=>return Outcome::Fail{retryable:true,why:e.to_string()}
+    };
+    let exclusive_stage=stage.exclusively_verified();
+    let identity=if exclusive_stage&&crate::live_identity::eligible(Path::new(&f.rel)){crate::live_identity::identify(stage.path(),Path::new(&f.rel))}else{None};
     let metadata=usb_import_metadata(f);
-    let result=publish_verified_with_metadata(job,catalog,store,stage.path(),f.size,&sha,metadata);
+    let result=publish_verified_using(job,catalog,store,f.size,&sha,metadata,|rel|store.publish_usb_stage(&mut stage,rel));
     // Album metadata is advisory. Only bind a visible catalogued original
     // after its archive bytes have passed the normal verification or dedup path.
     if matches!(&result,Outcome::Done{..}){
@@ -424,11 +427,10 @@ fn process_usb_claim(job:&ifoto_core::jobs::Job,catalog:&Catalog,store:&Store,gr
     // stored bytes were independently verified by publish_verified; no second
     // archive read is needed to bind this exact Live identity.
     if matches!(&result,Outcome::Done{..}){
-        let identity=if crate::live_identity::eligible(Path::new(&f.rel)){
-            let identity=crate::live_identity::identify(stage.path(),Path::new(&f.rel));
-            let _=catalog.record_live_identity(&sha,identity.as_ref().map(|(role,key)|(*role,key.as_str())));
-            identity
-        }else{None};
+        if crate::live_identity::eligible(Path::new(&f.rel)){
+            if exclusive_stage{let _=catalog.record_live_identity(&sha,identity.as_ref().map(|(role,key)|(*role,key.as_str())));}
+            else if let Ok(Some(r))=catalog.find_resource_by_hash(&sha){let _=crate::archive_preview::index_live_resource(store.root(),catalog,&r,&AtomicBool::new(false));}
+        }
         // Apple preview is ancillary, preserved only under the already-published
         // original SHA. Live uses the still's cover, not its verified motion resource.
         if !identity.as_ref().is_some_and(|(role,_)|*role=="motion"){
@@ -452,6 +454,9 @@ fn publish_verified(job:&ifoto_core::jobs::Job,catalog:&Catalog,store:&Store,sou
     publish_verified_with_metadata(job,catalog,store,source,size,sha,ImportMetadata::file_modified(iso))
 }
 fn publish_verified_with_metadata(job:&ifoto_core::jobs::Job,catalog:&Catalog,store:&Store,source:&Path,size:u64,sha:&str,metadata:ImportMetadata<'_>)->Outcome {
+    publish_verified_using(job,catalog,store,size,sha,metadata,|rel|store.publish_checked(std::fs::File::open(source)?,rel,size,sha))
+}
+fn publish_verified_using(job:&ifoto_core::jobs::Job,catalog:&Catalog,store:&Store,size:u64,sha:&str,metadata:ImportMetadata<'_>,mut publish:impl FnMut(&str)->Result<ifoto_core::store::StoredFile,StoreError>)->Outcome{
     // The same bytes are already catalogued: verify the archive copy is real.
     let previous = match catalog.find_resource_by_hash(&sha) {
         Ok(v) => v,
@@ -478,16 +483,7 @@ fn publish_verified_with_metadata(job:&ifoto_core::jobs::Job,catalog:&Catalog,st
             Ok(None) => {
                 // Catalogued but missing on disk: restore the original bytes
                 // under the catalogued path, preserving the asset identity.
-                let file = match std::fs::File::open(&source) {
-                    Ok(f) => f,
-                    Err(e) => {
-                        return Outcome::Fail {
-                            retryable: true,
-                            why: e.to_string(),
-                        };
-                    }
-                };
-                match store.publish_checked(file, &previous.rel_path, size, &sha) {
+                match publish(&previous.rel_path) {
                     Ok(_) => Outcome::Done {
                         size,
                         sha: sha.to_string(),
@@ -519,16 +515,7 @@ fn publish_verified_with_metadata(job:&ifoto_core::jobs::Job,catalog:&Catalog,st
             why: "небезопасный путь назначения".into(),
         };
     }
-    let stored = match std::fs::File::open(&source) {
-        Ok(f) => f,
-        Err(e) => {
-            return Outcome::Fail {
-                retryable: true,
-                why: e.to_string(),
-            };
-        }
-    };
-    match store.publish_checked(stored, &job.rel_path, size, &sha) {
+    match publish(&job.rel_path) {
         Ok(s) => finish_new_asset(job,catalog, &s.rel_path, s.size, &s.sha256, metadata),
         Err(StoreError::OverwriteForbidden(_)) => {
             // Two different files share one name and month: never overwrite
@@ -541,16 +528,7 @@ fn publish_verified_with_metadata(job:&ifoto_core::jobs::Job,catalog:&Catalog,st
                     why: "небезопасный путь назначения".into(),
                 };
             }
-            let file = match std::fs::File::open(&source) {
-                Ok(f) => f,
-                Err(e) => {
-                    return Outcome::Fail {
-                        retryable: true,
-                        why: e.to_string(),
-                    };
-                }
-            };
-            match store.publish_checked(file, &unique_rel, size, &sha) {
+            match publish(&unique_rel) {
                 Ok(s) => finish_new_asset(job,catalog, &s.rel_path, s.size, &s.sha256, metadata),
                 Err(e) => Outcome::Fail {
                     retryable: true,
@@ -1194,6 +1172,25 @@ mod tests {
         assert_eq!(catalog.library().unwrap().len(),0);
     }
 
+    #[test]
+    fn direct_usb_stage_preserves_catalog_id_on_restore_and_dedup(){
+        use std::io::Write;
+        let root=tempfile::tempdir().unwrap();let (catalog,store,jobs,_)=open_set(root.path());let data=b"verified stage fixture";
+        let sha=ifoto_core::store::StoredFile{rel_path:String::new(),size:data.len() as u64,sha256:String::new()};
+        let rel="imported/2026-12/iphone-IMG_DIRECT.JPG";
+        let make=||{let mut f=tempfile::Builder::new().prefix("usb-").suffix(".part").tempfile_in(store.ensure_staging_dir().unwrap()).unwrap();f.write_all(data).unwrap();f.as_file().sync_all().unwrap();f};
+        let first=make();let hash=sha256_file(first.path()).unwrap();let id=jobs.enqueue_usb("aabb","/DCIM/100APPLE/IMG_DIRECT.JPG",rel,sha.size).unwrap();
+        let job=jobs.claim_folder().unwrap().unwrap();
+        let mut stage=store.prepare_usb_stage(first,sha.size,&hash).unwrap();let old=stage.path().to_owned();
+        let run=|stage:&mut ifoto_core::store::VerifiedUsbStage|publish_verified_using(&job,&catalog,&store,sha.size,&hash,ImportMetadata::file_modified("2026-12-23T00:00:00Z"),|r|store.publish_usb_stage(stage,r));
+        assert!(matches!(run(&mut stage),Outcome::Done{duplicate:false,..}));drop(stage);assert!(!old.exists());let asset=catalog.library().unwrap()[0].asset_id;
+        let mut dup=store.prepare_usb_stage(make(),sha.size,&hash).unwrap();assert!(matches!(run(&mut dup),Outcome::Done{duplicate:true,..}));drop(dup);
+        // Simulate missing original using strictly synthetic file, then restore
+        // from fresh independently verified stage without allocating a new asset.
+        std::fs::remove_file(root.path().join(rel)).unwrap();let mut restore=store.prepare_usb_stage(make(),sha.size,&hash).unwrap();
+        assert!(matches!(run(&mut restore),Outcome::Done{duplicate:false,..}));drop(restore);assert_eq!(catalog.library().unwrap()[0].asset_id,asset);
+        assert_eq!(std::fs::read(root.path().join(rel)).unwrap(),data);jobs.done(id,usb::SOURCE,sha.size,&hash).unwrap();
+    }
     #[test]
     fn verified_usb_stage_uses_same_catalog_and_queue_without_duplicate_or_overwrite() {
         let root=tempfile::tempdir().unwrap();

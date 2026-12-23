@@ -7,7 +7,7 @@ const thumb='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.
 const invoke=async(cmd,args={})=>{window.__mock.calls[cmd]=(window.__mock.calls[cmd]||0)+1;switch(cmd){
 case 'get_config':return {archive:'F:/synthetic-archive',metadata_path:'F:/synthetic-meta',install_path:'F:/synthetic-install',free_bytes:1e9,room:1e9,paused:false};
 case 'list_library':case 'search':return rows;
-case 'list_local_collection_items':return rows;
+case 'list_local_collection_items':return window.__mock.hideRaw?rows.filter(r=>r.asset_id!==2):rows;
 case 'list_local_albums':return [{id:1,uuid:'synthetic-album',name:'Тестовый альбом',visible_members:1},{id:2,uuid:'apple-collection:person:'+('a'.repeat(64))+':11111111-1111-1111-1111-111111111111',name:'Синтетический человек',visible_members:1},{id:3,uuid:'apple-collection:memory:'+('a'.repeat(64))+':22222222-2222-2222-2222-222222222222',name:'Пустая подборка',visible_members:0},{id:4,uuid:'apple-usb:'+('b'.repeat(64))+':33333333-3333-3333-3333-333333333333',name:'Поездка',visible_members:1}];
 case 'list_apple_album_hierarchy':return [{album_id:4,source_scope:'b'.repeat(64),folders:[{uuid:'44444444-4444-4444-4444-444444444444',title:'Travel'},{uuid:'55555555-5555-5555-5555-555555555555',title:'Italy'}]}];
 case 'list_apple_media_subtypes':return [{asset_id:3,kind:'screenshot'},{asset_id:4,kind:'panorama'},{asset_id:-7,kind:'front_camera'},{asset_id:2,kind:'invented'}];

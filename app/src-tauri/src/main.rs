@@ -8,7 +8,8 @@ mod commands;
 #[cfg(windows)] mod uninstall_data;
 mod library_search;
 mod cleanup;
-#[cfg(all(test,windows))] mod cleanup_trash;
+#[cfg(windows)] mod cleanup_trash;
+mod cleanup_delete;
 mod recovery_commands;
 mod archive_preview;
 mod folder_browse;
@@ -169,6 +170,9 @@ fn main() {
             cleanup::cleanup_start,
             cleanup::cleanup_poll,
             cleanup::cleanup_cancel,
+            cleanup_delete::cleanup_remove,
+            cleanup_delete::cleanup_trash_list,
+            cleanup_delete::cleanup_restore,
             commands::favorite,
             commands::hide,
             commands::get_jobs,

@@ -1,7 +1,7 @@
-//! Quarantine primitive proof only. Deliberately not a Tauri command.
-//! No production caller until catalog, queue, live pairs and journal recovery
-//! are implemented and verified. This module only exercises synthetic fixtures.
-#![cfg(all(test,windows))]
+//! Windows NTFS handle-based same-volume quarantine primitives.
+//! Caller must hold all ancestors and journal the exact source before moving.
+//! Never replace a destination, copy-delete or permanently delete a source.
+#![cfg(windows)]
 use std::{ffi::{OsString,c_void},fs::{File,OpenOptions},io::{Read,Write},mem::{offset_of,size_of},os::windows::{ffi::{OsStringExt,OsStrExt},fs::{MetadataExt,OpenOptionsExt},io::AsRawHandle},path::{Path,PathBuf},ptr};
 use serde::{Deserialize,Serialize};
 use sha2::{Digest,Sha256};
@@ -19,21 +19,21 @@ struct RenameInfo{replace_or_flags:u32,root_directory:*mut c_void,name_len:u32,n
 const FILE_RENAME_INFO:i32=3;
 const READ_DELETE:u32=0x8000_0000|0x0001_0000;
 const OPEN_REPARSE_POINT:u32=0x0020_0000;
-const MAX_BYTES:u64=64*1024*1024;
+pub(crate) const MAX_BYTES:u64=64*1024*1024;
 fn bad()->std::io::Error{std::io::Error::other("Quarantine precondition failed")}
-fn final_path(f:&File)->std::io::Result<PathBuf>{
+pub(crate) fn final_path(f:&File)->std::io::Result<PathBuf>{
     let mut path=vec![0u16;32768];let n=unsafe{GetFinalPathNameByHandleW(f.as_raw_handle(),path.as_mut_ptr(),path.len() as u32,0)};
     if n==0||n as usize>=path.len(){return Err(bad())}Ok(PathBuf::from(OsString::from_wide(&path[..n as usize])))
 }
 fn file_info(f:&File)->std::io::Result<[u32;13]>{let mut info=[0;13];if unsafe{GetFileInformationByHandle(f.as_raw_handle(),info.as_mut_ptr())}==0{return Err(bad())}Ok(info)}
-fn ntfs(f:&File)->bool{
+pub(crate) fn ntfs(f:&File)->bool{
     let Ok(path)=final_path(f)else{return false};let text=path.to_string_lossy();let bytes=text.as_bytes();if bytes.len()<7||!text.starts_with(r"\\?\")||!bytes[4].is_ascii_alphabetic()||bytes[5]!=b':'||bytes[6]!=b'\\'{return false}
     let drive=[bytes[4] as u16,b':' as u16,b'\\' as u16,0];if unsafe{GetDriveTypeW(drive.as_ptr())}!=3{return false}
     let mut fs=[0u16;32];let mut serial=0u32;let result=unsafe{GetVolumeInformationByHandleW(f.as_raw_handle(),ptr::null_mut(),0,&mut serial,ptr::null_mut(),ptr::null_mut(),fs.as_mut_ptr(),fs.len() as u32)};
     result!=0&&fs[..5]==[78,84,70,83,0]
 }
-fn basename(s:&str)->bool{!s.is_empty()&&s.len()<=200&&!s.starts_with('.')&&!s.ends_with(['.',' '])&&!s.chars().any(|c|c.is_control()||matches!(c,'/'|'\\'|':'|'*'|'?'|'"'|'<'|'>'|'|'))}
-fn open_rename_source(path:&Path)->std::io::Result<File>{
+pub(crate) fn basename(s:&str)->bool{!s.is_empty()&&s.len()<=200&&!s.starts_with('.')&&!s.ends_with(['.',' '])&&!s.chars().any(|c|c.is_control()||matches!(c,'/'|'\\'|':'|'*'|'?'|'"'|'<'|'>'|'|'))}
+pub(crate) fn open_rename_source(path:&Path)->std::io::Result<File>{
     let before=std::fs::symlink_metadata(path)?;if !before.is_file()||before.file_type().is_symlink()||before.file_attributes()&(0x2|0x4|0x400)!=0{return Err(bad())}
     if path.canonicalize()?!=path{return Err(bad())}
     let f=OpenOptions::new().access_mode(READ_DELETE).share_mode(1).custom_flags(OPEN_REPARSE_POINT).open(path)?;
@@ -44,7 +44,7 @@ fn open_rename_source(path:&Path)->std::io::Result<File>{
 /// The actual rename uses the source HANDLE and a checked full destination path under
 /// a held destination-directory HANDLE and held ancestors. Relative RootDirectory form returned Win32 error 87 in the synthetic proof. ReplaceIfExists=FALSE, never fallback to
 /// path rename, copy-delete, Recycle Bin or permanent deletion.
-fn rename_no_replace(f:&File,dest:&File,name:&str)->std::io::Result<()> {
+pub(crate) fn rename_no_replace(f:&File,dest:&File,name:&str)->std::io::Result<()> {
     if !basename(name)||!dest.metadata()?.is_dir()||!ntfs(dest)||!ntfs(f)||file_info(f)?[7]!=file_info(dest)?[7]{return Err(bad())}
     let dest_path=final_path(dest)?;if dest_path.canonicalize()?!=dest_path{return Err(bad())}let full=dest_path.join(name);let name=full.as_os_str().encode_wide().collect::<Vec<_>>();let name_bytes=name.len().checked_mul(2).ok_or_else(bad)?;
     let len=offset_of!(RenameInfo,name).checked_add(name_bytes+2).ok_or_else(bad)?;
@@ -56,9 +56,11 @@ fn rename_no_replace(f:&File,dest:&File,name:&str)->std::io::Result<()> {
     let ok=unsafe{ptr::addr_of_mut!((*p).replace_or_flags).write(0);ptr::addr_of_mut!((*p).root_directory).write(ptr::null_mut());ptr::addr_of_mut!((*p).name_len).write(name_bytes as u32);ptr::copy_nonoverlapping(name.as_ptr(),ptr::addr_of_mut!((*p).name).cast::<u16>(),name.len());SetFileInformationByHandle(f.as_raw_handle(),FILE_RENAME_INFO,p.cast::<c_void>(),len as u32)};
     if ok==0{return Err(std::io::Error::last_os_error())}Ok(())
 }
-fn hash(f:&mut File)->std::io::Result<(u64,String)>{use std::io::{Seek,SeekFrom};f.seek(SeekFrom::Start(0))?;let m=f.metadata()?;if m.len()>MAX_BYTES{return Err(bad())}let mut h=Sha256::new();let mut n=0u64;let mut buf=[0;64*1024];loop{let size=f.read(&mut buf)?;if size==0{break}n+=size as u64;if n>m.len(){return Err(bad())}h.update(&buf[..size]);}if n!=m.len()||m.modified()?!=f.metadata()?.modified()?{return Err(bad())}Ok((n,h.finalize().iter().map(|b|format!("{b:02x}")).collect()))}
+pub(crate) fn hash(f:&mut File)->std::io::Result<(u64,String)>{use std::io::{Seek,SeekFrom};f.seek(SeekFrom::Start(0))?;let m=f.metadata()?;if m.len()>MAX_BYTES{return Err(bad())}let mut h=Sha256::new();let mut n=0u64;let mut buf=[0;64*1024];loop{let size=f.read(&mut buf)?;if size==0{break}n+=size as u64;if n>m.len(){return Err(bad())}h.update(&buf[..size]);}if n!=m.len()||m.modified()?!=f.metadata()?.modified()?{return Err(bad())}Ok((n,h.finalize().iter().map(|b|format!("{b:02x}")).collect()))}
+#[cfg(test)]
 #[derive(Serialize,Deserialize,Debug,PartialEq)]
 struct Intent {source_name:String,quarantine_name:String,size:u64,sha256:String,volume:u32,file_index:[u32;2]}
+#[cfg(test)]
 fn journal(dir:&Path,intent:&Intent)->std::io::Result<()> {
     // In production use one durable intent/operation directory and never reuse
     // an identifier. The intent precedes ANY namespace change. Crash recovery
@@ -66,6 +68,7 @@ fn journal(dir:&Path,intent:&Intent)->std::io::Result<()> {
     let mut f=OpenOptions::new().write(true).create_new(true).share_mode(0).custom_flags(OPEN_REPARSE_POINT).open(dir.join("intent.json"))?;
     let data=serde_json::to_vec(intent).map_err(std::io::Error::other)?;f.write_all(&data)?;f.sync_all()
 }
+#[cfg(test)]
 fn verify(f:&mut File,i:&Intent)->std::io::Result<()> {let info=file_info(f)?;let (size,sha)=hash(f)?;if info[7]!=i.volume||[info[11],info[12]]!=i.file_index||size!=i.size||sha!=i.sha256{return Err(bad())}Ok(())}
 
 #[test]
