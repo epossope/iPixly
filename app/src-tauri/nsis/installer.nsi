@@ -428,6 +428,24 @@ Function ${PREFIX}CheckOptionalInstallFile
   Push 1
 FunctionEnd
 
+Function ${PREFIX}CheckPublicNoticeTargets
+  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\public-notices") i .r8 ?e'
+  Pop $R2
+  ${If} $8 = -1
+    ${If} $R2 != 2
+    ${AndIf} $R2 != 3
+      !insertmacro IPIXLY_REFUSE "Папка лицензий недоступна. Файлы не изменены."
+    ${EndIf}
+    Return
+  ${EndIf}
+  IntOp $R2 $8 & 0x410
+  ${If} $R2 != 0x10
+    !insertmacro IPIXLY_REFUSE "Папка лицензий является ссылкой или не является обычной папкой."
+  ${EndIf}
+  Push "$INSTDIR\public-notices\THIRD_PARTY_LICENSES.txt"
+  Call ${PREFIX}CheckOptionalInstallFile
+  Pop $R1
+FunctionEnd
 Function ${PREFIX}CheckDecoderTargets
   System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\native-decoder") i .r8 ?e'
   Pop $R2
@@ -592,7 +610,16 @@ Function ValidateRegisteredDestination
       !insertmacro IPIXLY_REFUSE "В папке уже есть ipixly.exe. Файлы не изменены."
     ${EndIf}
   ${EndIf}
-  Call CheckDecoderTargets
+  Call CheckPublicNoticeTargets
+  ; The public installer ships only notices. A separately downloaded decoder
+  ; and any neighbouring user files are not installation targets and must not
+  ; block or be modified by a public update. Defensive validation remains for
+  ; an explicit future decoder-bearing build profile.
+  {{#each resources}}
+    !if "{{this.[1]}}" == "native-decoder\libmpv-2.dll"
+      Call CheckDecoderTargets
+    !endif
+  {{/each}}
   ; Prevent PageLeaveReinstall from executing the old uninstall command.
   StrCpy $UpdateMode 1
   ClearErrors
@@ -918,6 +945,7 @@ Var DeepLinkCommand
 
 Section Uninstall
   Call un.CheckInstallAncestors
+  Call un.CheckPublicNoticeTargets
   Call un.CheckDecoderTargets
   Push "$INSTDIR\${MAINBINARYNAME}.exe"
   Call un.CheckOptionalInstallFile
