@@ -11,6 +11,7 @@
     export let discoveryError='';
     export let archiveReady=true;
     export let autoplayLive=true;
+    export let decoderBootstrap='';
     export let active=true;
     const dispatch=createEventDispatcher();
     type UsbFile={path:string;name:string;size:number;modified:number;rel:string;iso:string};
@@ -370,7 +371,7 @@
     </div>
 {/if}
 {#if active && viewerFile}
-    <PhotoViewer name={viewerFile.name} detail={localDate(day(viewerFile))+' · '+byteLabel(viewerFile.size)} image={viewerImage} video={viewerVideo} poster={viewerPoster} busy={viewerBusy} quality={viewerQuality} message={viewerMessage} live={!!viewerCompanion} liveLabel="Live" {playingLive} canPrevious={viewerIndex>0} canNext={viewerIndex>=0&&viewerIndex<filtered.length-1} nativeMedia={viewerVideo&&viewerRequest?{previewRequest:viewerRequest}:null} selectable selected={selected.has(viewerId)}
+    <PhotoViewer {decoderBootstrap} name={viewerFile.name} detail={localDate(day(viewerFile))+' · '+byteLabel(viewerFile.size)} image={viewerImage} video={viewerVideo} poster={viewerPoster} busy={viewerBusy} quality={viewerQuality} message={viewerMessage} live={!!viewerCompanion} liveLabel="Live" {playingLive} canPrevious={viewerIndex>0} canNext={viewerIndex>=0&&viewerIndex<filtered.length-1} nativeMedia={viewerVideo&&viewerRequest?{previewRequest:viewerRequest}:null} selectable selected={selected.has(viewerId)}
         on:close={closeViewer} on:previous={()=>navigate(-1)} on:next={()=>navigate(1)} on:toggle={()=>toggle(viewerId)} on:live={toggleLive} on:mediaerror={mediaError}/>
 {/if}
 <style>

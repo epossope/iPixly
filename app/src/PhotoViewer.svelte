@@ -21,12 +21,22 @@
     export let localActions=false;
     export let hidden=false;
     export let externalPlayback=false;
+    export let retryImage=false;
+    export let decoderBootstrap='';
     export let nativeMedia:{archivePath:string;assetId:number;relPath:string;browseSession?:number|null}|{previewRequest:string}|null=null;
 
     let nativeMode=false,nativeAvailable:boolean|null=null,nativeChecked=false,nativeIdentity='',nativeAttempted=false,nativeSuspended=false;
     let nativeStop:(()=>void)|null=null,manualLiveName='',autoLiveTrial=false,autoLiveFailed=false;
     let decoderMissingConfirmed=false,decoderBusy=false,decoderNotice='',decoderManual=false;
     const decoderZipUrl='https://github.com/mpv-player/mpv/releases/download/v0.42.0/libmpv-v0.42.0-x86_64-w64-mingw32-lgpl.zip';
+    let previousBootstrap='';
+    function onBootstrap(state:string){
+        if(state===previousBootstrap)return;
+        previousBootstrap=state;
+        if(state==='ready'&&nativeMedia&&nativeAvailable!==true&&!disposed)void probeNative();
+    }
+    $: onBootstrap(decoderBootstrap);
+    $: decoderPreparing=decoderBootstrap==='checking'||decoderBootstrap==='downloading';
     async function probeNative(){
         try{
             const result=await Promise.race([
@@ -252,12 +262,15 @@
             <input class="volume" type="range" aria-label="Громкость" min="0" max="100" step="1" bind:value={browserVolume} style={'--progress:'+browserVolume+'%'} disabled={!browserReady} on:pointerdown={()=>browserVolumeDragging=true} on:pointercancel={()=>browserVolumeDragging=false} on:change={browserSetVolume}/>
         </div>
     {/if}
-    {#if !nativeMode&&(autoLiveFailed||externalPlayback||(!video&&!image&&!poster&&message&&!busy)||nativeMedia&&decoderMissingConfirmed&&nativeAvailable===false)}
+    {#if !nativeMode&&(autoLiveFailed||externalPlayback||retryImage||nativeMedia&&decoderBootstrap==='downloading'||(!video&&!image&&!poster&&message&&!busy)||nativeMedia&&decoderMissingConfirmed&&nativeAvailable===false&&!decoderPreparing)}
         <footer class="viewer-footer">
+            {#if nativeMedia&&decoderBootstrap==='downloading'}<span role="status" class="viewer-message">Подготавливаем воспроизведение видео…</span>{/if}
+            {#if retryImage}<button type="button" class="compact-play" on:click={()=>dispatch('retry')}>Повторить</button>{/if}
             {#if autoLiveFailed&&nativeMedia&&nativeAvailable===true&&!nativeSuspended}<button type="button" class="embedded-play compact-play" on:click={resumeNative}>▶ Воспроизвести</button>{/if}
             {#if autoLiveFailed&&nativeAvailable!==true}<button type="button" class="compact-play" on:click={()=>{autoLiveFailed=false;autoLiveTrial=false;dispatch('mediaerror')}}>Воспроизвести совместимое видео</button>{/if}
+            {#if externalPlayback&&nativeAvailable===true}<button type="button" class="compact-play" on:click={resumeNative}>Повторить встроенное воспроизведение</button>{/if}
             {#if externalPlayback}<button type="button" class="compact-play" on:click={()=>dispatch('external')}>Открыть во внешнем плеере</button>{/if}
-            {#if nativeMedia&&decoderMissingConfirmed&&nativeAvailable===false}
+            {#if nativeMedia&&decoderMissingConfirmed&&nativeAvailable===false&&!decoderPreparing}
                 <div class="decoder-install" aria-label="Необязательный видеодекодер">
                     <button type="button" class="compact-play decoder-action" disabled={decoderBusy} aria-busy={decoderBusy} on:click={()=>provisionDecoder(false)}>{decoderBusy?'Установка…':'Установить видеодекодер'}</button>
                     <button type="button" class="decoder-manual" disabled={decoderBusy} aria-expanded={decoderManual} on:click={()=>decoderManual=!decoderManual}>Из ZIP</button>
@@ -270,7 +283,7 @@
                     {/if}
                 </div>
             {/if}
-            {#if message&&!busy&&!video&&!image&&!poster}<span class="viewer-message" role="status">{message}</span>{/if}
+            {#if message&&!busy&&!video&&(!image&&!poster||retryImage)}<span class="viewer-message" role="status">{message}</span>{/if}
         </footer>
     {/if}
 </div>

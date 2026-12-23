@@ -93,7 +93,7 @@
     }
     function contextAction({id,action}:{id:string;action:string}){
         const i=byId.get(id);if(!i)return;
-        if(action==='open')dispatch('open',{item:i,siblings:tiles.map(t=>byId.get(t.id))});
+        if(action==='open')dispatch('open',{item:{...i,preview:thumbs[id]??null},siblings:tiles.map(t=>({...byId.get(t.id),preview:thumbs[t.id]??null}))});
         else if(i.asset_id<0&&i.localsend_recoverable&&action==='register'&&!registerBusy)dispatch('register',i);
         else if(i.asset_id>0&&action==='select'){selectMode=true;toggle(id)}
         else if(i.asset_id>0&&(action==='favorite'||action==='hide'))dispatch(action,i);
@@ -120,7 +120,7 @@
     </header>
     {#if browseStatus&&!browseStatus.done}<p class="browse-status" role="status">Читаем папку… {browseStatus.found.toLocaleString('ru-RU')} найдено</p>{:else if browseStatus?.limited}<p class="browse-status">Показана найденная часть папки. Для более подробного просмотра выберите вложенную папку.</p>{/if}
     {#if tiles.length}
-        {#key filter}<VirtualPhotoGrid items={tiles} {thumbs} {density}  {selected} {selectMode} selectable={selectMode} disabled={selectionBusy} on:toggle={e=>toggle(e.detail)} on:range={e=>range(e.detail)} on:broken={e=>brokenThumb(e.detail)} on:open={e=>dispatch('open',{item:byId.get(e.detail),siblings:tiles.map(t=>byId.get(t.id))})} {contextActions} on:context={e=>contextAction(e.detail)} on:favorite={e=>{const i=byId.get(e.detail);if(i?.asset_id>0)dispatch('favorite',i)}}/>{/key}
+        {#key filter}<VirtualPhotoGrid items={tiles} {thumbs} {density}  {selected} {selectMode} selectable={selectMode} disabled={selectionBusy} on:toggle={e=>toggle(e.detail)} on:range={e=>range(e.detail)} on:broken={e=>brokenThumb(e.detail)} on:open={e=>dispatch('open',{item:byId.has(e.detail)?{...byId.get(e.detail),preview:thumbs[e.detail]??null}:null,siblings:tiles.map(t=>({...byId.get(t.id),preview:thumbs[t.id]??null}))})} {contextActions} on:context={e=>contextAction(e.detail)} on:favorite={e=>{const i=byId.get(e.detail);if(i?.asset_id>0)dispatch('favorite',i)}}/>{/key}
     {:else}
         <div class="empty"><span>▧</span><h2>{browseStatus&&!browseStatus.done?"Ищем фото и видео…":"Пока нет объектов"}</h2><p>Выберите другой фильтр или импортируйте фото и видео в архив.</p></div>
     {/if}

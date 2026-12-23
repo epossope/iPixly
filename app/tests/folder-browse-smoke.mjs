@@ -51,12 +51,25 @@ try{
  await wait("window.__mock.thumbs.some(t=>t.entries.some(e=>e.asset_id===-3))");
  await wait("document.querySelector('.photo-open[title=\"NEW.JPG\"] img')?.naturalWidth>0");
  assert(await ev("!document.querySelector('.photo-open[title=\"OLD.JPG\"]')&&!document.querySelector('.photo-open[title=\"NEW.JPG\"]').parentElement.querySelector('.photo-check')"));
- await ev("document.querySelector('.photo-open[title=\"NEW.JPG\"]').click()");
+ await ev("window.__mock.emit('decoder:bootstrap','downloading')");
+ await wait("document.querySelector('.decoder-bootstrap')");
+ await ev("window.__mock.failFull=1;document.querySelector('.photo-open[title=\"NEW.JPG\"]').click()");
  await wait("document.querySelector('.photo-viewer .viewer-stage img')?.naturalWidth>0");
  assert(await ev("!document.querySelector('.photo-viewer [aria-label=Избранное]')&&!document.querySelector('.photo-viewer [aria-label=Скрыть]')"));
  assert(await ev("window.__mock.thumbs.some(t=>t.size===1600&&t.archive==='F:/synthetic-after'&&t.entries[0].asset_id===-1&&t.entries[0].browse_session===2)"));
+ await wait("window.__mock.thumbs.filter(t=>t.size===1600&&t.entries[0].asset_id===-1).length>=2");
+ await wait("!document.querySelector('.photo-viewer .viewer-loading')");
+ await ev("document.querySelector('.viewer-back').click()");
+ await wait("!document.querySelector('.photo-viewer')");
+ await ev("document.querySelector('.photo-open[title=\"LATER.MOV\"]').click()");
+ await wait("window.__mock.lastVideo?.assetId===-2&&window.__mock.lastVideo.browseSession===2");
+ await wait("document.querySelector('.photo-viewer video')?.videoWidth>0");
+ assert(await ev("!document.querySelector('.decoder-install')"),'No manual decoder prompt during bootstrap');
+ assert.equal(await ev("window.__mock.calls.provision_official_decoder??0"),0);
+ await ev("window.__mock.emit('decoder:bootstrap','ready')");
+ await wait("!document.querySelector('.decoder-bootstrap')");
  assert(await ev("!window.__mock.calls.recover_archive&&!window.__mock.calls.reindex_live_page&&!window.__mock.calls.import_folder"));
  assert.equal(await ev("window.__mock.calls.set_archive"),1);
  assert.equal(errors.length,0);
- console.log('PASS progressive folders, no restart/recovery/hash, late old response discarded, read-only thumbnail/viewer exact browse session; zero JS exceptions');
+ console.log('PASS progressive folders, no restart/recovery/hash, late old response discarded, read-only thumbnail retry and decoded video with exact browse session; zero JS exceptions');
 }finally{if(ws)ws.close();chrome.kill();server.close()}

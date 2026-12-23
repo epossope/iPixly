@@ -5,7 +5,7 @@ function fresh(id,rel,kind='photo'){return {...old,asset_id:id,asset_uuid:'fresh
 const newer=[{...fresh(-1,'Phone2/NEW.JPG'),taken_at_utc:'2026-12-23T11:00:00Z'},{...fresh(-2,'Videos/LATER.MOV','video'),taken_at_utc:'2026-12-23T09:00:00Z'},{...fresh(-3,'Phone2/ZZZ_NEWEST.JPG'),taken_at_utc:'2026-12-23T20:00:00Z'}];
 const config=()=>({archive:m.active,metadata_path:'F:/synthetic-meta',install_path:'F:/synthetic-install',free_bytes:1e9,room:1e9,paused:false});
 const thumb='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128"><rect width="128" height="128" fill="#4c90b4"/><path d="M0 100L32 50 70 95 100 60 128 100V128H0Z" fill="#a9dbc7"/></svg>');
-let callback=0;
+let callback=0;const callbacks=new Map(),eventHandlers=new Map();m.emit=(event,payload)=>callbacks.get(eventHandlers.get(event))?.({event,payload,id:1});
 const invoke=async(cmd,args={})=>{m.calls[cmd]=(m.calls[cmd]||0)+1;switch(cmd){
   case 'get_config':return config();
   case 'get_jobs':return [];
@@ -14,7 +14,7 @@ const invoke=async(cmd,args={})=>{m.calls[cmd]=(m.calls[cmd]||0)+1;switch(cmd){
   case 'usb_devices':return [];
   case 'localsend_status':return {active:false,starting:false,offer:null};
   case 'plugin:window|is_maximized':return false;
-  case 'plugin:event|listen':return ++callback;
+  case 'plugin:event|listen':eventHandlers.set(args.event,args.handler);return ++callback;
   case 'plugin:event|unlisten':return;
   case 'pick_folder':return 'F:/synthetic-after';
   case 'set_archive':m.active=args.path;m.session=2;m.revision=1;return config();
@@ -26,10 +26,13 @@ const invoke=async(cmd,args={})=>{m.calls[cmd]=(m.calls[cmd]||0)+1;switch(cmd){
   }
   case 'archive_thumbnails':m.thumbs.push({archive:args.archivePath,entries:args.entries,size:args.size});
      for(const e of args.entries)if(e.asset_id<0&&(e.browse_session!==2||args.archivePath!=='F:/synthetic-after'))throw Error('Missing current browse grant');
+          if(args.size===1600&&m.failFull){m.failFull--;throw Error('thumbnail service busy')}
      return args.entries.map(()=>thumb);
   case 'refresh_folder_browse':return;
+  case 'native_video_available':return false;
+  case 'archive_video_open':m.lastVideo=args;if(args.assetId!==-2||args.browseSession!==2||args.archivePath!==m.active||args.relPath!=='Videos/LATER.MOV')throw Error('Wrong browse video grant');return {kind:'video',path:'/codec-test/h264.mp4',quality:'compatible',data:null,message:null,companion:null};
   case 'archive_video_close':return;
   default:throw Error('Mock missing '+cmd);
 }};
-window.__TAURI_INTERNALS__={invoke,convertFileSrc:p=>p,transformCallback:fn=>++callback,unregisterCallback:id=>{},metadata:{currentWindow:{label:'main'},currentWebview:{label:'main'}}};
+window.__TAURI_INTERNALS__={invoke,convertFileSrc:p=>p,transformCallback:fn=>{const id=++callback;callbacks.set(id,fn);return id},unregisterCallback:id=>{},metadata:{currentWindow:{label:'main'},currentWebview:{label:'main'}}};
 window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener:()=>{}};

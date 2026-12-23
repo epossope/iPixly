@@ -18,6 +18,8 @@
     import {RateSampler,pendingCount,queueCanCancel,queueChromeVisible,queueActionFor,type QueueAction,type QueueSummary,type Preparation,type QueueRate,type QueueJob} from './queueStatus';
     import { localDate,archiveDay,sortArchiveItems } from './photoLayout';
     import { invoke, convertFileSrc } from '@tauri-apps/api/core';
+    import { listen } from '@tauri-apps/api/event';
+    let decoderBootstrap='';
 
     type Item = {
         asset_id: number;
@@ -32,7 +34,7 @@
         abs_path: string;
         size: number;
         sha256: string;
-        verified_import?:boolean;available?:boolean;browse_session?:number|null;localsend_recoverable?:boolean;
+        preview?:string|null;verified_import?:boolean;available?:boolean;browse_session?:number|null;localsend_recoverable?:boolean;
         live_companion_asset_id?:number|null;
         live_companion_rel_path?:string|null;
         live_is_motion?:boolean;
@@ -426,7 +428,7 @@
         }
     }
     let localImage:string|null=null,localVideo:string|null=null,localPoster:string|null=null,localQuality='',localMessage='',localBusy=false;
-    let localPreviewTicket=0,localLive=false,localPlaybackFailed=false;
+    let localPreviewTicket=0,localLive=false,localPlaybackFailed=false,localPreviewFallback:string|null=null;
     const autoplayLive=true;
     let liveReindexRunning=false,liveReindexCancel=false,liveReindexStatus='';
     async function reindexLive(){
@@ -486,6 +488,7 @@
     }
     function openViewer(i:Item,siblings?:Item[]):void{
         if(!i)return;
+        if(archiveSwitching||!config?.archive)return;
         viewerItem=i;localViewerQueue=siblings??null;localLive=false;localPoster=null;localMessage='';
         const companion=findLocalCompanion(i,items);
         if(autoplayLive&&companion&&i.live_companion_asset_id!=null&&i.live_companion_rel_path){localLive=true;localPoster=null;void loadLocal(companion);if(!localPoster)void fetchLivePoster(i,localPreviewTicket)}
@@ -503,24 +506,34 @@
         }
     }
     function closeViewer(): void {
-        localPreviewTicket++;closeLocalVideoRequest();viewerItem=null;localViewerQueue=null;localImage=null;localVideo=null;localPoster=null;localLive=false;localBusy=false;
+        localPreviewTicket++;closeLocalVideoRequest();viewerItem=null;localViewerQueue=null;localImage=null;localVideo=null;localPoster=null;localPreviewFallback=null;localLive=false;localBusy=false;
     }
     async function loadLocal(i:Item){
-        const ticket=++localPreviewTicket;
+        const ticket=++localPreviewTicket,archivePath=config?.archive;
         closeLocalVideoRequest();localCompatTried=false;localPlaybackFailed=false;
+        localPreviewFallback=i.preview??null;
         localImage=null;localVideo=null;localQuality='';localMessage='';localBusy=false;
-        if(!available(i)){localMessage='Оригинал отсутствует в папке архива.';return}
-        if(isVideo(i)){localBusy=true;localMessage='Открываем видео…';return}
-
-        if(!config?.archive)return;
+        if(!available(i)){localMessage='Файл недоступен в выбранной папке.';return}
+        if(isVideo(i)){if(!localLive)localPoster=localPreviewFallback;localBusy=true;localMessage='Открываем видео…';return}
+        if(!archivePath)return;
+        localImage=localPreviewFallback;
+        localQuality=localImage?'Предпросмотр':'';
         localBusy=true;
+        const current=()=>ticket===localPreviewTicket&&config?.archive===archivePath&&!archiveSwitching;
+        // A thumbnail already on screen remains useful while higher resolution
+        // competes with background window thumbnail generation.
         try{
-            const r=await invoke<(string|null)[]>('archive_thumbnails',{archivePath:config.archive,entries:[thumbEntry(i)],size:1600});
-            if(ticket!==localPreviewTicket)return;
-            localImage=r[0]??null;localQuality=localImage?'Предпросмотр':'';
-            if(!localImage)localMessage='Не удалось открыть изображение. Оригинал сохранён в архиве.';
-        }catch{if(ticket===localPreviewTicket)localMessage='Предпросмотр недоступен. Оригинал сохранён в архиве.'}
-        finally{if(ticket===localPreviewTicket)localBusy=false}
+            for(let attempt=0;attempt<3&&current();attempt++){
+                try{
+                    const r=await invoke<(string|null)[]>('archive_thumbnails',{archivePath,entries:[thumbEntry(i)],size:1600});
+                    if(!current())return;
+                    if(r[0]){localImage=r[0];localQuality='Предпросмотр';localMessage='';return}
+                }catch{/* A busy worker or interrupted decode may recover. */}
+                if(attempt<2)await new Promise(resolve=>setTimeout(resolve,attempt===0?400:1000));
+            }
+            if(!current())return;
+            localMessage=localImage?'Показана миниатюра: полноразмерный предпросмотр недоступен.':'Не удалось открыть изображение. Проверьте доступ к файлу и повторите.';
+        }finally{if(current())localBusy=false}
     }
     async function prepareNativeVideo(_item:Item,ticket:number){
         if(!config?.archive||ticket!==localPreviewTicket)return;
@@ -548,6 +561,10 @@
     function navigateLocal(delta:number){const item=viewerList[localViewerIndex+delta];if(item)openViewer(item,viewerList)}
     function toggleLocalLive(){if(!viewerItem||!localCompanion)return;if(localLive){localLive=false;void loadLocal(viewerItem)}else{localLive=true;localPoster=localImage;void loadLocal(localCompanion)}}
     async function localMediaError(){
+        if(localQuality==='Предпросмотр'&&localPreviewFallback&&localImage!==localPreviewFallback&&!localLive){
+            localImage=localPreviewFallback;localPreviewFallback=null;localBusy=false;
+            localMessage='Показана миниатюра: не удалось открыть изображение в полном размере.';return;
+        }
         localImage=null;localVideo=null;if(!localLive)localPoster=null;
         if(localQuality==='Предпросмотр'||!viewerItem||!config?.archive){localQuality='';localMessage='Не удалось открыть формат. Оригинал сохранён.';return}
         const item=localLive&&localCompanion?localCompanion:viewerItem;
@@ -584,10 +601,14 @@
             catch(e){error=String(e);}
         })();
         void discoverUsb();
+        let unlistenDecoder:(()=>void)|undefined,decoderDisposed=false;
+        void listen<string>('decoder:bootstrap',event=>{
+            if(!decoderDisposed&&['checking','downloading','ready','unavailable'].includes(event.payload))decoderBootstrap=event.payload;
+        }).then(stop=>{if(decoderDisposed)stop();else unlistenDecoder=stop}).catch(()=>{});
         const timer=setInterval(pollImport,1000);
         const browseTimer=setInterval(pollBrowse,450);void pollBrowse();
         const usbTimer=setInterval(discoverUsb,4500);
-        return ()=>{usbDisposed=true;closeLocalVideoRequest();clearInterval(timer);clearInterval(browseTimer);clearInterval(usbTimer);clearTimeout(discoveryGraceTimer);clearTimeout(searchTimer);};
+        return ()=>{decoderDisposed=true;unlistenDecoder?.();usbDisposed=true;closeLocalVideoRequest();clearInterval(timer);clearInterval(browseTimer);clearInterval(usbTimer);clearTimeout(discoveryGraceTimer);clearTimeout(searchTimer);};
     });
 </script>
 
@@ -659,6 +680,7 @@
     </aside>
 
     <main class="main">
+        {#if decoderBootstrap==='downloading'}<div class="decoder-bootstrap" role="status">Подготавливаем воспроизведение видео…</div>{/if}
 
         {#if error}
             <p class="error-text">{error}</p>
@@ -669,7 +691,7 @@
             {#if config?.archive}
                 {#key config.archive}
                     <section class="persistent-usb" hidden={section!=='usb'} aria-hidden={section!=='usb'}>
-                        <UsbGallery active={section==='usb'} devices={usbDevices} discovering={deviceSearchBusy||discoveryGrace} discoveryError={deviceSearchError} archiveReady={!!config.archive} {autoplayLive} on:discover={discoverUsb} on:queued={usbQueued} on:busy={e=>usbImporting=e.detail} on:preparing={e=>preparation=e.detail}/>
+                        <UsbGallery active={section==='usb'} devices={usbDevices} discovering={deviceSearchBusy||discoveryGrace} discoveryError={deviceSearchError} archiveReady={!!config.archive} {autoplayLive} {decoderBootstrap} on:discover={discoverUsb} on:queued={usbQueued} on:busy={e=>usbImporting=e.detail} on:preparing={e=>preparation=e.detail}/>
                     </section>
                 {/key}
             {/if}
@@ -705,8 +727,8 @@
                     </div>
                     <div class="storage-card action-card">
                         <h3>Проверка и восстановление</h3>
-                        <p>Проверить импортированные оригиналы и при необходимости восстановить каталог.</p>
-                        <button class="btn" on:click={()=>section='recovery'} disabled={!config?.archive}>Проверить архив…</button>
+                        <p>Обновить список файлов или восстановить каталог по необходимости.</p>
+                        <button class="btn" on:click={()=>section='recovery'} disabled={!config?.archive}>Обслуживание архива…</button>
                     </div>
                     </div>
                 </section>
@@ -720,7 +742,7 @@
                     <button class="btn primary" on:click={chooseArchive} disabled={usbImporting||importing}>Выбрать архив…</button>
                 </div>
             {:else if section === 'recovery'}
-                {#key config.archive}<RecoveryPanel archivePath={config.archive} on:done={refresh}/>{/key}
+                {#key config.archive}<RecoveryPanel archivePath={config.archive} on:done={refresh} on:browse={()=>{section='library';void refreshLibrary()}}/>{/key}
             {:else if section === 'cleanup'}
                 <button class="btn" on:click={()=>{section='library';void refreshLibrary()}} aria-label="Назад в медиатеку">‹ Медиатека</button>
                 {#key config.archive}<CleanupPanel archive={config.archive} on:open={e=>openCleanupItem(e.detail)}/>{/key}
@@ -743,7 +765,7 @@
         live={!!localCompanion} playingLive={localLive} canPrevious={localViewerIndex>0} canNext={localViewerIndex>=0&&localViewerIndex<viewerList.length-1}
         externalPlayback={localPlaybackFailed&&!localBusy&&!!(localLive?localCompanion&&isVideo(localCompanion):isVideo(viewerItem))} {nativeMedia} on:nativeenter={enterNativePane} on:nativeexit={e=>leaveNativePane(e.detail)} on:external={openExternalVideo} localActions={viewerItem.asset_id>0} favorite={viewerItem.favorite} hidden={viewerItem.hidden} on:close={closeViewer}
         on:previous={()=>navigateLocal(-1)} on:next={()=>navigateLocal(1)} on:favorite={()=>viewerItem&&viewerItem.asset_id>0&&toggleFav(viewerItem)}
-        on:hide={()=>viewerItem&&viewerItem.asset_id>0&&toggleHide(viewerItem)} on:live={toggleLocalLive} on:mediaerror={localMediaError}/>
+        on:hide={()=>viewerItem&&viewerItem.asset_id>0&&toggleHide(viewerItem)} on:live={toggleLocalLive} on:mediaerror={localMediaError} {decoderBootstrap} retryImage={!localBusy&&!nativeMedia&&!!localMessage} on:retry={()=>viewerItem&&loadLocal(viewerItem)}/>
 {/if}
 {#if toast}
     <div class="toast">{toast}</div>
@@ -777,6 +799,7 @@
     </div>
 </dialog>
 <style>
+.decoder-bootstrap{padding:5px 12px;color:var(--text-secondary);font-size:11px;flex:none;border-bottom:1px solid var(--border)}
 .storage-settings{max-width:1120px;margin:0 auto;padding:12px 14px}
 .storage-settings h2{font-size:18px;font-weight:650;margin:0 0 9px}
 .settings-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,285px),1fr));gap:8px}.storage-card{min-width:0;padding:10px 11px;margin:0;border-radius:13px;background:var(--bg-secondary);border:1px solid var(--border)}
