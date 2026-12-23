@@ -7,6 +7,7 @@
     export let section='library';
     export let items:any[]=[];
     export let query="";
+    export let decoderBootstrap='';
     export let browseStatus:{found:number;examined:number;skipped:number;done:boolean;limited:boolean;revision:number}|null=null;
     const dispatch=createEventDispatcher();
     let density=152,filter='all',thumbs:Record<string,string|null>={},wanted:string[]=[],busy=false,closed=false;
@@ -99,6 +100,8 @@
         else if(i.asset_id>0&&(action==='favorite'||action==='hide'))dispatch(action,i);
     }
     function selectFilter(f:string){filter=f;clearSelection()}
+    function retryAfterDecoder(){for(const [id,value] of cache){if(value===null)cache.delete(id)}retry.clear();thumbs=Object.fromEntries(cache);schedule();}
+    $: if(decoderBootstrap==='ready')retryAfterDecoder();
     function brokenThumb(id:string){retry.delete(id);cache.set(id,null);thumbs=Object.fromEntries(cache)}
     onDestroy(()=>{closed=true;clearTimeout(timer);cache.clear();retry.clear();directUsed.clear();thumbs={}})
 </script>

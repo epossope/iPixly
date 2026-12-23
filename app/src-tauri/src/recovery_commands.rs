@@ -23,6 +23,9 @@ use tauri_plugin_dialog::DialogExt;
 #[derive(Default, Debug, Serialize)]
 pub struct RecoveryReport {
     pub scanned: usize,
+    pub quick_matched: usize,
+    pub hashed: usize,
+    pub full_verify: bool,
     pub imported_missing: bool,
     pub skipped_non_media: usize,
     pub indexed: usize,
@@ -130,6 +133,15 @@ pub(crate) fn checked_handle(path: &Path, dir: bool) -> std::io::Result<File> {
     }
     Ok(f)
 }
+fn relative_path(root: &Path, path: &Path) -> std::io::Result<String> {
+    Ok(path.strip_prefix(root)
+        .map_err(|_| std::io::Error::other("invalid archive path"))?
+        .iter()
+        .map(|p| p.to_str().ok_or(std::io::Error::other("invalid archive path")))
+        .collect::<std::io::Result<Vec<_>>>()?
+        .join("/"))
+}
+type KnownPaths = std::collections::HashMap<String, std::collections::BTreeSet<u64>>;
 fn scan_one(root: &Path, path: &Path, stop: &AtomicBool) -> std::io::Result<RecoveredOriginal> {
     let mut f = checked_handle(path, false)?;
     let before = f.metadata()?;
@@ -163,17 +175,7 @@ fn scan_one(root: &Path, path: &Path, stop: &AtomicBool) -> std::io::Result<Reco
     {
         return Err(std::io::Error::other("archive file changed"));
     }
-    let path_rel = path
-        .strip_prefix(root)
-        .map_err(|_| std::io::Error::other("invalid archive path"))?;
-    let rel_path = path_rel
-        .iter()
-        .map(|p| {
-            p.to_str()
-                .ok_or(std::io::Error::other("invalid archive path"))
-        })
-        .collect::<std::io::Result<Vec<_>>>()?
-        .join("/");
+    let rel_path = relative_path(root,path)?;
     Ok(RecoveredOriginal {
         rel_path,
         size: count,
@@ -192,6 +194,7 @@ fn walk(
     stop: &AtomicBool,
     report: &mut RecoveryReport,
     rows: &mut Vec<RecoveredOriginal>,
+    known: Option<&KnownPaths>,
 ) -> Result<(), String> {
     if stop.load(Ordering::Acquire) {
         return Err("Архив закрыт".into());
@@ -237,15 +240,25 @@ fn walk(
             }
         };
         if m.is_dir() {
-            walk(root, &p, depth + 1, stop, report, rows)?;
+            walk(root, &p, depth + 1, stop, report, rows, known)?;
         } else if ordinary(&p, false) {
             if !is_media(&p) {
                 report.skipped_non_media += 1;
                 continue;
             }
             report.scanned += 1;
+            // Quick recovery compares registered paths/sizes without claiming
+            // byte integrity. Unknown originals still require SHA-256.
+            if let Some(sizes)=known.and_then(|k|relative_path(root,&p).ok().and_then(|rel|k.get(&rel))){
+                match checked_handle(&p,false).and_then(|f|f.metadata()){
+                    Ok(m) if m.len()>0 && sizes.len()==1 && sizes.contains(&m.len()) => report.quick_matched+=1,
+                    Ok(_) => report.conflicts+=1,
+                    Err(_) => report.unreadable+=1,
+                }
+                continue;
+            }
             match scan_one(root, &p, stop) {
-                Ok(row) => rows.push(row),
+                Ok(row) => {report.hashed+=1;rows.push(row)},
                 Err(_) => report.unreadable += 1,
             }
         } else {
@@ -254,13 +267,20 @@ fn walk(
     }
     Ok(())
 }
-fn repair(root: &Path, catalog: &mut Catalog, stop: &AtomicBool) -> Result<RecoveryReport, String> {
-    let mut report = RecoveryReport::default();
+fn repair_mode(root: &Path, catalog: &mut Catalog, stop: &AtomicBool, full_verify:bool) -> Result<RecoveryReport, String> {
+    let mut report = RecoveryReport { full_verify, ..Default::default() };
     let mut rows = Vec::new();
+    let known=if full_verify{None}else{
+        let mut paths=KnownPaths::new();
+        for r in catalog.all_resources().map_err(|_|"Каталог недоступен")?{
+            paths.entry(r.rel_path).or_default().insert(r.size);
+        }
+        Some(paths)
+    };
     let _root_hold = checked_handle(root, true).map_err(|_| "Небезопасная папка архива")?;
     let imported = root.join("imported");
     match std::fs::symlink_metadata(&imported) {
-        Ok(_) => walk(root, &imported, 0, stop, &mut report, &mut rows)?,
+        Ok(_) => walk(root, &imported, 0, stop, &mut report, &mut rows, known.as_ref())?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             report.imported_missing = true;
             return Ok(report);
@@ -276,8 +296,12 @@ fn repair(root: &Path, catalog: &mut Catalog, stop: &AtomicBool) -> Result<Recov
     report.indexed = c.indexed;
     report.already_indexed = c.already_indexed;
     report.duplicates = c.duplicates;
-    report.conflicts = c.conflicts;
+    report.conflicts += c.conflicts;
     Ok(report)
+}
+#[cfg(test)]
+fn repair(root: &Path, catalog:&mut Catalog, stop:&AtomicBool)->Result<RecoveryReport,String>{
+    repair_mode(root,catalog,stop,true)
 }
 fn authorized(
     state: &Mutex<AppState>,
@@ -293,11 +317,12 @@ fn authorized(
         guard.importer.clone().ok_or("Очередь недоступна")?,
     ))
 }
-fn run_selected(
+fn run_selected_mode(
     root: PathBuf,
     meta: PathBuf,
     worker: Arc<ImporterHandle>,
     selected: PathBuf,
+    full_verify: bool,
 ) -> Result<RecoveryReport, String> {
     if selected.canonicalize().ok().as_ref() != Some(&root) || !ordinary(&root, true) {
         return Err("Выберите именно активную папку архива iPixly".into());
@@ -323,7 +348,11 @@ fn run_selected(
     }
     let mut catalog = Catalog::open(&meta.join("catalog.db"))
         .map_err(|_| "Каталог не читается. Повреждённый каталог не заменён.")?;
-    repair(&root, &mut catalog, &worker.stop)
+    repair_mode(&root, &mut catalog, &worker.stop, full_verify)
+}
+#[cfg(test)]
+fn run_selected(root:PathBuf,meta:PathBuf,worker:Arc<ImporterHandle>,selected:PathBuf)->Result<RecoveryReport,String>{
+    run_selected_mode(root,meta,worker,selected,true)
 }
 /// A separate native folder picker is confirmation: callers cannot supply
 /// a new root as a string. A saved/auto-opened archive also needs this picker.
@@ -332,6 +361,7 @@ pub async fn recover_archive(
     app: AppHandle,
     state: State<'_, Mutex<AppState>>,
     archive_path: String,
+    full_verify: Option<bool>,
 ) -> Result<Option<RecoveryReport>, String> {
     let (root, worker) = authorized(&state, &archive_path)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -346,8 +376,8 @@ pub async fn recover_archive(
         let selected = folder
             .into_path()
             .map_err(|_| "Не удалось выбрать папку архива")?;
-        // Revalidate after modal picker. Hold AppState until the operation
-        // finishes; set_archive cannot switch roots mid-scan/transaction.
+        // Revalidate after modal picker. The worker gate protects the transaction
+        // while AppState is released so gallery navigation stays responsive.
         let current = app.state::<Mutex<AppState>>();
         let guard = current.lock().map_err(|_| "Архив недоступен")?;
         if guard.archive.as_ref().is_none_or(|a| a.root != root)
@@ -358,9 +388,9 @@ pub async fn recover_archive(
         {
             return Err("Активный архив изменён".into());
         }
-        let meta=guard.archive.as_ref().unwrap().meta.clone(); let result = run_selected(root, meta, worker, selected).map(Some);
+        let meta=guard.archive.as_ref().unwrap().meta.clone();
         drop(guard);
-        result
+        run_selected_mode(root,meta,worker,selected,full_verify.unwrap_or(false)).map(Some)
     })
     .await
     .map_err(|_| "Восстановление прервано")?
@@ -414,6 +444,22 @@ mod tests {
             (0, 2, 1)
         );
         assert_eq!(c.library().unwrap(), items);
+    }
+    #[test]
+    fn quick_recovery_hashes_only_new_files_and_keeps_full_check_explicit() {
+        let (_d,r,mut c)=root();
+        let old=r.join("imported/2020-01/a.jpg");
+        std::fs::write(&old,b"alpha").unwrap();
+        let stop=AtomicBool::new(false);
+        assert_eq!(repair_mode(&r,&mut c,&stop,false).unwrap().hashed,1);
+        std::fs::write(&old,b"omega").unwrap(); // same size, different contents
+        std::fs::write(r.join("imported/2020-01/b.jpg"),b"new").unwrap();
+        let quick=repair_mode(&r,&mut c,&stop,false).unwrap();
+        assert_eq!((quick.quick_matched,quick.hashed,quick.indexed,quick.conflicts),(1,1,1,0));
+        assert!(!quick.full_verify);
+        let full=repair_mode(&r,&mut c,&stop,true).unwrap();
+        assert_eq!((full.quick_matched,full.hashed,full.conflicts),(0,2,1));
+        assert!(full.full_verify);
     }
     #[test]
     fn ignores_hardlink_alias_and_unreadable_zero_file() {

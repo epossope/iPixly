@@ -1,5 +1,5 @@
-iPixly 0.2.2 - third-party licensing and source notices
-Windows x86_64 dependency inventory from the locked normal/build Cargo tree, includes build tools conservatively. This public package does not distribute libmpv/FFmpeg. Users may explicitly obtain the upstream decoder directly. Microsoft WebView2 Runtime is a separate system component: https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution and https://learn.microsoft.com/en-us/microsoft-edge/webview2/how-to/static
+iPixly 0.2.4 - third-party licensing and source notices
+Windows x86_64 dependency inventory from the locked normal/build Cargo tree, includes build tools conservatively. This public package does not distribute libmpv/FFmpeg. The application may retrieve the pinned upstream decoder directly on first launch; no decoder binary is included in this package. Microsoft WebView2 Runtime is a separate system component: https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution and https://learn.microsoft.com/en-us/microsoft-edge/webview2/how-to/static
 ---- iPixly project MIT ----
 MIT License
 

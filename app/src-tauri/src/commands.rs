@@ -117,6 +117,7 @@ pub fn set_archive(
         Some(w.gate.try_lock().map_err(|_|"Дождитесь окончания текущего файла или поставьте очередь на паузу")?)
     }else{None};
     if let (Some(w),Some(old))=(&old_worker,&guard.archive){
+        if w.resetting.load(Ordering::Acquire)||old.jobs.cancellation_requested().map_err(|e|e.to_string())?{return Err("Дождитесь завершения сброса очереди".into())}
         let summary=old.jobs.queue_summary().map_err(|e|e.to_string())?;
         if summary.copying>0||summary.verifying>0||(!w.paused.load(Ordering::Acquire)&&old.jobs.folder_pending().map_err(|e|e.to_string())?>0){
             return Err("Импорт выполняется. Поставьте очередь на паузу перед сменой архива.".into())
@@ -124,19 +125,19 @@ pub fn set_archive(
     }
     let config=prepare_config_layout(&app)?;
     let archive=open_install_archive(&app,selected)?;
-    // Selecting an existing archive must not silently resume its old jobs.
-    if archive.jobs.folder_pending().map_err(|e|e.to_string())?>0{archive.jobs.park_folder().map_err(|e|e.to_string())?}
+    // Parking happens after the new worker acquires its exclusive OS lease.
     config.commit()?;
-    let dto=config_of(Some(&archive));
-    let worker=crate::importer::spawn_importer_at(
+    let mut dto=config_of(Some(&archive));
+    let worker=crate::importer::spawn_parked_importer_at(
         {let app=app.clone();move|p|{let _=app.emit("import:progress",p);}},
         archive.root.clone(),archive.meta.clone(),load_source_grants(&app,&archive.root)
     )?;
+    dto.paused=worker.progress().paused;
     if let Err(e)=save_last_archive(&app,&archive.root.to_string_lossy()){
-        worker.stop.store(true,Ordering::Release);worker.wake();return Err(e)
+        if let Ok(g)=worker.gate.lock(){worker.retire_locked(&g);}else{worker.stop.store(true,Ordering::Release);worker.wake();}return Err(e)
     }
     // No old writer is active; retain its durable queue and revoke its worker.
-    if let Some(old)=&old_worker{old.stop.store(true,Ordering::Release);old.wake()}
+    if let (Some(old),Some(g))=(&old_worker,&_old_gate){old.retire_locked(g);}
     guard.importer=Some(worker);guard.archive=Some(archive);guard.startup_error=None;
     Ok(dto)
 }

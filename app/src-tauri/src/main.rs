@@ -51,6 +51,7 @@ fn main() {
         .setup(|app| {
             let opened=(||->Result<(),String>{
                 commands::initialize_install_data(app.handle())?;
+                #[cfg(windows)] decoder_provision::start_bootstrap(app.handle().clone());
                 let config=commands::prepare_config_layout(app.handle())?;
                 let archive=config.last_archive()?.map(|path|commands::open_install_archive(app.handle(),std::path::PathBuf::from(path))).transpose()?;
                 // Settings become authoritative only after the old archive DBs were
@@ -102,6 +103,7 @@ fn main() {
             archive_preview::archive_thumbnails,
             video_preview::archive_video_open,
             native_player_commands::native_video_available,
+            decoder_provision::decoder_bootstrap_status,
             decoder_provision::provision_official_decoder,
             decoder_provision::provision_decoder_zip,
             app_update::check_update,

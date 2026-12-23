@@ -75,10 +75,18 @@ pub struct ImporterHandle {
     usb_scanned:Mutex<Option<(String,Vec<UsbFile>)>>,
     pub usb_metadata:Mutex<Option<(String,Option<Arc<ifoto_core::apple_metadata::PhotoIndex>>)>>,
     usb_grants:Mutex<HashMap<(String,String),UsbFile>>,
-    _archive_lock: std::fs::File,
+    archive_lock: Mutex<Option<std::fs::File>>,
 }
 
 impl ImporterHandle {
+    /// Retire an archive under its exclusive writer gate. Stale read-only
+    /// preview handles may retain this Arc; they must not retain the OS lease.
+    pub fn retire_locked(&self, _gate:&std::sync::MutexGuard<'_,()>){
+        self.stop.store(true,Ordering::Release);
+        self.queue_epoch.fetch_add(1,Ordering::AcqRel);
+        self.wake();
+        self.archive_lock.lock().unwrap_or_else(|e|e.into_inner()).take();
+    }
     /// Start a new batch accounting from the current queue length.
     pub fn approve(&self, source: PathBuf) -> Result<(), String> {
         let mut sources = self
@@ -720,6 +728,14 @@ where E:Fn(ProgressDto)+Send+Sync+'static{
 }
 pub fn spawn_importer_at<E>(emit_progress:E,root:PathBuf,meta:PathBuf,approved:Vec<PathBuf>)->Result<Arc<ImporterHandle>,String>
 where E:Fn(ProgressDto)+Send+Sync+'static{
+    spawn_importer_mode(emit_progress,root,meta,approved,false)
+}
+pub fn spawn_parked_importer_at<E>(emit_progress:E,root:PathBuf,meta:PathBuf,approved:Vec<PathBuf>)->Result<Arc<ImporterHandle>,String>
+where E:Fn(ProgressDto)+Send+Sync+'static{
+    spawn_importer_mode(emit_progress,root,meta,approved,true)
+}
+fn spawn_importer_mode<E>(emit_progress:E,root:PathBuf,meta:PathBuf,approved:Vec<PathBuf>,park:bool)->Result<Arc<ImporterHandle>,String>
+where E:Fn(ProgressDto)+Send+Sync+'static{
     std::fs::create_dir_all(&meta).map_err(|e|e.to_string())?;
     let archive_lock = std::fs::OpenOptions::new()
         .create(true)
@@ -733,6 +749,7 @@ where E:Fn(ProgressDto)+Send+Sync+'static{
         .map_err(|_| "Архив уже открыт другим импортёром".to_string())?;
     let (catalog, store, jobs) = open_worker_set_at(&root,&meta)?;
     let pending = jobs.folder_pending().map_err(|e| e.to_string())?;
+    if park&&pending>0{jobs.park_folder().map_err(|e|e.to_string())?;}
     let initially_paused = jobs.folder_has_paused().map_err(|e| e.to_string())?;
     let handle = Arc::new(ImporterHandle {
         paused: Arc::new(AtomicBool::new(initially_paused)),
@@ -744,7 +761,7 @@ where E:Fn(ProgressDto)+Send+Sync+'static{
         approved: Mutex::new(approved),
         usb_scanned:Mutex::new(None),usb_metadata:Mutex::new(None),
         usb_grants:Mutex::new(HashMap::new()),
-        _archive_lock: archive_lock,
+        archive_lock:Mutex::new(Some(archive_lock)),
     });
     handle.begin_batch(pending);
     let weak = Arc::downgrade(&handle);
@@ -759,7 +776,7 @@ where E:Fn(ProgressDto)+Send+Sync+'static{
                 }
                 if h.paused.load(Ordering::Relaxed) {
                     transfer.disconnect();
-                    emit_progress(h.progress());
+                    if !h.stop.load(Ordering::Acquire){emit_progress(h.progress());}
                     drop(h);
                     h_wait(&weak, Duration::from_millis(250));
                     continue;
@@ -769,6 +786,7 @@ where E:Fn(ProgressDto)+Send+Sync+'static{
                         Ok(g) => g,
                         Err(_) => break,
                     };
+                    if h.stop.load(Ordering::Acquire){break}
                     jobs.synchronize_pause(h.paused.load(Ordering::Acquire));
                     let grants = h.approved.lock().map(|g| g.clone()).unwrap_or_default();
                     let usb_grants=match h.usb_grants.lock(){Ok(g)=>g,Err(_)=>break};
@@ -791,7 +809,7 @@ where E:Fn(ProgressDto)+Send+Sync+'static{
                     // Queue drained: report the finished state and idle.
                     if let Some(h) = weak.upgrade() {
                         let paused = h.paused.load(Ordering::Relaxed);
-                        emit_progress(h.batch.snapshot(paused, false));
+                        if !h.stop.load(Ordering::Acquire){emit_progress(h.batch.snapshot(paused, false));}
                     }
                     h_wait(&weak, Duration::from_millis(500));
                 } else { std::thread::yield_now(); }
@@ -1120,6 +1138,19 @@ mod tests {
     }
 
     #[test]
+    fn retired_worker_releases_lease_even_with_stale_readers(){
+        let root=tempfile::tempdir().unwrap();
+        let path=root.path().canonicalize().unwrap();
+        let old=spawn_importer(|_|{},path.clone(),vec![]).unwrap();
+        let stale=old.clone();
+        assert!(spawn_importer(|_|{},path.clone(),vec![]).is_err());
+        {let gate=old.gate.lock().unwrap();old.retire_locked(&gate);}
+        let next=spawn_importer(|_|{},path.clone(),vec![]).unwrap();
+        assert!(stale.stop.load(Ordering::Acquire));
+        assert!(spawn_importer(|_|{},path,vec![]).is_err());
+        {let gate=next.gate.lock().unwrap();next.retire_locked(&gate);}
+    }
+    #[test]
     fn actual_worker_recovers_and_holds_exclusive_archive_lock() {
         let source = tempfile::tempdir().unwrap();
         let root = tempfile::tempdir().unwrap();
@@ -1219,7 +1250,7 @@ mod tests {
             paused:Arc::new(AtomicBool::new(false)),stop:Arc::new(AtomicBool::new(false)),
             resetting:AtomicBool::new(false),queue_epoch:AtomicU64::new(0),
             wake:Arc::new((Mutex::new(false),Condvar::new())),batch:Arc::new(BatchStats::default()),gate:Mutex::new(()),
-            approved:Mutex::new(Vec::new()),usb_scanned:Mutex::new(None),usb_metadata:Mutex::new(None),usb_grants:Mutex::new(HashMap::new()),_archive_lock:lock,
+            approved:Mutex::new(Vec::new()),usb_scanned:Mutex::new(None),usb_metadata:Mutex::new(None),usb_grants:Mutex::new(HashMap::new()),archive_lock:Mutex::new(Some(lock)),
         };
         let f=UsbFile{path:"/DCIM/100APPLE/IMG_1.JPG".into(),name:"IMG_1.JPG".into(),size:5,modified:100,rel:"imported/1970-01/iphone-IMG_1.JPG".into(),iso:"1970-01-01T00:01:40Z".into(),verified_metadata:None};
         let path=f.path.clone();
@@ -1243,7 +1274,7 @@ mod tests {
             resetting:AtomicBool::new(false),queue_epoch:AtomicU64::new(0),
             wake:Arc::new((Mutex::new(false),Condvar::new())),batch:Arc::new(BatchStats::default()),gate:Mutex::new(()),
             approved:Mutex::new(Vec::new()),usb_scanned:Mutex::new(None),usb_metadata:Mutex::new(None),
-            usb_grants:Mutex::new(HashMap::new()),_archive_lock:lock,
+            usb_grants:Mutex::new(HashMap::new()),archive_lock:Mutex::new(Some(lock)),
         };
         let files:Vec<_>=(0..5352).map(|i|UsbFile{path:format!("/DCIM/100APPLE/IMG_{i:05}.JPG"),name:format!("IMG_{i:05}.JPG"),size:5,modified:100,rel:format!("imported/1970-01/iphone-IMG_{i:05}.JPG"),iso:"1970-01-01T00:01:40Z".into(),verified_metadata:None}).collect();
         let paths:Vec<_>=files.iter().map(|f|f.path.clone()).collect();
@@ -1284,7 +1315,7 @@ mod tests {
             paused:Arc::new(AtomicBool::new(true)),stop:Arc::new(AtomicBool::new(false)),resetting:AtomicBool::new(false),queue_epoch:AtomicU64::new(0),wake:Arc::new((Mutex::new(false),Condvar::new())),
             batch:Arc::new(BatchStats::default()),gate:Mutex::new(()),approved:Mutex::new(Vec::new()),
             usb_scanned:Mutex::new(None),usb_metadata:Mutex::new(None),usb_grants:Mutex::new(HashMap::new()),
-            _archive_lock:std::fs::File::create(root.path().join("test-lock")).unwrap(),
+            archive_lock:Mutex::new(Some(std::fs::File::create(root.path().join("test-lock")).unwrap())),
         };
         assert!(worker.resume_validated_usb(&jobs,None).is_err());
         assert_eq!(jobs.queue_summary().unwrap().paused,3);

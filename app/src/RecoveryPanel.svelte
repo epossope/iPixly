@@ -4,65 +4,88 @@
     export let archivePath: string;
     const dispatch = createEventDispatcher();
     type Report = {
-        scanned:number; imported_missing:boolean; skipped_non_media:number; indexed:number; already_indexed:number; duplicates:number;
+        scanned:number; quick_matched:number; hashed:number; full_verify:boolean;
+        imported_missing:boolean; skipped_non_media:number; indexed:number; already_indexed:number; duplicates:number;
         conflicts:number; skipped_unsafe:number; unreadable:number;
     };
-    let scanning = false;
+    let scanning: 'browse'|'recover'|'full'|null = null;
     let report: Report | null = null;
     let error = '';
-    async function recover() {
-        if (scanning) return;
-        scanning = true;
-        error = '';
-        report = null;
+    async function browse() {
+        if(scanning) return;
+        scanning='browse'; error='';
         try {
-            const result = await invoke<Report|null>('recover_archive', { archivePath });
-            if (result) {
-                report = result;
-                dispatch('done');
-            }
-        } catch(e) {
-            error = String(e);
-        } finally { scanning = false; }
+            await invoke('refresh_folder_browse',{archivePath});
+            dispatch('browse');
+        } catch(e) { error=String(e); }
+        finally { scanning=null; }
+    }
+    async function recover(fullVerify=false) {
+        if(scanning) return;
+        scanning=fullVerify?'full':'recover'; error=''; report=null;
+        try {
+            const result=await invoke<Report|null>('recover_archive',{archivePath,fullVerify});
+            if(result) { report=result; dispatch('done'); }
+        } catch(e) { error=String(e); }
+        finally { scanning=null; }
     }
 </script>
 <div class="repair">
-    <h2>Восстановление медиатеки</h2>
-    <p>Если переустановили iPixly или потеряли каталог, откройте прежнюю папку архива. Программа может снова добавить уже сохранённые оригиналы из <code>imported/</code>.</p>
-    <p>Файлы останутся на своих местах. Ничего не копируем, не переименовываем и не удаляем. В существующем каталоге записи не заменяются. Точные дубликаты останутся на диске, но в каталоге появятся один раз.</p>
-    <p>Утраченные альбомы, избранное, скрытые и даты съёмки не восстанавливаются из имён файлов. У новых восстановленных записей дата съёмки неизвестна. Пары Live Photo не угадываются.</p>
-    <button type="button" class="repair-button" on:click={recover} disabled={scanning}>
-        {scanning ? 'Проверяем файлы и SHA-256…' : 'Выбрать папку архива и восстановить каталог'}
-    </button>
-    {#if scanning}<p role="status">Проверка большого архива может занять некоторое время. Дождитесь её завершения.</p>{/if}
+    <h2>Обновление медиатеки</h2>
+    <div class="card">
+        <h3>Обновить список файлов</h3>
+        <p>Показать всё в выбранной папке. Без копирования и проверки SHA-256.</p>
+        <button type="button" class="repair-button" on:click={browse} disabled={!!scanning}>
+            {scanning==='browse'?'Обновляем…':'Обновить медиатеку'}
+        </button>
+    </div>
+    <div class="card">
+        <h3>Восстановить каталог</h3>
+        <p>Нужно только после потери каталога. Знакомые файлы сравниваются по пути и размеру; SHA-256 вычисляется для новых оригиналов из папки imported. Файлы не перемещаются и не удаляются.</p>
+        <button type="button" class="btn" on:click={()=>recover(false)} disabled={!!scanning}>
+            {scanning==='recover'?'Восстанавливаем каталог…':'Быстрое восстановление…'}
+        </button>
+        <details>
+            <summary>Расширенная проверка</summary>
+            <p>Полная сверка SHA-256 всех импортированных оригиналов. Может занять много времени; для обычного просмотра не нужна. Не восстанавливает утраченные альбомы и избранное.</p>
+            <button type="button" class="btn" on:click={()=>recover(true)} disabled={!!scanning}>
+                {scanning==='full'?'Проверяем оригиналы…':'Полная проверка SHA-256…'}
+            </button>
+        </details>
+    </div>
+    {#if scanning==='recover'||scanning==='full'}
+        <p role="status">Оригиналы остаются на месте. Медиатеку можно просматривать в процессе проверки.</p>
+    {/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     {#if report}
         <div class="report" role="status">
-            <strong>{report.imported_missing ? "Папка imported не найдена" : "Проверка завершена"}</strong>
-            <dl>
-                <dt>Проверено медиафайлов</dt><dd>{report.scanned}</dd>
-                <dt>Добавлено в каталог</dt><dd>{report.indexed}</dd>
-                <dt>Уже были в каталоге</dt><dd>{report.already_indexed}</dd>
-                <dt>Точные дубликаты (не удалены)</dt><dd>{report.duplicates}</dd>
-                <dt>Конфликты с существующим каталогом</dt><dd>{report.conflicts}</dd>
-                <dt>Пропущено файлов других типов</dt><dd>{report.skipped_non_media}</dd>
-                <dt>Небезопасные пути пропущены</dt><dd>{report.skipped_unsafe}</dd>
-                <dt>Не удалось проверить файлы</dt><dd>{report.unreadable}</dd>
-            </dl>
-            {#if report.imported_missing}
-                <p>Выберите прежнюю корневую папку iPixly, в которой есть imported. Ничего не создано внутри imported.</p>
-            {:else if report.conflicts || report.unreadable || report.skipped_unsafe}
-                <p>Не все файлы удалось добавить. Существующие записи и оригиналы не изменялись.</p>
+            <strong>{report.imported_missing ? "Импортированных оригиналов нет" : "Каталог обработан"}</strong>
+            {#if report.imported_missing}<p>Обычные фото из выбранной папки всё равно видны в медиатеке.</p>{:else}
+                <dl>
+                    <dt>Найдено медиафайлов</dt><dd>{report.scanned}</dd>
+                    {#if !report.full_verify}<dt>Совпали по пути и размеру (без SHA)</dt><dd>{report.quick_matched}</dd>{/if}
+                    <dt>Обработано с SHA-256</dt><dd>{report.hashed}</dd>
+                    <dt>Добавлено в каталог</dt><dd>{report.indexed}</dd>
+                    <dt>Уже были в каталоге (SHA)</dt><dd>{report.already_indexed}</dd>
+                    <dt>Точные дубликаты (не удалены)</dt><dd>{report.duplicates}</dd>
+                    <dt>Конфликты каталога</dt><dd>{report.conflicts}</dd>
+                    <dt>Небезопасные пути пропущены</dt><dd>{report.skipped_unsafe}</dd>
+                    <dt>Недоступные файлы</dt><dd>{report.unreadable}</dd>
+                </dl>
+                {#if report.conflicts || report.unreadable || report.skipped_unsafe}<p>Не все файлы удалось обработать. Оригиналы и существующие записи не изменялись.</p>{/if}
             {/if}
         </div>
     {/if}
 </div>
 <style>
-    .repair { margin: 24px; max-width: 760px; line-height: 1.6; }
-    .repair-button { border: 0; border-radius: 8px; padding: 10px 16px; background:var(--accent-fill); color:white; font:inherit; cursor:pointer; }
-    .repair-button:disabled { opacity:.5; cursor:wait; }
-    .report { margin-top:20px; padding:14px; border:1px solid var(--border); border-radius:10px; }
-    dl { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:6px 20px; }
-    dd { margin:0; font-weight:600; }
+    .repair { margin:24px;max-width:760px;line-height:1.5; }
+    .card { padding:16px 18px;margin:12px 0;border:1px solid var(--border);border-radius:14px; }
+    h3 { margin:0 0 6px; } p { margin:8px 0 12px; }
+    .repair-button { border:0;border-radius:9px;padding:10px 16px;background:var(--accent-fill);color:white;font:inherit;cursor:pointer; }
+    button:disabled { opacity:.5;cursor:wait; }
+    details { margin-top:16px; } summary { cursor:pointer; }
+    .report { margin-top:20px;padding:14px;border:1px solid var(--border);border-radius:10px; }
+    dl { display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 20px; }
+    dd { margin:0;font-weight:600; }
     .error { color:var(--danger); }
 </style>

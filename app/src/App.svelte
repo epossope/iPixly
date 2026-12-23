@@ -601,10 +601,22 @@
             catch(e){error=String(e);}
         })();
         void discoverUsb();
-        let unlistenDecoder:(()=>void)|undefined,decoderDisposed=false;
-        void listen<string>('decoder:bootstrap',event=>{
-            if(!decoderDisposed&&['checking','downloading','ready','unavailable'].includes(event.payload))decoderBootstrap=event.payload;
-        }).then(stop=>{if(decoderDisposed)stop();else unlistenDecoder=stop}).catch(()=>{});
+        let unlistenDecoder:(()=>void)|undefined,decoderDisposed=false,decoderEvents=0;
+        function applyDecoderStage(stage:string){
+            if(decoderDisposed||!['checking','downloading','ready','unavailable'].includes(stage)||decoderBootstrap===stage)return;
+            decoderBootstrap=stage;
+            if(stage==='ready'){
+                browseChange++;
+                if(viewerItem&&!localLive&&!isVideo(viewerItem)&&!localBusy&&(!localImage||!!localMessage))void loadLocal(viewerItem);
+            }
+        }
+        void listen<string>('decoder:bootstrap',event=>{decoderEvents++;applyDecoderStage(event.payload)})
+            .then(async stop=>{
+                if(decoderDisposed){stop();return}
+                unlistenDecoder=stop;
+                const snapshot=decoderEvents;
+                try{const stage=await invoke<string>('decoder_bootstrap_status');if(decoderEvents===snapshot)applyDecoderStage(stage)}catch{}
+            }).catch(()=>{});
         const timer=setInterval(pollImport,1000);
         const browseTimer=setInterval(pollBrowse,450);void pollBrowse();
         const usbTimer=setInterval(discoverUsb,4500);
@@ -753,7 +765,7 @@
             {:else if section === 'queue'}
                 <QueuePanel summary={queueSummary} runtime={progress} {preparation} rate={queueRate} {jobs} {retryingIds} refreshKey={cancelRevision} {cancelAvailable} {cancelDisabled} {cancelBusy} {cancelReason} controlError={queueControlError} on:cancel={requestCancelQueue} on:retry={e=>retryJob(e.detail)} on:changed={()=>pollImport()}/>
             {:else}
-                {#key config.archive+section+":"+browseSession}<ArchiveGallery archivePath={config.archive} section={section} items={visibleItems} {browseStatus} bind:query on:search={onSearch} on:open={e=>openViewer(e.detail.item,e.detail.siblings)} on:favorite={e=>toggleFav(e.detail)} on:hide={e=>toggleHide(e.detail)} selectionBusy={favoriteBatchBusy} {registerBusy} on:register={e=>registerLegacy(e.detail)} on:cleanup={openCleanup} on:favoritebatch={e=>favoriteBatch(e.detail)}/>{/key}
+                {#key config.archive+section+":"+browseSession}<ArchiveGallery archivePath={config.archive} section={section} items={visibleItems} {browseStatus} {decoderBootstrap} bind:query on:search={onSearch} on:open={e=>openViewer(e.detail.item,e.detail.siblings)} on:favorite={e=>toggleFav(e.detail)} on:hide={e=>toggleHide(e.detail)} selectionBusy={favoriteBatchBusy} {registerBusy} on:register={e=>registerLegacy(e.detail)} on:cleanup={openCleanup} on:favoritebatch={e=>favoriteBatch(e.detail)}/>{/key}
             {/if}
         </div>
     </main>

@@ -1,6 +1,6 @@
 //! Optional end-user acquisition of the exact official LGPL release. This
 //! installer contains no decoder binary. First start checks the pinned DLL and retrieves it if absent, without blocking the UI.
-use std::{fs::{self,OpenOptions},io::{Read,Write},path::{Path,PathBuf},sync::atomic::{AtomicBool,Ordering},time::Duration};
+use std::{fs::{self,OpenOptions},io::{Read,Write},path::{Path,PathBuf},sync::atomic::{AtomicBool,AtomicU8,Ordering},time::Duration};
 use std::os::windows::fs::{MetadataExt,OpenOptionsExt};
 use sha2::{Digest,Sha256};
 use flate2::read::DeflateDecoder;
@@ -20,6 +20,7 @@ const COMPRESSED:usize=55_443_558;
 const DLL_NAME:&str="libmpv-2.dll";
 static ACTIVE:AtomicBool=AtomicBool::new(false);
 static BOOT_ATTEMPTED:AtomicBool=AtomicBool::new(false);
+static STAGE:AtomicU8=AtomicU8::new(0);
 type Result<T> = std::result::Result<T,String>;
 struct Busy;
 impl Busy {
@@ -100,7 +101,13 @@ fn take_bootstrap_once(flag:&AtomicBool)->bool{
     flag.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).is_ok()
 }
 fn status(app:&AppHandle,stage:&str){
+    STAGE.store(match stage{"checking"=>1,"downloading"=>2,"ready"=>3,"unavailable"=>4,_=>0},Ordering::Release);
     let _=app.emit("decoder:bootstrap",stage);
+}
+#[tauri::command]
+pub fn decoder_bootstrap_status(window:WebviewWindow)->Result<&'static str>{
+    main_only(&window)?;
+    Ok(match STAGE.load(Ordering::Acquire){1=>"checking",2=>"downloading",3=>"ready",4=>"unavailable",_=>"idle"})
 }
 async fn provision(app:AppHandle)->Result<bool>{
     let _busy=Busy::enter()?;
@@ -125,6 +132,7 @@ async fn provision(app:AppHandle)->Result<bool>{
 /// Network failure is nonfatal; the manual retry/ZIP flow remains available.
 pub(crate) fn start_bootstrap(app:AppHandle){
     if !take_bootstrap_once(&BOOT_ATTEMPTED){return}
+    status(&app,"checking");
     tauri::async_runtime::spawn(async move{let _=provision(app).await;});
 }
 #[tauri::command]

@@ -54,6 +54,8 @@ pub(crate) fn authorize_media(a:&crate::state::Archive,id:i64,rel:&str,browse_se
     }
 }
 static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+// Full-screen user requests cannot be starved by scrolling-grid batches.
+static VIEWER_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 const THUMB_CACHE_BYTES:usize=32*1024*1024;
 const THUMB_CACHE_ITEMS:usize=512;
 #[derive(PartialEq,Eq,Clone)]
@@ -136,6 +138,49 @@ pub(crate) fn index_live_resource(root:&Path,catalog:&ifoto_core::catalog::Catal
     catalog.record_live_identity(&r.sha256,identity.as_ref().map(|(role,key)|(*role,key.as_str()))).map_err(|e|e.to_string())?;
     Ok(identity.is_some())
 }
+/// Local explicit photo viewer fallback for ordinary browser-supported images.
+/// Held file only, bounded bytes and pixel dimensions; no gallery-wide reads.
+fn browser_photo(mut file:File,rel:&str)->Option<String>{
+    use std::io::{Read,Seek,SeekFrom};
+    const MAX:u64=12*1024*1024;
+    let length=file.metadata().ok()?.len();
+    if length==0||length>MAX{return None}
+    let ext=Path::new(rel).extension()?.to_str()?.to_ascii_lowercase();
+    if !matches!(ext.as_str(),"jpg"|"jpeg"|"png"){return None}
+    file.seek(SeekFrom::Start(0)).ok()?;
+    let mut bytes=Vec::with_capacity(length as usize);
+    file.take(MAX+1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64!=length{return None}
+    let (mime,(w,h))=if ext=="png"{
+        if bytes.get(..8)?!=b"\x89PNG\r\n\x1a\n"||bytes.get(12..16)?!=b"IHDR"{return None}
+        ("image/png",(u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?),u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?)))
+    }else{
+        ("image/jpeg",jpeg_dimensions(&bytes)?)
+    };
+    if w==0||h==0||u64::from(w)*u64::from(h)>40_000_000||w>16_384||h>16_384{return None}
+    Some(format!("data:{mime};base64,{}",STANDARD.encode(bytes)))
+}
+fn jpeg_dimensions(bytes:&[u8])->Option<(u32,u32)>{
+    if bytes.get(..2)?!=b"\xff\xd8"{return None}
+    let mut i=2usize;
+    while i<bytes.len(){
+        if *bytes.get(i)?!=0xff{return None}
+        while bytes.get(i)==Some(&0xff){i+=1}
+        let marker=*bytes.get(i)?;i+=1;
+        if marker==0xda||marker==0xd9{return None}
+        if marker==0x01||(0xd0..=0xd7).contains(&marker){continue}
+        let n=u16::from_be_bytes(bytes.get(i..i+2)?.try_into().ok()?) as usize;
+        if n<2||i.checked_add(n)?>bytes.len(){return None}
+        if matches!(marker,0xc0|0xc1|0xc2|0xc3|0xc5|0xc6|0xc7|0xc9|0xca|0xcb|0xcd|0xce|0xcf){
+            if n<8{return None}
+            let h=u16::from_be_bytes(bytes.get(i+3..i+5)?.try_into().ok()?) as u32;
+            let w=u16::from_be_bytes(bytes.get(i+5..i+7)?.try_into().ok()?) as u32;
+            return Some((w,h))
+        }
+        i+=n;
+    }
+    None
+}
 #[cfg(windows)]
 pub(crate) fn native_image(path: &Path, size: u32) -> Option<String> {
     use std::{mem::size_of, os::windows::ffi::OsStrExt};
@@ -181,7 +226,12 @@ pub(crate) fn native_image(path: &Path, size: u32) -> Option<String> {
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok()?;
         let _com = Com;
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        // Some Shell thumbnail providers cannot parse the extended DOS prefix.
+        // Use a normal short DOS spelling only when it resolves to the already
+        // validated exact held path; never turn UNC into a new authority.
+        let dos=path.to_str().and_then(|p|p.strip_prefix(r"\\?\")).filter(|p|p.as_bytes().get(1)==Some(&b':')&&p.encode_utf16().count()<260).map(PathBuf::from).filter(|p|p.canonicalize().ok().as_deref()==Some(path));
+        let shell_path=dos.as_deref().unwrap_or(path);
+        let wide: Vec<u16> = shell_path.as_os_str().encode_wide().chain(Some(0)).collect();
         let factory: IShellItemImageFactory =
             SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None::<&IBindCtx>).ok()?;
         let bitmap = Bitmap(
@@ -316,9 +366,9 @@ pub async fn archive_thumbnails(
         (a.root.clone(),a.meta.clone(), allowed,stop,a.browse.session)
     };
     if let Ok(mut cache)=THUMB_CACHE.lock(){cache.activate(&root);}
-    let permit = SLOTS
-        .try_acquire()
-        .map_err(|_| "Миниатюры заняты, повторите")?;
+    let permit = if size==1600 {
+        tokio::time::timeout(std::time::Duration::from_secs(15),VIEWER_SLOT.acquire()).await.map_err(|_|"Предпросмотр занят")?.map_err(|_|"Предпросмотр недоступен")?
+    }else{SLOTS.try_acquire().map_err(|_| "Миниатюры заняты, повторите")?};
     let bundle=decoder_bundle(&app);
     let task = tauri::async_runtime::spawn_blocking(move || {
         // Keep one verified DLL/API instance for this batch; lazy for ordinary JPEGs.
@@ -344,7 +394,7 @@ pub async fn archive_thumbnails(
                 let data=if crate::native_player::thumbnail_supports(&key.rel){
                     let codec=decoder.get_or_insert_with(||bundle.as_ref().and_then(|dir|crate::native_player::ThumbnailDecoder::new(dir)));
                     codec.as_ref().and_then(|c|c.frame_png(holds.last()?.try_clone().ok()?,&key.rel,size,stop.clone(),deadline)).or_else(||native_image(&p,size))
-                }else{native_image(&p,size)}?;
+                }else if size==1600{browser_photo(holds.last()?.try_clone().ok()?,&key.rel).or_else(||native_image(&p,size))}else{native_image(&p,size)}?;
                 if stop.load(Ordering::Acquire)||grant.cancelled()||holds.last()?.metadata().ok()?.modified().ok()?!=key.modified{return None}
                 if let Ok(mut cache)=THUMB_CACHE.lock(){cache.put(key,data.clone());}
                 Some(data)
@@ -367,6 +417,16 @@ pub async fn archive_thumbnails(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn direct_browser_photo_is_bounded_and_uses_exact_held_file(){
+        let d=tempfile::tempdir().unwrap();let p=d.path().join("synthetic.png");
+        let mut png=Vec::new();{let mut enc=png::Encoder::new(&mut png,1,1);enc.set_color(png::ColorType::Rgb);let mut w=enc.write_header().unwrap();w.write_image_data(&[1,2,3]).unwrap();w.finish().unwrap();}
+        std::fs::write(&p,&png).unwrap();
+        let f=File::open(&p).unwrap();let result=browser_photo(f,"synthetic.png").unwrap();
+        assert_eq!(result,format!("data:image/png;base64,{}",STANDARD.encode(&png)));
+        let f=File::open(&p).unwrap();assert!(browser_photo(f,"synthetic.jpg").is_none());
+        assert!(jpeg_dimensions(b"\xff\xd8\xff\xd9").is_none());
+    }
     #[test]
     fn ephemeral_preview_requires_exact_current_session_and_metadata() {
         let dir=tempfile::tempdir().unwrap();

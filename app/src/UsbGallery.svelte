@@ -136,6 +136,8 @@
     }
     $: if(active&&mayPreview&&wanted.length){void pumpThumbs()}
     $: if(!active){closeViewer();closeDelete();rescanConfirm=false;clearTimeout(thumbTimer)}
+    function retryAfterDecoder(){for(const [id,value] of cache){if(value===null)cache.delete(id)}thumbs=Object.fromEntries(cache);if(active)void pumpThumbs();}
+    $: if(decoderBootstrap==='ready')retryAfterDecoder();
     function brokenThumb(id:string){cache.set(id,null);thumbs=Object.fromEntries(cache)}
     function requestId(){return typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(16)),(b,i)=>([4,6,8,10].includes(i)?'-':'')+(i===6?((b&15)|64):i===8?((b&63)|128):b).toString(16).padStart(2,'0')).join('')}
     let viewerCompatTried=false,autoLivePending=false;
