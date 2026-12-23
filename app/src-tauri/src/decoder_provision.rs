@@ -82,19 +82,58 @@ fn allowed(url:&reqwest::Url)->bool{
     url.scheme()=="https" && url.port_or_known_default()==Some(443) && url.username().is_empty() && url.password().is_none() &&
     matches!(url.host_str(),Some("github.com"|"release-assets.githubusercontent.com"|"objects.githubusercontent.com"))
 }
+/// A partial response is usable only if its range starts at the retained
+/// offset and describes the exact pinned ZIP size. A full 200 response
+/// replaces (never appends to) an interrupted prefix.
+fn response_extent(code:u16,offset:usize,range:Option<&str>,length:Option<u64>)->Result<(bool,usize)>{
+    let (restart,extent)=match code{
+        200 if range.is_none()=>(true,ZIP_LEN),
+        206 if offset>0=>{
+            let r=range.and_then(|v|v.strip_prefix("bytes ")).ok_or("Missing decoder byte range")?;
+            let (bounds,total)=r.split_once('/').ok_or("Invalid decoder byte range")?;
+            let (start,end)=bounds.split_once('-').ok_or("Invalid decoder byte range")?;
+            let start=start.parse::<usize>().map_err(|_|"Invalid decoder byte range")?;
+            let end=end.parse::<usize>().map_err(|_|"Invalid decoder byte range")?;
+            if total.parse::<usize>().ok()!=Some(ZIP_LEN)||start!=offset||end<start||end>=ZIP_LEN{return Err("Unexpected decoder byte range".into())}
+            (false,end+1)
+        }
+        _=>return Err("Unexpected official download response".into())
+    };
+    let body_size=if restart{extent}else{extent-offset};
+    if length.is_some_and(|l|l!=body_size as u64){return Err("Official download size mismatch".into())}
+    Ok((restart,extent))
+}
 async fn download()->Result<Vec<u8>>{
+    use reqwest::header::{RANGE,CONTENT_RANGE,ACCEPT_ENCODING};
     let _=rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let client=reqwest::Client::builder().https_only(true).connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(900))
+    let client=reqwest::Client::builder().https_only(true).connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(180))
       .redirect(reqwest::redirect::Policy::custom(|attempt|if attempt.previous().len()<4 && allowed(attempt.url()){attempt.follow()}else{attempt.error("unapproved redirect")}))
       .build().map_err(|_|"Cannot initialize official download")?;
-    let mut response=client.get(URL).send().await.map_err(|_|"Official download unavailable; select the ZIP manually")?;
-    if !response.status().is_success() || !allowed(response.url()) || response.content_length().is_some_and(|l|l!=ZIP_LEN as u64){return Err("Unexpected official download response".into())}
     let mut bytes=Vec::with_capacity(ZIP_LEN);
-    while let Some(chunk)=response.chunk().await.map_err(|_|"Official download interrupted; select the ZIP manually")?{
-        if bytes.len().saturating_add(chunk.len())>ZIP_LEN{return Err("Official download size mismatch".into())}
-        bytes.extend_from_slice(&chunk);
+    for attempt in 0..5u32{
+        if attempt>0{tokio::time::sleep(Duration::from_secs(1u64<<attempt)).await}
+        let offset=bytes.len();
+        let mut request=client.get(URL).header(ACCEPT_ENCODING,"identity");
+        if offset>0{request=request.header(RANGE,format!("bytes={offset}-"));}
+        let mut response=match request.send().await{Ok(r)=>r,Err(_)=>continue};
+        if !allowed(response.url()){return Err("Unexpected official download host".into())}
+        let status=response.status();
+        if status.as_u16()==429||status.is_server_error(){continue}
+        let range=response.headers().get(CONTENT_RANGE).and_then(|h|h.to_str().ok());
+        let (restart,extent)=response_extent(status.as_u16(),offset,range,response.content_length())?;
+        if restart{bytes.clear()}
+        loop{
+            match response.chunk().await{
+                Ok(Some(chunk))=>{
+                    if bytes.len().saturating_add(chunk.len())>extent{return Err("Official download size mismatch".into())}
+                    bytes.extend_from_slice(&chunk);
+                }
+                Ok(None)|Err(_)=>break
+            }
+        }
+        if bytes.len()==ZIP_LEN{check_zip(&bytes)?;return Ok(bytes)}
     }
-    Ok(bytes)
+    Err("Официальная загрузка декодера прервана сетью. Повторите позже.".into())
 }
 fn main_only(window:&WebviewWindow)->Result<()> {if window.label()!="main"{return Err("Main window required".into())} Ok(())}
 fn take_bootstrap_once(flag:&AtomicBool)->bool{
@@ -159,6 +198,16 @@ pub async fn provision_decoder_zip(app:AppHandle,window:WebviewWindow)->Result<b
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]fn decoder_resume_requires_exact_pinned_range(){
+        let end=ZIP_LEN-1;
+        let valid=format!("bytes 42-{end}/{ZIP_LEN}");
+        assert_eq!(response_extent(206,42,Some(&valid),Some((ZIP_LEN-42) as u64)).unwrap(),(false,ZIP_LEN));
+        assert_eq!(response_extent(200,42,None,Some(ZIP_LEN as u64)).unwrap(),(true,ZIP_LEN));
+        assert!(response_extent(206,41,Some(&valid),None).is_err());
+        assert!(response_extent(206,42,Some("bytes 42-99/100"),None).is_err());
+        assert!(response_extent(206,42,Some(&valid),Some(10)).is_err());
+        assert!(response_extent(200,0,None,Some(10)).is_err());
+    }
     #[test]fn bootstrap_gate_admits_one_attempt_without_disabling_manual_retry(){
         let flag=AtomicBool::new(false);
         assert!(take_bootstrap_once(&flag));

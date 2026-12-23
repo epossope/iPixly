@@ -22,6 +22,7 @@ mod wpd_delete_capability;
 mod localsend_ui;
 mod album_commands;
 mod importer;
+mod tray_queue;
 mod state;
 mod usb; mod usb_session; mod live_identity; mod apple_photo_acquisition;
 #[cfg(windows)] mod wifi_apple_probe;
@@ -84,6 +85,7 @@ fn main() {
                 use tauri_plugin_dialog::DialogExt;
                 app.dialog().message(error).title("iPixly — данные не открыты").show(|_|{});
             }
+            let _=tray_queue::setup(app.handle());
             Ok(())
         })
 
@@ -108,6 +110,7 @@ fn main() {
             decoder_provision::provision_decoder_zip,
             app_update::check_update,
             app_update::download_update,
+            app_update::update_install_readiness,
             app_update::install_update,
             native_player_commands::native_video_open,
             native_player_commands::native_usb_video_open,

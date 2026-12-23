@@ -113,7 +113,7 @@
     async function checkUpdate(manual=false){
         if(manual)openUpdate();
         if(updateAction)return;
-        nextUpdateCheckAt=Date.now()+10*60*1000+Math.floor(Math.random()*5*60*1000);scheduleUpdateCheck();
+        nextUpdateCheckAt=Date.now()+12*60*1000+Math.floor(Math.random()*3*60*1000);scheduleUpdateCheck();
         updateAction='check';if(manual){updateNotice='Проверяем версию…';updateError=''}
         try{
             const response=await invoke<UpdateInfo|null>('check_update',{force:manual});

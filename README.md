@@ -7,9 +7,9 @@
 
 Бесплатная медиатека для Windows. Переносите фотографии, видео и Live Photo с iPhone на компьютер и храните оригиналы у себя, без облака.
 
-[![Скачать для Windows x64](docs/download-windows.svg)](https://github.com/epossope/iPixly/releases/download/v0.2.4/iPixly_0.2.4_x64-setup.exe)
+[![Скачать для Windows x64](docs/download-windows.svg)](https://github.com/epossope/iPixly/releases/download/v0.2.5/iPixly_0.2.5_x64-setup.exe)
 
-**Версия 0.2.4 · Windows 10/11, 64 бит · предварительный релиз**
+**Версия 0.2.5 · Windows 10/11, 64 бит · предварительный релиз**
 
 ### Что умеет iPixly
 
@@ -17,7 +17,7 @@
 - Приём по Wi-Fi через LocalSend на iPhone.
 - Медиатека с датами, альбомами, избранным, фото и видео.
 - Светлая и тёмная темы, управление очередью и собственный выбор папки архива.
-- Уведомление о новом релизе, проверяемое скачивание и установка по подтверждению.
+- Уведомление о новом релизе, проверяемое скачивание и установка по подтверждению. Управление очередью и прогресс из трея.
 
 Целевой диапазон: iPhone 11 (2019) и новее, SE 2/3, iOS 13–18, 26 и 27; iPad с совместимой системой. Полный список проверенных сочетаний пока формируется. Альбомы и метаданные переносятся только при распознанной структуре Apple. [Совместимость и USB](docs/COMPATIBILITY.md). iPhone 5/5s и iPad mini 1–4 по USB – экспериментально.
 
@@ -37,4 +37,4 @@
 
 Для сборки нужны Windows x64, Rust/MSVC, Node.js, pnpm и WebView2. Установите зависимости командами pnpm --dir app install --frozen-lockfile и cargo fetch --locked; затем соберите интерфейс (pnpm --dir app build) и приложение (cargo build --locked -p ifoto-app --release). Для установщика используется [скрипт публичной сборки](scripts/build-public-release.ps1), который не включает DLL декодера.
 
-[Все версии](https://github.com/epossope/iPixly/releases) · [Что нового в 0.2.4](docs/RELEASE_NOTES_0.2.4.md) · [Декодер](docs/NATIVE_DECODER.md) · [Лицензия MIT](LICENSE) · [Лицензии зависимостей](THIRD_PARTY_NOTICES.md)
+[Все версии](https://github.com/epossope/iPixly/releases) · [Что нового в 0.2.5](docs/RELEASE_NOTES_0.2.5.md) · [Декодер](docs/NATIVE_DECODER.md) · [Лицензия MIT](LICENSE) · [Лицензии зависимостей](THIRD_PARTY_NOTICES.md)
