@@ -833,7 +833,7 @@
 </div>
 
 {#if viewerItem}
-    <PhotoViewer name={viewerItem.rel_path.split(/[\\/]/).pop()??viewerItem.rel_path} detail={localDate(archiveDay(viewerItem))+' · '+fmtBytes(viewerItem.size)}
+    <PhotoViewer mediaKey={viewerItem.asset_id+':'+viewerItem.rel_path+':'+(viewerItem.browse_session??'')} name={viewerItem.rel_path.split(/[\\/]/).pop()??viewerItem.rel_path} detail={localDate(archiveDay(viewerItem))+' · '+fmtBytes(viewerItem.size)}
         image={localImage} video={localVideo} poster={localPoster} busy={localBusy} quality={localQuality} message={localMessage}
         live={!!localCompanion} playingLive={localLive} canPrevious={localViewerIndex>0} canNext={localViewerIndex>=0&&localViewerIndex<viewerList.length-1}
         externalPlayback={localPlaybackFailed&&!localBusy&&!!(localLive?localCompanion&&isVideo(localCompanion):isVideo(viewerItem))} {nativeMedia} on:nativeenter={enterNativePane} on:nativeexit={e=>leaveNativePane(e.detail)} on:external={openExternalVideo} localActions={viewerItem.asset_id>0} favorite={viewerItem.favorite} hidden={viewerItem.hidden} on:close={closeViewer}

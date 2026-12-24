@@ -69,6 +69,47 @@ try{
  }
  await ev("window.__mock.orientationImage=null");
  console.log('PASS actual JPEG viewer pixels for all eight EXIF orientations, rotations and mirrors');
+ const large='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="2048" height="1024"><rect width="2048" height="1024" fill="#23506e"/><rect width="800" height="400" fill="#fcb74b"/></svg>');
+ for(const theme of ['dark','light']){
+   await ev("if(document.documentElement.dataset.theme!=="+JSON.stringify(theme)+")document.querySelector('.sidebar-theme').click()");
+   await wait("document.documentElement.dataset.theme==="+JSON.stringify(theme));
+   await ev("window.__mock.orientationImage="+JSON.stringify(large)+";document.querySelector('.photo-open[title=\"SYNTH_OLD.JPG\"]').click()");
+   await wait("document.querySelector('.photo-viewer .photo-canvas img')?.naturalWidth===2048");
+   await ev("document.querySelector('.rotate-photo').click()");
+   await wait("document.querySelector('.photo-viewer .photo-canvas img').style.transform.includes('rotate(45deg)')");
+   assert(await ev("(()=>{const st=document.querySelector('.viewer-stage').getBoundingClientRect(),im=document.querySelector('.photo-viewer .photo-canvas img').getBoundingClientRect();return im.left>=st.left-1&&im.right<=st.right+1&&im.top>=st.top-1&&im.bottom<=st.bottom+1})()"),'Rotated photo fits stage');
+   await ev("document.querySelector('.zoom-toggle').click()");
+   await wait("document.querySelector('.viewer-zoom-panel input')");
+   console.log('VIEWER_QA',await screenshot('viewer-controls-'+theme));
+   await ev("(()=>{const x=document.querySelector('.viewer-zoom-panel input');x.value='4';x.dispatchEvent(new Event('input',{bubbles:true}))})()");
+   await wait("document.querySelector('.zoom-percent')?.textContent==='400%'&&document.querySelector('.viewer-stage').scrollWidth>document.querySelector('.viewer-stage').clientWidth");
+   const before=await ev("(()=>{const a=document.querySelector('.viewer-stage');return {x:a.scrollLeft,y:a.scrollTop}})()");
+   const center=await ev("(()=>{const a=document.querySelector('.viewer-stage').getBoundingClientRect();return {x:a.left+a.width/2,y:a.top+a.height/2}})()");
+   await call('Input.dispatchMouseEvent',{type:'mousePressed',x:center.x,y:center.y,button:'left',clickCount:1});
+   await call('Input.dispatchMouseEvent',{type:'mouseMoved',x:center.x-80,y:center.y-50,button:'left',buttons:1});
+   await call('Input.dispatchMouseEvent',{type:'mouseReleased',x:center.x-80,y:center.y-50,button:'left',clickCount:1});
+   assert(await ev("(()=>{const a=document.querySelector('.viewer-stage');return Math.abs(a.scrollLeft-"+before.x+")>20||Math.abs(a.scrollTop-"+before.y+")>20})()"),'Pointer pan moves visible content');
+   await ev("document.querySelector('.viewer-stage').dispatchEvent(new WheelEvent('wheel',{deltaY:120,ctrlKey:true,bubbles:true,cancelable:true}))");
+   await wait("parseInt(document.querySelector('.zoom-percent').textContent)<400");
+   await ev("document.querySelector('.viewer-zoom-panel button').click()");
+   await wait("document.querySelector('.zoom-percent')?.textContent==='100%'");
+   const prevName=await ev("document.querySelector('.photo-viewer').getAttribute('aria-label')");
+   await ev("document.querySelector('.viewer-zoom-panel input').dispatchEvent(new WheelEvent('wheel',{deltaY:120,bubbles:true,cancelable:true}))");
+   assert.equal(await ev("document.querySelector('.photo-viewer').getAttribute('aria-label')"),prevName);
+   const dir=await ev("document.querySelector('.viewer-arrow.right').disabled?-1:1");
+   await ev("(()=>{const st=document.querySelector('.viewer-stage');for(let i=0;i<5;i++)st.dispatchEvent(new WheelEvent('wheel',{deltaY:"+dir+"*100,bubbles:true,cancelable:true}))})()");
+   await wait("document.querySelector('.photo-viewer')?.getAttribute('aria-label')!=="+JSON.stringify(prevName));
+   await wait("!document.querySelector('.viewer-zoom-panel')");
+   const afterName=await ev("document.querySelector('.photo-viewer').getAttribute('aria-label')");
+   await sleep(350);assert.equal(await ev("document.querySelector('.photo-viewer').getAttribute('aria-label')"),afterName);
+   await ev("window.dispatchEvent(new KeyboardEvent('keydown',{key:"+JSON.stringify(dir>0?'ArrowLeft':'ArrowRight')+",bubbles:true,cancelable:true}))");
+   await wait("document.querySelector('.photo-viewer')?.getAttribute('aria-label')==="+JSON.stringify(prevName));
+   await wait("document.querySelector('.photo-viewer .photo-canvas img')?.style.transform.includes('rotate(0deg)')");
+   await ev("window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))");
+   await wait("!document.querySelector('.photo-viewer')");
+   console.log('PASS '+theme+' viewer fit / rotation / zoom / pointer pan / Ctrl wheel / one navigation per burst / keyboard / reset');
+ }
+ await ev("window.__mock.orientationImage=null;if(document.documentElement.dataset.theme!=='dark')document.querySelector('.sidebar-theme').click()");
  const libraryScreenshot=await screenshot('compact-library');
  await call('Emulation.setDeviceMetricsOverride',{width:1050,height:740,deviceScaleFactor:1,mobile:false});
  await sleep(100);

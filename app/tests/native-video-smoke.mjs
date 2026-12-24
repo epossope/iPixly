@@ -104,6 +104,15 @@ try{
  const stillScreenshot=path.join(profile,'synthetic-live-static-minimal.png');fs.writeFileSync(stillScreenshot,Buffer.from((await call('Page.captureScreenshot',{format:'png'})).data,'base64'));
  await ev("document.querySelector('.viewer-back').click()");
  await wait("!document.querySelector('.photo-viewer')");
+ const noPosterBefore=await ev("window.__mock.native.opens.length");
+ await ev("window.__mock.rejectNative=false;window.__mock.missingLivePoster=true;[...document.querySelectorAll('.photo-open')].find(x=>x.title==='SYNTH_LIVE.JPG').click()");
+ await wait("document.querySelector('.viewer-footer')?.innerText.includes('Готовим воспроизведение Live Photo')");
+ assert(await ev("!document.querySelector('.embedded-play')"),'No redundant play during auto startup');
+ await wait("window.__mock.native.opens.length==="+(noPosterBefore+1)+"&&document.querySelector('.native-controls button[aria-label=Пауза]:not(:disabled)')");
+ assert(await ev("document.querySelector('.rotate-photo').disabled&&document.querySelector('.zoom-toggle').disabled"));
+ await ev("document.querySelector('.viewer-back').click();window.__mock.missingLivePoster=false");
+ await wait("!document.querySelector('.photo-viewer')");
+ console.log('PASS Live autoplay even when still preview unavailable, one startup and disabled native transforms');
  await ev("window.__mock.video=[];window.__mock.rejectNative=true;[...document.querySelectorAll('.photo-open')].find(x=>x.title==='SYNTH_VIDEO.MOV').click()");
  await wait("window.__mock.video.length===1");
  assert.deepEqual(await ev("window.__mock.video"),[true]);

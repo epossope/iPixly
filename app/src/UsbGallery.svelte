@@ -375,7 +375,7 @@
     </div>
 {/if}
 {#if active && viewerFile}
-    <PhotoViewer {decoderBootstrap} name={viewerFile.name} detail={localDate(day(viewerFile))+' · '+byteLabel(viewerFile.size)} image={viewerImage} video={viewerVideo} poster={viewerPoster} busy={viewerBusy} quality={viewerQuality} message={viewerMessage} live={!!viewerCompanion} liveLabel="Live" {playingLive} canPrevious={viewerIndex>0} canNext={viewerIndex>=0&&viewerIndex<filtered.length-1} nativeMedia={viewerVideo&&viewerRequest?{previewRequest:viewerRequest}:null} selectable selected={selected.has(viewerId)}
+    <PhotoViewer {decoderBootstrap} mediaKey={viewerId} name={viewerFile.name} detail={localDate(day(viewerFile))+' · '+byteLabel(viewerFile.size)} image={viewerImage} video={viewerVideo} poster={viewerPoster} busy={viewerBusy} quality={viewerQuality} message={viewerMessage} live={!!viewerCompanion} liveLabel="Live" {playingLive} canPrevious={viewerIndex>0} canNext={viewerIndex>=0&&viewerIndex<filtered.length-1} nativeMedia={viewerVideo&&viewerRequest?{previewRequest:viewerRequest}:null} selectable selected={selected.has(viewerId)}
         on:close={closeViewer} on:previous={()=>navigate(-1)} on:next={()=>navigate(1)} on:toggle={()=>toggle(viewerId)} on:live={toggleLive} on:mediaerror={mediaError}/>
 {/if}
 <style>
