@@ -1,4 +1,4 @@
-iPixly 0.3.0 - third-party licensing and source notices
+iPixly 0.3.1 - third-party licensing and source notices
 Windows x86_64 dependency inventory from the locked normal/build Cargo tree, includes build tools conservatively. This public package does not distribute libmpv/FFmpeg. The application may retrieve the pinned upstream decoder directly on first launch; no decoder binary is included in this package. Microsoft WebView2 Runtime is a separate system component: https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution and https://learn.microsoft.com/en-us/microsoft-edge/webview2/how-to/static
 ---- iPixly project MIT ----
 MIT License
@@ -779,10 +779,10 @@ Redistribution and use in source and binary forms, with or without modification,
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
-======== alloc-stdlib 0.3.0 -- BSD-3-Clause ========
-Exact unmodified registry source: https://static.crates.io/crates/alloc-stdlib/alloc-stdlib-0.3.0.crate
+======== alloc-stdlib 0.3.1 -- BSD-3-Clause ========
+Exact unmodified registry source: https://static.crates.io/crates/alloc-stdlib/alloc-stdlib-0.3.1.crate
 Upstream repository: https://github.com/dropbox/rust-alloc-no-stdlib; exact source commit 0a81fd6928ea3b33c8cd484aa4575d50ffb98012
----- alloc-stdlib-0.3.0-LICENSE ----
+---- alloc-stdlib-0.3.1-LICENSE ----
 Copyright (c) 2016 Dropbox, Inc.
 All rights reserved.
 
@@ -16275,8 +16275,8 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-======== fallible-iterator 0.3.0 -- MIT/Apache-2.0 ========
-Exact unmodified registry source: https://static.crates.io/crates/fallible-iterator/fallible-iterator-0.3.0.crate
+======== fallible-iterator 0.3.1 -- MIT/Apache-2.0 ========
+Exact unmodified registry source: https://static.crates.io/crates/fallible-iterator/fallible-iterator-0.3.1.crate
 ---- LICENSE-APACHE ----
                                  Apache License
                            Version 2.0, January 2004
@@ -58265,8 +58265,8 @@ THE SOFTWARE.
 
 
 
-======== web_atoms 0.3.0 -- MIT OR Apache-2.0 ========
-Exact unmodified registry source: https://static.crates.io/crates/web_atoms/web_atoms-0.3.0.crate
+======== web_atoms 0.3.1 -- MIT OR Apache-2.0 ========
+Exact unmodified registry source: https://static.crates.io/crates/web_atoms/web_atoms-0.3.1.crate
 ---- LICENSE-APACHE ----
                               Apache License
                         Version 2.0, January 2004
