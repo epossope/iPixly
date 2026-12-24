@@ -181,6 +181,33 @@ fn jpeg_dimensions(bytes:&[u8])->Option<(u32,u32)>{
     }
     None
 }
+/// A PNG thumbnail can be rendered without the Windows Shell provider,
+/// which sometimes has no thumbnail for iPhone screenshots. Decode only
+/// bounded verified held bytes; never cache/send the full original to grid.
+fn held_png_thumbnail(mut file:File,rel:&str)->Option<String>{
+    use std::io::{Read,Seek,SeekFrom};
+    if !Path::new(rel).extension()?.to_str()?.eq_ignore_ascii_case("png"){return None}
+    const MAX_BYTES:u64=12*1024*1024;const MAX_PIXELS:u64=16_000_000;
+    let len=file.metadata().ok()?.len();if len<24||len>MAX_BYTES{return None}
+    file.seek(SeekFrom::Start(0)).ok()?;
+    let mut data=Vec::new();file.take(MAX_BYTES+1).read_to_end(&mut data).ok()?;if data.len() as u64!=len{return None}
+    let mut d=png::Decoder::new(std::io::Cursor::new(data));
+    d.set_transformations(png::Transformations::EXPAND|png::Transformations::STRIP_16);
+    d.set_limits(png::Limits{bytes:80*1024*1024});
+    let mut r=d.read_info().ok()?;let (w,h)=(r.info().width,r.info().height);
+    if w==0||h==0||u64::from(w)*u64::from(h)>MAX_PIXELS{return None}
+    let len=r.output_buffer_size()?;if len>64_000_000{return None}
+    let mut pixels=vec![0;len];let info=r.next_frame(&mut pixels).ok()?;
+    let channels=match info.color_type{png::ColorType::Grayscale=>1,png::ColorType::GrayscaleAlpha=>2,png::ColorType::Rgb=>3,png::ColorType::Rgba=>4,_=>return None};
+    let (w,h)=(info.width as usize,info.height as usize);let max=w.max(h);let tw=if max>256{(w*256/max).max(1)}else{w};let th=if max>256{(h*256/max).max(1)}else{h};
+    let mut thumb=Vec::with_capacity(tw*th*channels);
+    for y in 0..th{for x in 0..tw{let i=((y*h/th)*w+x*w/tw)*channels;thumb.extend_from_slice(pixels.get(i..i+channels)?)}}
+    let mut output=Vec::new();{
+        let mut encoder=png::Encoder::new(&mut output,tw as u32,th as u32);encoder.set_color(info.color_type);
+        let mut writer=encoder.write_header().ok()?;writer.write_image_data(&thumb).ok()?;writer.finish().ok()?;
+    }
+    Some(format!("data:image/png;base64,{}",STANDARD.encode(output)))
+}
 #[cfg(windows)]
 pub(crate) fn native_image(path: &Path, size: u32) -> Option<String> {
     use std::{mem::size_of, os::windows::ffi::OsStrExt};
@@ -368,7 +395,7 @@ pub async fn archive_thumbnails(
     if let Ok(mut cache)=THUMB_CACHE.lock(){cache.activate(&root);}
     let permit = if size==1600 {
         tokio::time::timeout(std::time::Duration::from_secs(15),VIEWER_SLOT.acquire()).await.map_err(|_|"Предпросмотр занят")?.map_err(|_|"Предпросмотр недоступен")?
-    }else{SLOTS.try_acquire().map_err(|_| "Миниатюры заняты, повторите")?};
+    }else{tokio::time::timeout(std::time::Duration::from_secs(3),SLOTS.acquire()).await.map_err(|_|"Миниатюры заняты, повторите")?.map_err(|_|"Миниатюры недоступны")?};
     let bundle=decoder_bundle(&app);
     let task = tauri::async_runtime::spawn_blocking(move || {
         // Keep a lightweight broker for this batch; native decoding runs only in a child.
@@ -401,7 +428,7 @@ pub async fn archive_thumbnails(
                     // instead requests the higher-resolution child first.
                     if size==256{native_image(&p,size).or_else(||worker())}
                     else{worker().or_else(||native_image(&p,size))}
-                }else if size==1600{browser_photo(holds.last()?.try_clone().ok()?,&key.rel).or_else(||native_image(&p,size))}else{native_image(&p,size)}?;
+                }else if size==1600{browser_photo(holds.last()?.try_clone().ok()?,&key.rel).or_else(||native_image(&p,size))}else{native_image(&p,size).or_else(||held_png_thumbnail(holds.last()?.try_clone().ok()?,&key.rel))}?;
                 if stop.load(Ordering::Acquire)||grant.cancelled()||holds.last()?.metadata().ok()?.modified().ok()?!=key.modified{return None}
                 if let Ok(mut cache)=THUMB_CACHE.lock(){cache.put(key,data.clone());}
                 Some(data)
@@ -424,6 +451,14 @@ pub async fn archive_thumbnails(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn png_grid_fallback_scales_real_pixels_and_rejects_mismatched_type(){
+        let dir=tempfile::tempdir().unwrap();let p=dir.path().join("screen.png");
+        let mut out=Vec::new();{let mut e=png::Encoder::new(&mut out,1024,512);e.set_color(png::ColorType::Rgb);let mut w=e.write_header().unwrap();w.write_image_data(&vec![127;1024*512*3]).unwrap();w.finish().unwrap();}
+        std::fs::write(&p,&out).unwrap();let data=held_png_thumbnail(File::open(&p).unwrap(),"screen.png").unwrap();
+        let raw=STANDARD.decode(data.split_once(',').unwrap().1).unwrap();let decoder=png::Decoder::new(std::io::Cursor::new(raw));let r=decoder.read_info().unwrap();assert_eq!((r.info().width,r.info().height),(256,128));
+        assert!(held_png_thumbnail(File::open(&p).unwrap(),"screen.jpg").is_none());
+    }
     #[test]
     fn direct_browser_photo_is_bounded_and_uses_exact_held_file(){
         let d=tempfile::tempdir().unwrap();let p=d.path().join("synthetic.png");

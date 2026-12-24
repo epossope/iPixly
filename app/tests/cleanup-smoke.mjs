@@ -8,15 +8,17 @@ import assert from 'node:assert/strict';
 const root=path.dirname(fileURLToPath(import.meta.url));
 const dist=path.join(root,'../dist'),mock=fs.readFileSync(path.join(root,'mock-collections.js'),'utf8')+`
 ;(function(){
- const base=window.__TAURI_INTERNALS__.invoke;let token=0;
+ const base=window.__TAURI_INTERNALS__.invoke;let token=0,stopped=false,thumbCalls=0,restored=false;
  const c=[{asset_id:2,rel_path:'imported/SYNTH_RAW.DNG',browse_session:null,size:1234,reason:'duplicate',group:'synthetic-group',score:null},{asset_id:2,rel_path:'imported/SYNTH_RAW.DNG',browse_session:null,size:1234,reason:'small_file',group:null,score:null},{asset_id:3,rel_path:'imported/SYNTH_OLD.JPG',browse_session:null,size:1234,reason:'blur_hint',group:null,score:.1}];
  window.__TAURI_INTERNALS__.invoke=async(cmd,args={})=>{
-   if(cmd==='cleanup_start'){window.__mock.calls[cmd]=(window.__mock.calls[cmd]||0)+1;return {token:++token}}
-   if(cmd==='cleanup_poll')return {progress:{total:2,examined:2,hashed:2,hashed_bytes:2468,decoded:1,decode_skipped:1,skipped:0,result_count:3,limited:false,done:true,cancelled:false},candidates:args.offset?[]:c,next:3};
-   if(cmd==='cleanup_cancel')return;
+   if(cmd==='get_queue_summary'&&window.__mock.cleanupImport){const x=await base(cmd,args);return {...x,total:1,queued:1}}
+   if(cmd==='cleanup_start'){window.__mock.calls[cmd]=(window.__mock.calls[cmd]||0)+1;stopped=false;return {token:++token}}
+   if(cmd==='cleanup_poll')return {progress:{total:token===1?5:2,examined:2,hashed:2,hashed_bytes:2468,decoded:1,decode_skipped:1,skipped:0,result_count:3,limited:token===1,done:token!==1||stopped,cancelled:token===1&&stopped},candidates:args.offset?[]:c,next:3};
+   if(cmd==='cleanup_cancel'){stopped=true;return}
    if(cmd==='cleanup_remove'){window.__mock.calls[cmd]=(window.__mock.calls[cmd]||0)+1;window.__mock.removePayload=args;const partial=window.__mock.calls[cmd]===2;return {removed:partial?args.entries.slice(0,1):[],failed:args.entries.slice(partial?1:0).map(x=>({...x,error:'synthetic stale selection'})),quarantine_path:partial?'F:/synthetic-archive/.ifoto-trash':''}}
-   if(cmd==='cleanup_trash_list')return [{operation_id:'synthetic-op',rel_path:'imported/SYNTH_RAW.DNG',size:1234}];
-   if(cmd==='cleanup_restore'){window.__mock.calls[cmd]=(window.__mock.calls[cmd]||0)+1;window.__mock.restorePayload=args;return {restored:args.operationIds,failed:[]}}
+   if(cmd==='archive_thumbnails'&&token>0&&++thumbCalls===1){window.__mock.cleanupThumbRetry=true;return args.entries.map(()=>null)}
+   if(cmd==='cleanup_trash_list')return restored?[]:[{operation_id:'synthetic-op',rel_path:'imported/SYNTH_RAW.DNG',size:1234}];
+   if(cmd==='cleanup_restore'){window.__mock.calls[cmd]=(window.__mock.calls[cmd]||0)+1;window.__mock.restorePayload=args;restored=true;return {restored:args.operationIds,failed:[]}}
    return base(cmd,args)
  }
 })()
@@ -53,7 +55,10 @@ try{
  assert(await ev("document.querySelector('.cleanup-head').getBoundingClientRect().height<=48"));
  await ev("document.querySelector('.cleanup-head .primary').click()");
  await wait("document.querySelectorAll('.cleanup-grid .card').length===2");
+ await ev("[...document.querySelectorAll('.cleanup-head button')].find(x=>x.innerText==='Остановить').click()");
+ await wait("document.querySelector('.progress-row').innerText.includes('Остановлено')&&!document.querySelector('.cleanup-grid .check').disabled");
  await wait("document.querySelectorAll('.cleanup-grid .photo img').length===2");
+ assert(await ev("window.__mock.cleanupThumbRetry===true"));
  async function shot(name){const file=path.join(profile,name+'.png');fs.writeFileSync(file,Buffer.from((await call('Page.captureScreenshot',{format:'png'})).data,'base64'));return file}
  const shots=[await shot('cleanup-wide')];
  await ev("document.querySelector('.sidebar-theme').click()");await sleep(150);
@@ -64,9 +69,15 @@ try{
  console.log('CLEANUP_SCREENSHOTS',...shots);
  assert.equal(await ev("document.querySelectorAll('.cleanup-grid .card.selected').length"),0);
  assert.equal(await ev("window.__mock.calls.cleanup_remove||0"),0);
+ await ev("window.__mock.cleanupImport=true");
+ await wait("document.querySelector('.status-hint')?.innerText.includes('Перемещение и восстановление доступны')");
+ assert(await ev("!document.querySelector('.cleanup-grid .check').disabled"));
  await ev("document.querySelector('.cleanup-grid .check').click()");
+ await wait("document.querySelector('.cleanup-head .danger-action')?.disabled===true");
+ await ev("window.__mock.cleanupImport=false");
+ await wait("document.querySelector('.cleanup-head .danger-action')?.disabled===false");
  await wait("document.querySelectorAll('.cleanup-grid .card.selected').length===1");
- await ev("[...document.querySelectorAll('.cleanup-filters button')].find(x=>x.innerText.includes('Малые файлы')).click()");
+ await ev("[...document.querySelectorAll('.cleanup-filters button')].find(x=>x.innerText.includes('Копии')).click()");
  await wait("document.querySelectorAll('.cleanup-grid .card').length===1&&document.querySelector('.cleanup-grid .card.selected')");
  const enabled=await ev("!document.querySelector('.cleanup-head .danger-action').disabled");
  if(enabled){
@@ -91,17 +102,19 @@ try{
    assert.equal(await ev("document.querySelectorAll('.cleanup-grid .card.selected').length"),0);
    await ev("document.querySelector('.cleanup-head button[title=\"Корзина iPixly\"]').click()");
    await wait("document.querySelector('.trash-list input')");
+   assert(await ev("!document.querySelector('.cleanup-grid')&&!document.querySelector('.cleanup-filters')"));
    await ev("document.querySelector('.trash-list input').click()");
-   await ev("[...document.querySelectorAll('.trash-head button')].find(x=>x.innerText.startsWith('Восстановить')).click()");
+   await ev("[...document.querySelectorAll('.cleanup-head button')].find(x=>x.innerText.startsWith('Восстановить')).click()");
    await wait("document.querySelector('.trash-panel .confirm')");
    await ev("document.querySelector('.trash-panel .confirm .subtle').click()");
    assert.equal(await ev("window.__mock.calls.cleanup_restore||0"),0);
-   await ev("[...document.querySelectorAll('.trash-head button')].find(x=>x.innerText.startsWith('Восстановить')).click()");
+   await ev("[...document.querySelectorAll('.cleanup-head button')].find(x=>x.innerText.startsWith('Восстановить')).click()");
    await ev("document.querySelector('.trash-panel .confirm .primary').click()");
-   await wait("window.__mock.calls.cleanup_restore===1&&window.__mock.calls.cleanup_start===4");
+   await wait("window.__mock.calls.cleanup_restore===1&&document.querySelector('.trash-empty')");
    assert(await ev("window.__mock.restorePayload.confirm===true&&window.__mock.restorePayload.operationIds[0]==='synthetic-op'"));
-   await wait("document.querySelectorAll('.cleanup-grid .card').length===2");
-   assert(await ev("document.querySelector('.cleanup-panel').innerText.includes('Восстановлено: 1')"));
+   assert(await ev("!document.querySelector('.cleanup-grid')&&document.querySelector('.cleanup-panel').innerText.includes('Восстановлено: 1')"));
+   await ev("document.querySelector('.cleanup-head .icon-action').click()");
+   await wait("document.querySelector('.cleanup-filters')&&!document.querySelector('.trash-panel')");
  }else{
    assert.equal(await ev("window.__mock.calls.cleanup_remove||0"),0);
    await ev("document.querySelector('.cleanup-head .primary').click()");

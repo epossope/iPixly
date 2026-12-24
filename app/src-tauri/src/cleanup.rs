@@ -48,9 +48,13 @@ pub(crate) fn cleanup_idle(cleanup:&CleanupState,a:&crate::state::Archive)->bool
 pub(crate) fn deletion_candidates(cleanup:&CleanupState,a:&crate::state::Archive,token:u64,refs:&[CleanupRef])->Result<Vec<CleanupProof>,String>{
     if refs.is_empty()||refs.len()>500{return Err("Недопустимое число выбранных файлов".into())}
     let registry=cleanup.0.lock().map_err(|_|"Анализ недоступен")?;
-    let scan=registry.as_ref().filter(|s|s.token==token&&s.session==a.browse.session&&s.root==a.root).ok_or("Анализ больше не актуален")?;
+    let scan=current_scan(registry.as_ref(),token,a.browse.session,&a.root).ok_or("Анализ больше не актуален")?;
+    resolve_candidate_proofs(scan,refs)
+}
+fn current_scan<'a>(scan:Option<&'a Scan>,token:u64,session:u64,root:&Path)->Option<&'a Scan>{scan.filter(|s|s.token==token&&s.session==session&&s.root==root)}
+fn resolve_candidate_proofs(scan:&Scan,refs:&[CleanupRef])->Result<Vec<CleanupProof>,String>{
     let snapshot=scan.snapshot.lock().map_err(|_|"Анализ недоступен")?;
-    if !snapshot.progress.done||snapshot.progress.cancelled||scan.stop.load(Ordering::Acquire){return Err("Дождитесь завершения актуального анализа".into())}
+    if !snapshot.progress.done{return Err("Дождитесь завершения актуального анализа".into())}
     let actual=snapshot.results.iter().map(|c|(c.asset_id,c.rel_path.as_str(),c.browse_session)).collect::<HashSet<_>>();
     let mut selected=HashSet::new();let mut proofs=Vec::new();
     for r in refs{let key=(r.asset_id,r.rel_path.clone(),r.browse_session);if !selected.insert(key.clone())||!actual.contains(&(r.asset_id,r.rel_path.as_str(),r.browse_session)){return Err("Файл не входит в актуальные результаты".into())}
@@ -270,6 +274,25 @@ pub fn cleanup_cancel(window:WebviewWindow,cleanup:State<'_,CleanupState>,token:
 #[cfg(test)]
 mod tests{
  use super::*;
+ #[test]fn stopped_scan_only_returns_finished_proven_candidates(){
+    let r=CleanupRef{asset_id:5,rel_path:"imported/a.png".into(),browse_session:None};
+    let input=Input{id:5,session:None,rel:r.rel_path.clone(),size:3,mtime:SystemTime::UNIX_EPOCH,is_video:false,screenshot_metadata:true,expected_sha:None};
+    let proof=CleanupProof{asset_id:5,rel_path:r.rel_path.clone(),browse_session:None,size:3,modified:input.mtime,expected_sha:None,file_identity:Some((1,2))};
+    let snap=Arc::new(Mutex::new(Snapshot::default()));
+    let scan=Scan{token:1,session:2,root:PathBuf::from("synthetic"),stop:Arc::new(AtomicBool::new(true)),snapshot:snap.clone()};
+    {let mut s=snap.lock().unwrap();s.results.push(input.candidate("screenshot_metadata",None,None));s.proofs.insert((r.asset_id,r.rel_path.clone(),r.browse_session),proof);}
+    assert!(current_scan(Some(&scan),1,2,Path::new("synthetic")).is_some());
+    assert!(current_scan(None,1,2,Path::new("synthetic")).is_none());
+    assert!(current_scan(Some(&scan),9,2,Path::new("synthetic")).is_none());
+    assert!(current_scan(Some(&scan),1,9,Path::new("synthetic")).is_none());
+    assert!(current_scan(Some(&scan),1,2,Path::new("other")).is_none());
+    assert!(resolve_candidate_proofs(&scan,std::slice::from_ref(&r)).is_err());
+    {let mut s=snap.lock().unwrap();s.progress.done=true;s.progress.cancelled=true;}
+    assert_eq!(resolve_candidate_proofs(&scan,std::slice::from_ref(&r)).unwrap()[0].file_identity,Some((1,2)));
+    let fake=CleanupRef{asset_id:6,..r.clone()};assert!(resolve_candidate_proofs(&scan,&[fake]).is_err());
+    assert!(resolve_candidate_proofs(&scan,&[r.clone(),r.clone()]).is_err());
+    snap.lock().unwrap().proofs.clear();assert!(resolve_candidate_proofs(&scan,&[r]).is_err());
+ }
  #[test]fn dimensions_are_original_headers_not_thumbnail_sizes(){
     let mut png=b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();png.extend_from_slice(&320u32.to_be_bytes());png.extend_from_slice(&240u32.to_be_bytes());assert_eq!(dimensions(&png),Some((320,240)));assert!(small_dimensions(320,240));assert!(!small_dimensions(4032,3024));assert!(screenshot_dimensions("IMG_1245.PNG",1179,2556));assert!(!screenshot_dimensions("IMG_1245.JPG",1179,2556));
     let jpeg=[0xff,0xd8,0xff,0xc0,0,8,8,0x0b,0xd0,0x0f,0xc0,1];assert_eq!(dimensions(&jpeg),Some((4032,3024)));assert!(dimensions(&jpeg[..8]).is_none());
