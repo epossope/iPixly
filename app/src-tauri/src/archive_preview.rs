@@ -139,6 +139,36 @@ pub(crate) fn index_live_resource(root:&Path,catalog:&ifoto_core::catalog::Catal
     Ok(identity.is_some())
 }
 /// Local explicit photo viewer fallback for ordinary browser-supported images.
+pub(crate) fn still_needs_orientation(rel:&str)->bool{Path::new(rel).extension().and_then(|s|s.to_str()).is_some_and(|ext|matches!(ext.to_ascii_lowercase().as_str(),"heic"|"heif"|"avif"))}
+/// Software render is not an authoritative HEIF orientation provider. Refuse
+/// it for any explicit transform or EXIF item when the oriented providers
+/// fail. Scan only complete metadata boxes, and treat unknown as unsafe.
+fn heif_untransformed(bytes:&[u8])->bool{
+    fn payload<'a>(mut data:&'a [u8],kind:&[u8;4])->Option<&'a [u8]>{
+        while data.len()>=8{
+            let n=u32::from_be_bytes(data[..4].try_into().ok()?) as usize;
+            let (n,head)=if n==1{(usize::try_from(u64::from_be_bytes(data.get(8..16)?.try_into().ok()?)).ok()?,16)}else if n==0{(data.len(),8)}else{(n,8)};
+            if n<head||n>data.len(){return None}if &data[4..8]==kind{return Some(&data[head..n])}data=&data[n..];
+        }None
+    }
+    let Some(meta)=payload(bytes,b"meta")else{return false};let Some(meta)=meta.get(4..)else{return false};
+    let Some(iprp)=payload(meta,b"iprp")else{return false};let Some(mut props)=payload(iprp,b"ipco")else{return false};
+    if meta.windows(4).any(|w|w==b"Exif"){return false}
+    while !props.is_empty(){
+        if props.len()<8{return false}
+        let n=u32::from_be_bytes(props[..4].try_into().unwrap()) as usize;
+        if n<8||n>props.len(){return false}
+        match &props[4..8]{b"imir"=>return false,b"irot" if n!=9||props[8]!=0=>return false,_=>{}}
+        props=&props[n..];
+    }true
+}
+fn software_still_safe(mut file:File,rel:&str)->bool{
+    use std::io::{Read,Seek,SeekFrom};
+    if !still_needs_orientation(rel){return true}
+    let mut prefix=Vec::new();
+    if file.seek(SeekFrom::Start(0)).is_err()||file.take(256*1024).read_to_end(&mut prefix).is_err(){return false}
+    heif_untransformed(&prefix)
+}
 /// Held file only, bounded bytes and pixel dimensions; no gallery-wide reads.
 fn browser_photo(mut file:File,rel:&str)->Option<String>{
     use std::io::{Read,Seek,SeekFrom};
@@ -355,6 +385,7 @@ pub(crate) fn usb_bundled_preview(app:&AppHandle,staged:&tempfile::NamedTempFile
     // Existing exact temporary handle, read-only access (not reopening its filename).
     let h=unsafe{ReOpenFile(HANDLE(staged.as_file().as_raw_handle()),GENERIC_READ.0,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,FILE_FLAGS_AND_ATTRIBUTES(0))}.ok()?;
     let file=unsafe{File::from_raw_handle(h.0)};
+    if !software_still_safe(file.try_clone().ok()?,rel){return None}
     if file.metadata().ok()?.len()!=staged.as_file().metadata().ok()?.len(){return None}
     let decoder=crate::native_player::ThumbnailDecoder::new(&decoder_bundle(app)?)?;
     decoder.frame_png(file,rel,1600,cancel,std::time::Instant::now()+std::time::Duration::from_secs(6))
@@ -420,6 +451,7 @@ pub async fn archive_thumbnails(
                 if let Some(cached)=THUMB_CACHE.lock().ok()?.get(&key){return Some(cached)}
                 let data=if crate::native_player::thumbnail_supports(&key.rel){
                     let mut worker=||{
+                        if !software_still_safe(holds.last()?.try_clone().ok()?,&key.rel){return None}
                         let codec=decoder.get_or_insert_with(||bundle.as_ref().and_then(|dir|crate::native_player::ThumbnailDecoder::new(dir)));
                         codec.as_ref().and_then(|c|c.frame_png(holds.last()?.try_clone().ok()?,&key.rel,size,stop.clone(),deadline))
                     };
@@ -427,7 +459,9 @@ pub async fn archive_thumbnails(
                     // an isolated decoder handles HEIC and video; the viewer
                     // instead requests the higher-resolution child first.
                     if size==256{native_image(&p,size).or_else(||worker())}
-                    else{worker().or_else(||native_image(&p,size))}
+                    else if still_needs_orientation(&key.rel){
+                        native_image(&p,size).or_else(||grant.sha.as_ref().and_then(|sha|crate::apple_cover_cache::read_cover(&archive_meta,sha))).or_else(||worker())
+                    }else{worker().or_else(||native_image(&p,size))}
                 }else if size==1600{browser_photo(holds.last()?.try_clone().ok()?,&key.rel).or_else(||native_image(&p,size))}else{native_image(&p,size).or_else(||held_png_thumbnail(holds.last()?.try_clone().ok()?,&key.rel))}?;
                 if stop.load(Ordering::Acquire)||grant.cancelled()||holds.last()?.metadata().ok()?.modified().ok()?!=key.modified{return None}
                 if let Ok(mut cache)=THUMB_CACHE.lock(){cache.put(key,data.clone());}
@@ -458,6 +492,17 @@ mod tests {
         std::fs::write(&p,&out).unwrap();let data=held_png_thumbnail(File::open(&p).unwrap(),"screen.png").unwrap();
         let raw=STANDARD.decode(data.split_once(',').unwrap().1).unwrap();let decoder=png::Decoder::new(std::io::Cursor::new(raw));let r=decoder.read_info().unwrap();assert_eq!((r.info().width,r.info().height),(256,128));
         assert!(held_png_thumbnail(File::open(&p).unwrap(),"screen.jpg").is_none());
+    }
+    #[test]
+    fn heif_fallback_refuses_rotation_mirroring_and_exif(){
+        fn bx(k:&[u8;4],body:&[u8])->Vec<u8>{let mut b=((8+body.len()) as u32).to_be_bytes().to_vec();b.extend(k);b.extend(body);b}
+        let sample=|property:Vec<u8>,exif:bool|{let mut body=vec![0;4];body.extend(bx(b"iprp",&bx(b"ipco",&property)));if exif{body.extend(bx(b"iinf",b"Exif"))}bx(b"meta",&body)};
+        assert!(heif_untransformed(&sample(bx(b"irot",&[0]),false)));
+        for i in [1,2,3]{assert!(!heif_untransformed(&sample(bx(b"irot",&[i]),false)))}
+        for i in [0,1]{assert!(!heif_untransformed(&sample(bx(b"imir",&[i]),false)))}
+        assert!(!heif_untransformed(&sample(bx(b"irot",&[0]),true)));
+        assert!(!heif_untransformed(b"truncated"));
+        assert!(still_needs_orientation("a.HEIC"));assert!(!still_needs_orientation("a.MOV"));
     }
     #[test]
     fn direct_browser_photo_is_bounded_and_uses_exact_held_file(){

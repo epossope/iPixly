@@ -594,7 +594,7 @@
                 if(attempt<2)await new Promise(resolve=>setTimeout(resolve,attempt===0?400:1000));
             }
             if(!current())return;
-            localMessage=localImage?'Показана миниатюра: полноразмерный предпросмотр недоступен.':'Не удалось открыть изображение. Проверьте доступ к файлу и повторите.';
+            localMessage=localImage?'Показана миниатюра: полноразмерный предпросмотр недоступен.':/\.(heic|heif|avif)$/i.test(i.rel_path)?'Не удалось получить корректно ориентированный предпросмотр HEIF. Оригинал сохранён; проверьте поддержку формата Windows.':'Не удалось открыть изображение. Проверьте доступ к файлу и повторите.';
         }finally{if(current())localBusy=false}
     }
     async function prepareNativeVideo(_item:Item,ticket:number){

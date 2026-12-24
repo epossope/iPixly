@@ -47,6 +47,28 @@ try{
  await ev(rawTile+".querySelector('.local-fav').click()");
  await wait(rawTile+".querySelector('.local-fav').getAttribute('aria-pressed')==='true'");
  console.log('PASS single red SVG favorite in upper-right, toggles both ways');
+ const tileNames=()=>ev("[...document.querySelectorAll('.archive-gallery .photo-open')].map(x=>x.title).sort()");
+ assert.deepEqual(await tileNames(),['SYNTH_LIVE.JPG','SYNTH_OLD.JPG','SYNTH_RAW.DNG','SYNTH_VIDEO.MOV']);
+ for(const [label,expected] of [['Видео',['SYNTH_VIDEO.MOV']],['Live',['SYNTH_LIVE.JPG']],['Фото',['SYNTH_LIVE.JPG','SYNTH_OLD.JPG','SYNTH_RAW.DNG']]]){
+   await ev("[...document.querySelectorAll('.archive-head .filters button')].find(x=>x.innerText==="+JSON.stringify(label)+").click()");
+   await wait("JSON.stringify([...document.querySelectorAll('.archive-gallery .photo-open')].map(x=>x.title).sort())==="+JSON.stringify(JSON.stringify(expected)));
+ }
+ await ev("[...document.querySelectorAll('.archive-head .filters button')].find(x=>x.innerText==='Все').click()");
+ await wait("document.querySelectorAll('.archive-gallery .photo-open').length===4");
+ console.log('PASS library filters logical all, ordinary video only, Live still, photos including Live; companion hidden');
+ const base=fs.readFileSync(path.join(root,'orientation-synthetic.jpg'));
+ const corners=['RGBY','GRYB','YBGR','BYRG','RBGY','BRYG','YGBR','GYRB'];
+ for(let o=1;o<=8;o++){
+   const exif=Buffer.from([255,225,0,34,69,120,105,102,0,0,73,73,42,0,8,0,0,0,1,0,18,1,3,0,1,0,0,0,o,0,0,0,0,0,0,0]);
+   const uri='data:image/jpeg;base64,'+Buffer.concat([base.subarray(0,2),exif,base.subarray(2)]).toString('base64');
+   await ev("window.__mock.orientationImage="+JSON.stringify(uri)+";document.querySelector('.photo-open[title=\"SYNTH_OLD.JPG\"]').click()");
+   await wait("document.querySelector('.photo-viewer .viewer-stage img')?.src==="+JSON.stringify(uri)+"&&document.querySelector('.photo-viewer .viewer-stage img')?.naturalWidth>0");
+   const result=await ev("(()=>{const img=document.querySelector('.photo-viewer .viewer-stage img'),c=document.createElement('canvas');c.width=img.naturalWidth;c.height=img.naturalHeight;const x=c.getContext('2d');x.drawImage(img,0,0);const color=(a,b)=>{const [r,g,bl]=x.getImageData(a,b,1,1).data;return r>150&&g>150?'Y':r>g&&r>bl?'R':g>r&&g>bl?'G':'B'};return {w:c.width,h:c.height,corners:color(5,5)+color(c.width-6,5)+color(5,c.height-6)+color(c.width-6,c.height-6)}})()");
+   assert.deepEqual(result,{w:o>=5?40:80,h:o>=5?80:40,corners:corners[o-1]});
+   await ev("document.querySelector('.viewer-back').click()");await wait("!document.querySelector('.photo-viewer')");
+ }
+ await ev("window.__mock.orientationImage=null");
+ console.log('PASS actual JPEG viewer pixels for all eight EXIF orientations, rotations and mirrors');
  const libraryScreenshot=await screenshot('compact-library');
  await call('Emulation.setDeviceMetricsOverride',{width:1050,height:740,deviceScaleFactor:1,mobile:false});
  await sleep(100);

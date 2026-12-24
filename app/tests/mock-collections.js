@@ -20,6 +20,7 @@ case 'get_queue_summary':return {total:0,discovered:0,queued:0,copying:0,verifyi
 case 'get_import_status':return {total:0,done:0,imported:0,duplicates:0,failed:0,paused:false,running:false,errors:[]};
 case 'localsend_status':return {active:false,starting:false,offer:null};
 case 'archive_thumbnails':{
+ if(args.size===1600&&window.__mock.orientationImage)return args.entries.map(()=>window.__mock.orientationImage);
  for(const row of args.entries)window.__mock.thumbnailAttempts[row.rel_path]=(window.__mock.thumbnailAttempts[row.rel_path]??0)+1;
  if(args.entries.some(x=>x.rel_path.endsWith('SYNTH_VIDEO.MOV'))&&window.__mock.thumbnailVideoFail>0){window.__mock.thumbnailVideoFail--;throw Error('Миниатюры заняты, повторите')}
  if(args.entries.some(x=>x.rel_path.endsWith('SYNTH_VIDEO.MOV'))&&window.__mock.thumbnailVideoNull>0){window.__mock.thumbnailVideoNull--;return args.entries.map(x=>x.rel_path.endsWith('SYNTH_VIDEO.MOV')?null:thumb)}

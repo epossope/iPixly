@@ -34,7 +34,7 @@
     let albumCovers:Record<number,string|null>={},pinCovers:Record<string,string|null>={};
     async function loadPinCovers(items:Item[],seq:number){
         const candidates=filterAndSort(logical(items),'','all','newest').filter(available);
-        const tests:Record<string,(i:Item)=>boolean>={favorite:i=>i.favorite,video:isVideo,live:isLive,photo:i=>!isVideo(i),recent:i=>recentlyAdded(i),raw:i=>isRawFile(i.rel_path)};
+        const tests:Record<string,(i:Item)=>boolean>={favorite:i=>i.favorite,video:ordinaryVideo,live:isLive,photo:i=>!isVideo(i),recent:i=>recentlyAdded(i),raw:i=>isRawFile(i.rel_path)};
         let pending=Object.entries(tests).flatMap(([id,test])=>{const item=candidates.find(test);return item?[{id,item}]:[]});
         for(let attempt=0;attempt<3&&pending.length;attempt++){
             if(!alive||seq!==requestSequence||!overview)return;
@@ -148,8 +148,9 @@
         }
         return [...map.values()];
     }
-    function isLive(item:Item):boolean{return item.kind==='live_photo'||!!(item.live_companion_asset_id!=null&&item.live_companion_rel_path)}
+    function isLive(item:Item):boolean{return !item.live_is_motion&&(item.kind==='live_photo'||!!(item.live_companion_asset_id!=null&&item.live_companion_rel_path))}
     function isVideo(item: Item): boolean { return item.kind === 'video' || videoExt.has(ext(item.rel_path)); }
+    function ordinaryVideo(i:Item){return isVideo(i)&&!i.live_is_motion&&!isLive(i)}
     function month(item: Item): string {
         const date=archiveDay(item).match(/^(\d{4})-(0[1-9]|1[0-2])(?:-|$)/);
         return date ? date[1]+'-'+date[2] : 'unknown';
@@ -162,7 +163,7 @@
     }
     function filterAndSort(items: Item[], q: string, t: string, order: string): Item[] {
         const search=q.trim().toLocaleLowerCase('ru-RU');
-        return sortArchiveItems(items.filter(i=>(t==='all'||(t==='video'?isVideo(i):t==='live'?isLive(i):t==='raw'?isRawFile(i.rel_path):!isVideo(i))) &&
+        return sortArchiveItems(items.filter(i=>(t==='all'||(t==='video'?ordinaryVideo(i):t==='live'?isLive(i):t==='raw'?isRawFile(i.rel_path):!isVideo(i))) &&
             (!search || (filename(i.rel_path)+' '+(i.taken_at_utc??'')).toLocaleLowerCase('ru-RU').includes(search))),order==='oldest');
     }
     function group(items: Item[]): {key:string; items:Item[]}[] {
@@ -186,7 +187,7 @@
     $: years=Array.from(new Set(dateGroups.filter(g=>g.key!=='unknown').map(g=>g.key.slice(0,4))));
     $: allPins=[
         {id:'favorite',name:'Избранное',icon:'♡',count:unique.filter(i=>i.favorite).length},
-        {id:'video',name:'Видео',icon:'▷',count:unique.filter(isVideo).length},
+        {id:'video',name:'Видео',icon:'▷',count:unique.filter(ordinaryVideo).length},
         {id:'live',name:'Live Photo',icon:'◎',count:unique.filter(isLive).length},
         {id:'photo',name:'Фото',icon:'▧',count:unique.filter(i=>!isVideo(i)).length},
         {id:'recent',name:'Недавние',icon:'◷',count:unique.filter(i=>recentlyAdded(i)).length},

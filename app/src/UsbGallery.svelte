@@ -151,11 +151,12 @@
         try{
             const r=await invoke<Preview>('usb_preview_open',{token,device,path,request});
             if(disposed||gen!==generation||pgen!==previewGeneration){void invoke('usb_preview_close',{request}).catch(()=>{});return}
-            viewerImage=r.kind==='image'?(r.path?convertFileSrc(r.path):r.data):null;
+            const normalizedStill=r.kind==='image'&&/\.(heic|heif|avif)$/i.test(path)&&!!r.data;
+            viewerImage=r.kind==='image'?(normalizedStill?r.data:r.path?convertFileSrc(r.path):r.data):null;
             viewerVideo=r.kind==='video'&&r.path?convertFileSrc(r.path):null;
             viewerFallback=r.data??null;
             if(!playingLive)viewerCompanion=r.companion&&fileMap.has(r.companion)?r.companion:null;
-            viewerQuality=r.quality==='original'?'Оригинал':r.quality==='compatible'?'Совместимое видео':r.quality==='thumbnail'?'Предпросмотр':'';
+            viewerQuality=normalizedStill?'Предпросмотр':r.quality==='original'?'Оригинал':r.quality==='compatible'?'Совместимое видео':r.quality==='thumbnail'?'Предпросмотр':'';
             viewerMessage=r.message??(!playingLive&&metaMap.get(viewerId)?.live_photo&&!viewerCompanion?'Видео-компонент Live Photo пока недоступен.':'');
         }catch(e){if(pgen===previewGeneration){viewerMessage='Не удалось открыть файл: '+String(e)}}
         finally{

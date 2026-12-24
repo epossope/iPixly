@@ -271,7 +271,7 @@ pub async fn usb_preview_open(app:AppHandle,state:State<'_,Mutex<AppState>>,sess
         drop(r);
         drop(_gate);
         let thumb=if !cancel.load(Ordering::Acquire)&&format.is_some_and(|(_,ext,_)|matches!(ext,".heic"|".avif")) {
-            original.as_ref().and_then(|f|crate::archive_preview::usb_bundled_preview(&app,f,&file.path,cancel.clone()).or_else(||crate::archive_preview::usb_native_preview(f.path()))).or(thumb)
+            original.as_ref().and_then(|f|crate::archive_preview::usb_native_preview(f.path())).or(thumb).or_else(||original.as_ref().and_then(|f|crate::archive_preview::usb_bundled_preview(&app,f,&file.path,cancel.clone())))
         } else {thumb};
         let mut r=reg.lock().map_err(|_|"USB session unavailable")?;
         if !r.scan.as_ref().is_some_and(|s|matches(s,&token))||!r.preview.as_ref().is_some_and(|p|p.request==request&&Arc::ptr_eq(&p.cancel,&cancel)&&!p.cancel.load(Ordering::Acquire)){return Err("Viewer request cancelled".into())}

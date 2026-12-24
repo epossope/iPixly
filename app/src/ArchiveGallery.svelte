@@ -31,10 +31,10 @@
         const result:PhotoTile[]=[];byId=new Map();
         for(const group of pairs.values()){
             const original=group.find(i=>i.resource_kind==='original')??group[0];
-            if(original.live_is_motion&&representedMotion.has(original.asset_id+':'+original.rel_path)&&filter!=='video')continue;
-            const live=!!(original.live_companion_asset_id!=null&&original.live_companion_rel_path)||group.some(i=>i.resource_kind==='live_video')&&original.resource_kind==='original';
+            if(original.live_is_motion&&representedMotion.has(original.asset_id+':'+original.rel_path))continue;
+            const live=!original.live_is_motion&&(!!(original.live_companion_asset_id!=null&&original.live_companion_rel_path)||group.some(i=>i.resource_kind==='live_video')&&original.resource_kind==='original');
             const kind=original.kind==='video'||/\.(mov|mp4|m4v|webm|avi)$/i.test(original.rel_path)?'video':'photo';
-            if(filter==='video'&&kind!=='video'||filter==='photo'&&kind!=='photo'||filter==='live'&&!live)continue;
+            if(filter==='video'&&(kind!=='video'||original.live_is_motion||live)||filter==='photo'&&kind!=='photo'||filter==='live'&&!live)continue;
             const id=original.asset_id+':'+original.rel_path;
             byId.set(id,original);
             result.push({id,name:original.rel_path.split(/[\\/]/).pop()??original.rel_path,day:archiveDay(original),kind,live,favorite:original.favorite,size:original.size,label:(original.available??!!original.abs_path)?undefined:'Нет файла',readonly:original.asset_id<0});

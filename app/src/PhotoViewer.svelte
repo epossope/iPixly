@@ -250,6 +250,9 @@
         {:else}
             <div class="viewer-empty"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m3 17 6-5 4 3-3 5"/></svg><p>{busy?'Загружаем файл…':'Предпросмотр недоступен'}</p></div>
         {/if}
+        {#if !busy&&!video&&!nativeMode&&image&&/\.(heic|heif|avif)$/i.test(name)&&quality==='Предпросмотр'}
+            <div class="viewer-quality">Предпросмотр HEIF · исходное разрешение не гарантируется. Оригинал не изменён.</div>
+        {/if}
         {#if busy&&!nativeMode&&!autoLiveFailed}<div class="viewer-loading" role="status"><i></i> Подготовка…</div>{/if}
     </main>
     {#if video&&!nativeMode&&!nativeSuspended&&!autoLiveFailed}
@@ -303,6 +306,7 @@
 .viewer-info{flex:none;background:var(--bg-secondary);border-bottom:1px solid var(--border);display:flex;justify-content:center;gap:30px;padding:9px 16px;min-height:48px;overflow:hidden}
 .viewer-info>div{display:flex;flex-direction:column;gap:3px;min-width:0;font-size:12px}.viewer-info-name{max-width:45%}.viewer-info strong{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.viewer-info span{font-size:10px;color:var(--text-secondary)}
 .viewer-stage{flex:1;min-height:0;position:relative;display:grid;place-items:center;padding:8px 20px;overflow:auto;background:#101010}
+.viewer-quality{position:absolute;bottom:12px;padding:5px 9px;border-radius:6px;background:#242424cc;color:#ddd;font-size:11px;text-align:center;max-width:90%}.viewer-stage img{image-orientation:from-image}
 .viewer-stage img,.viewer-stage video{max-width:100%;max-height:100%;object-fit:contain;border-radius:2px;min-height:0}
 .viewer-stage.native-stage{display:flex;align-items:stretch;justify-content:stretch;overflow:hidden;padding:6px 14px 0}
 .viewer-stage.zoom img{max-width:none;max-height:none;width:145%;object-fit:contain}
