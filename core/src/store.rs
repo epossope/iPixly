@@ -24,6 +24,12 @@ pub const KEEP_FREE: u64 = 2_000_000_000;
 /// Staging lives beside the archive (same disk) so the final rename is atomic.
 const STAGING_DIR: &str = ".ifoto-staging";
 
+/// Larger sequential verification reads for large originals, bounded heap
+/// storage. No byte, EOF, SHA or flush check is removed.
+fn verification_buffer(size:u64)->Vec<u8>{
+    vec![0; if size>=1024*1024 {1024*1024} else {128*1024}]
+}
+
 #[derive(Debug)]
 pub enum StoreError {
     NotAFolder(PathBuf),
@@ -212,7 +218,7 @@ impl Store {
         let checked=(||{
             if file.metadata()?.len()!=size{return Err(StoreError::LengthMismatch{expected:size,got:file.metadata()?.len()})}
             file.seek(SeekFrom::Start(0))?;
-            let mut h=Sha256::new();let mut buf=[0u8;128*1024];let mut got=0u64;
+            let mut h=Sha256::new();let mut buf=verification_buffer(size);let mut got=0u64;
             loop{let n=file.read(&mut buf)?;if n==0{break}got=got.saturating_add(n as u64);if got>size{return Err(StoreError::LengthMismatch{expected:size,got})}h.update(&buf[..n]);}
             if got!=size||file.metadata()?.len()!=size{return Err(StoreError::LengthMismatch{expected:size,got})}
             let actual=hex(&h.finalize());if !actual.eq_ignore_ascii_case(sha){return Err(StoreError::HashMismatch{expected:sha.to_string(),got:actual})}
@@ -457,7 +463,7 @@ fn hash_of(path: &Path) -> Result<Option<(u64, String)>, StoreError> {
     }
     let mut file = std::fs::File::open(path).map_err(StoreError::Io)?;
     let mut hasher = Sha256::new();
-    let mut buf = [0u8; 128 * 1024];
+    let mut buf = verification_buffer(meta.len());
     let mut size: u64 = 0;
     loop {
         let read = file.read(&mut buf)?;
@@ -517,6 +523,25 @@ mod tests {
         assert_eq!(std::fs::read_dir(store.ensure_staging_dir().unwrap()).unwrap().count(),0);
         assert_eq!(std::fs::read(dir.path().join("a.jpg")).unwrap(),bytes);
     }
+    #[test]
+    fn large_usb_original_still_checks_every_byte_and_preserves_collision(){
+        assert_eq!(verification_buffer(128*1024).len(),128*1024);
+        assert_eq!(verification_buffer(1024*1024).len(),1024*1024);
+        assert_eq!(verification_buffer(u64::MAX).len(),1024*1024);
+        let dir=root();let store=Store::new(dir.path()).unwrap();
+        let data:Vec<u8>=(0..8*1024*1024+17).map(|i|(i%251) as u8).collect();
+        let sha=hex(&Sha256::digest(&data));
+        let mut bad=data.clone();*bad.last_mut().unwrap()^=1;
+        assert!(matches!(store.prepare_usb_stage(usb_stage(&store,&bad),data.len() as u64,&sha),Err(StoreError::HashMismatch{..})));
+        let mut stage=store.prepare_usb_stage(usb_stage(&store,&data),data.len() as u64,&sha).unwrap();
+        store.publish_usb_stage(&mut stage,"imported/large.mov").unwrap();
+        drop(stage);
+        assert_eq!(store.verify("imported/large.mov",data.len() as u64,&sha).unwrap(),Some(true));
+        let mut changed=store.prepare_usb_stage(usb_stage(&store,&bad),bad.len() as u64,&hex(&Sha256::digest(&bad))).unwrap();
+        assert!(matches!(store.publish_usb_stage(&mut changed,"imported/large.mov"),Err(StoreError::OverwriteForbidden(_))));
+        assert_eq!(std::fs::read(dir.path().join("imported/large.mov")).unwrap(),data);
+    }
+
     #[test]
     fn closing_removes_only_empty_staging_and_next_store_recreates_it() {
         let dir=root();

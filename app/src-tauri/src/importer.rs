@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 use serde::Serialize;
 use walkdir::WalkDir;
 
-use ifoto_core::catalog::{Catalog, ResourceKind, ImportMetadata, DateSource};
+use ifoto_core::catalog::{Catalog, ImportMetadata, DateSource};
 use ifoto_core::jobs::{JobManager, UsbQueueEntry, UsbQueueCommit, USB_QUEUE_MAX, CheckedResume};
 use ifoto_core::store::{Store, StoreError};
 
@@ -570,29 +570,9 @@ fn safe_archive_rel(rel: &str, root: &Path) -> bool {
 
 fn finish_new_asset(job:&ifoto_core::jobs::Job,catalog: &Catalog, rel: &str, size: u64, sha: &str, metadata:ImportMetadata<'_>) -> Outcome {
     let (source,id,alias)=if job.source==usb::SOURCE {(usb::SOURCE,job.source_device_id.as_str(),"iPhone USB")}else{("safari",DEVICE_ID,"Папка на ПК")};
-    let device = match catalog.device(source,id,Some(alias)) {
-        Ok(d) => d,
-        Err(e) => {
-            return Outcome::Fail {
-                retryable: true,
-                why: e.to_string(),
-            };
-        }
-    };
-    let uuid = format!("sha256-{sha}");
     let path = Path::new(rel);
     let kind = if is_video(path) { "video" } else { "photo" };
-    let asset =
-        match catalog.insert_imported_asset(device, &uuid, kind, metadata) {
-            Ok(a) => a,
-            Err(e) => {
-                return Outcome::Fail {
-                    retryable: true,
-                    why: e.to_string(),
-                };
-            }
-        };
-    match catalog.record_resource(asset, ResourceKind::Original, rel, size, sha) {
+    match catalog.register_verified_original(source,id,Some(alias),kind,rel,size,sha,metadata) {
         Ok(_) => Outcome::Done {
             size,
             sha: sha.to_string(),

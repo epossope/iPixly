@@ -296,6 +296,19 @@ impl Catalog {
             params![device_id,asset_uuid,kind,metadata.taken_at_utc,timezone,metadata.favorite.unwrap_or(false),source],|r|r.get::<_,i64>(0)).optional()?;
         match inserted {Some(id)=>Ok(id),None=>Ok(self.db.query_row("SELECT id FROM assets WHERE device_id=?1 AND asset_uuid=?2",params![device_id,asset_uuid],|r|r.get(0))?)}
     }
+    /// Register an already published and independently verified original.
+    /// A single durable commit records the device, asset and resource, without
+    /// holding a writer lock across filesystem operations or AFC reads.
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_verified_original(&self,source:&str,source_device_id:&str,alias:Option<&str>,kind:&str,rel_path:&str,size:u64,sha:&str,metadata:ImportMetadata<'_>)->Result<i64,CatalogError>{
+        let tx=self.db.unchecked_transaction()?;
+        let device=self.device(source,source_device_id,alias)?;
+        let asset=self.insert_imported_asset(device,&format!("sha256-{sha}"),kind,metadata)?;
+        let resource=self.record_resource(asset,ResourceKind::Original,rel_path,size,sha)?;
+        tx.commit()?;
+        Ok(resource)
+    }
+
     /// Record a published resource. Identical bytes under one hash are one
     /// blob: the call returns the existing row instead of a second copy
     /// (ТЗ §5.1: не дублировать данные без необходимости).
@@ -635,6 +648,33 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let catalog = Catalog::open(&dir.path().join(".ifoto/catalog.db")).unwrap();
         (dir, catalog)
+    }
+
+    #[test]
+    fn verified_registration_rolls_back_and_recheck_keeps_existing_metadata(){
+        let (_dir,c)=catalog();
+        let sha="a".repeat(64);
+        let metadata=ImportMetadata{taken_at_utc:Some("2026-12-22T10:00:00Z"),date_source:Some(DateSource::AppleCapture),tz_offset_minutes:Some(180),favorite:Some(true)};
+        c.db.execute_batch("CREATE TRIGGER synthetic_resource_failure BEFORE INSERT ON resources BEGIN SELECT RAISE(ABORT,'synthetic failure'); END;").unwrap();
+        assert!(c.register_verified_original("apple_usb","synthetic",Some("iPhone"),"photo","imported/a.jpg",42,&sha,metadata).is_err());
+        for table in ["devices","assets","resources"]{
+            assert_eq!(c.db.query_row(&format!("SELECT COUNT(*) FROM {table}"),[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        }
+        c.db.execute_batch("DROP TRIGGER synthetic_resource_failure").unwrap();
+        let first=c.register_verified_original("apple_usb","synthetic",Some("iPhone"),"photo","imported/a.jpg",42,&sha,metadata).unwrap();
+        let original=c.library().unwrap().remove(0);
+        c.set_hidden(original.asset_id,true).unwrap();
+        c.set_favorite(original.asset_id,false).unwrap();
+        let repeat=c.register_verified_original("apple_usb","synthetic",Some("iPhone"),"photo","imported/a.jpg",42,&sha,ImportMetadata::file_modified("2026-12-24T11:00:00Z")).unwrap();
+        assert_eq!(first,repeat);
+        let rows=c.library().unwrap();assert_eq!(rows.len(),1);
+        assert_eq!(rows[0].asset_id,original.asset_id);
+        assert_eq!(rows[0].taken_at_utc,original.taken_at_utc);
+        assert_eq!(rows[0].date_source,original.date_source);
+        assert_eq!(rows[0].tz_offset_minutes,Some(180));
+        assert!(rows[0].hidden);assert!(!rows[0].favorite);
+        assert_eq!(rows[0].sha256,sha);
+        assert_eq!(rows[0].size,42);
     }
 
     #[test]

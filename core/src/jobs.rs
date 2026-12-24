@@ -396,7 +396,7 @@ impl JobManager {
         if self.is_paused()||self.cancellation_requested()? { return Err(JobError::Paused); }
         self.db.query_row(
             "UPDATE jobs SET state='copying', attempts=attempts+1, transport=source,updated_at=CURRENT_TIMESTAMP
-             WHERE id=(SELECT id FROM jobs WHERE source IN ('folder','apple_usb') AND state IN ('discovered','queued') AND NOT EXISTS(SELECT 1 FROM queue_reset_intent WHERE id=1) ORDER BY id LIMIT 1)
+             WHERE id=(SELECT id FROM jobs INDEXED BY jobs_folder_runnable_id WHERE source IN ('folder','apple_usb') AND state IN ('discovered','queued') AND NOT EXISTS(SELECT 1 FROM queue_reset_intent WHERE id=1) ORDER BY id LIMIT 1)
              RETURNING id,source,source_device_id,asset_uuid,resource_kind,rel_path,expected_size,expected_sha256,transport",
             [],row_job).optional().map_err(JobError::from)
     }
@@ -577,6 +577,10 @@ CREATE TABLE IF NOT EXISTS jobs (
     updated_at       TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(source, source_device_id, asset_uuid, resource_kind, rel_path)
 );
+-- Completed history does not grow the claim scan. Keep the predicate identical
+-- to claim_folder's FIFO selection.
+CREATE INDEX IF NOT EXISTS jobs_folder_runnable_id ON jobs(id)
+    WHERE source IN ('folder','apple_usb') AND state IN ('discovered','queued');
 CREATE TABLE IF NOT EXISTS queue_acknowledged(job_id INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS queue_reset_intent(id INTEGER PRIMARY KEY CHECK(id=1));
 CREATE TABLE IF NOT EXISTS queue_history(event_id INTEGER PRIMARY KEY,job_id INTEGER NOT NULL,state TEXT NOT NULL,source TEXT NOT NULL,rel_path TEXT NOT NULL,expected_size INTEGER,attempts INTEGER NOT NULL,bytes_done INTEGER NOT NULL,verified_sha256 TEXT,transport TEXT,last_error TEXT,updated_at TEXT NOT NULL);
@@ -608,6 +612,43 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let jobs = JobManager::open(&dir.path().join(".ifoto/jobs.db")).unwrap();
         (dir, jobs)
+    }
+
+    #[test]
+    fn runnable_index_reopens_old_queue_and_keeps_fifo_claims(){
+        let (dir,j)=manager();
+        let path=dir.path().join(".ifoto/jobs.db");
+        let names:Vec<_>=(0..20_000).map(|i|format!("/DCIM/{i}.JPG")).collect();
+        let entries:Vec<_>=names.iter().map(|file|UsbQueueEntry{file,rel:"imported/synthetic.jpg",size:100}).collect();
+        j.enqueue_usb_batch("synthetic",&entries,|_|{}).unwrap();
+        j.db.execute("UPDATE jobs SET state='done',bytes_done=100,verified_sha256='synthetic' WHERE id<20000",[]).unwrap();
+        let a=j.enqueue_folder("folder","source","imported/folder.jpg",10).unwrap();
+        let expected=j.queue_summary().unwrap();
+        j.db.execute_batch("DROP INDEX jobs_folder_runnable_id").unwrap();
+        let candidate="SELECT id FROM jobs WHERE source IN ('folder','apple_usb') AND state IN ('discovered','queued') AND NOT EXISTS(SELECT 1 FROM queue_reset_intent WHERE id=1) ORDER BY id LIMIT 1";
+        let indexed_candidate=candidate.replace("FROM jobs WHERE","FROM jobs INDEXED BY jobs_folder_runnable_id WHERE");
+        let time_lookup=|db:&Connection,sql:&str|{
+            let mut query=db.prepare(sql).unwrap();
+            let start=std::time::Instant::now();
+            for _ in 0..500{assert_eq!(query.query_row([],|r|r.get::<_,i64>(0)).unwrap(),20_000);}
+            start.elapsed()
+        };
+        let before=time_lookup(&j.db,candidate);
+        drop(j);
+        let j=JobManager::open(&path).unwrap();
+        assert_eq!(j.queue_summary().unwrap(),expected);
+        let plan=j.db.prepare(&format!("EXPLAIN QUERY PLAN {indexed_candidate}")).unwrap().query_map([],|r|r.get::<_,String>(3)).unwrap().collect::<Result<Vec<_>,_>>().unwrap();
+        assert!(plan.iter().any(|line|line.contains("jobs_folder_runnable_id")),"query plan: {plan:?}");
+        let after=time_lookup(&j.db,&indexed_candidate);
+        eprintln!("synthetic 20k-row queue, 500 next-candidate lookups: previous={before:?}, indexed={after:?}");
+        let other=JobManager::open(&path).unwrap();
+        assert_eq!(j.claim_folder().unwrap().unwrap().id,20_000);
+        assert_eq!(other.claim_folder().unwrap().unwrap().id,a);
+        assert!(j.claim_folder().unwrap().is_none());
+        assert_eq!(j.state_of(20_000).unwrap(),"copying");
+        assert_eq!(j.state_of(a).unwrap(),"copying");
+        j.request_cancel().unwrap();
+        assert!(matches!(other.claim_folder(),Err(JobError::Paused)));
     }
 
     #[test]
