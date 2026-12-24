@@ -7,9 +7,9 @@
 
 Бесплатная медиатека для Windows. Переносите фотографии, видео и Live Photo с iPhone на компьютер и храните оригиналы у себя, без облака.
 
-[![Скачать для Windows x64](docs/download-windows.svg)](https://github.com/epossope/iPixly/releases/download/v0.2.9/iPixly_0.2.9_x64-setup.exe)
+[![Скачать для Windows x64](docs/download-windows.svg)](https://github.com/epossope/iPixly/releases/download/v0.3.0/iPixly_0.3.0_x64-setup.exe)
 
-**Версия 0.2.9 · Windows 10/11, 64 бит · предварительный релиз**
+**Версия 0.3.0 · Windows 10/11, 64 бит · предварительный релиз**
 
 <p align="center">
   <img src="docs/screenshots/library-demo.png" alt="Медиатека iPixly с демонстрационными изображениями" width="900">
@@ -44,4 +44,4 @@
 
 Для сборки нужны Windows x64, Rust/MSVC, Node.js, pnpm и WebView2. Установите зависимости командами pnpm --dir app install --frozen-lockfile и cargo fetch --locked; затем соберите интерфейс (pnpm --dir app build) и приложение (cargo build --locked -p ifoto-app --release). Для установщика используется [скрипт публичной сборки](scripts/build-public-release.ps1), который не включает DLL декодера.
 
-[Все версии](https://github.com/epossope/iPixly/releases) · [Что нового в 0.2.9](docs/RELEASE_NOTES_0.2.9.md) · [Декодер](docs/NATIVE_DECODER.md) · [Лицензия MIT](LICENSE) · [Лицензии зависимостей](THIRD_PARTY_NOTICES.md)
+[Все версии](https://github.com/epossope/iPixly/releases) · [Что нового в 0.3.0](docs/RELEASE_NOTES_0.3.0.md) · [Декодер](docs/NATIVE_DECODER.md) · [Лицензия MIT](LICENSE) · [Лицензии зависимостей](THIRD_PARTY_NOTICES.md)
