@@ -67,17 +67,37 @@ fn people(db:&Connection,table:&str,visible:&BTreeSet<i64>)->rusqlite::Result<Op
     if !includes(&face,&["ZHIDDEN","ZISINTRASH","ZASSETVISIBLE"])||!includes(&person,&["ZPERSONUUID","ZDISPLAYNAME","ZFULLNAME","ZVERIFIEDTYPE","ZCLOUDDELETESTATE","ZMERGETARGETPERSON"]){return Ok(None)}
     let old=includes(&face,&["ZASSET","ZPERSON"]);let new=includes(&face,&["ZASSETFORFACE","ZPERSONFORFACE"]);
     let (asset_fk,person_fk)=match(old,new){(true,false) if !face.contains("ZASSETFORFACE")&&!face.contains("ZPERSONFORFACE")=>("ZASSET","ZPERSON"),(false,true) if !face.contains("ZASSET")&&!face.contains("ZPERSON")=>("ZASSETFORFACE","ZPERSONFORFACE"),_=>return Ok(None)};
-    // Ph016: verified type 1 means a contact-matched name, 0 means not verified.
-    // We never read the contact dictionary, phone/email, face crops or prints.
-    // Independently require camera-roll visibility and known nondeleted states.
-    let sql=format!("SELECT f.{asset_fk},p.Z_PK,p.ZPERSONUUID,p.ZDISPLAYNAME,p.ZFULLNAME FROM ZDETECTEDFACE f JOIN ZPERSON p ON p.Z_PK=f.{person_fk} JOIN ZASSET a ON a.Z_PK=f.{asset_fk} WHERE a.ZHIDDEN=0 AND a.ZTRASHEDSTATE=0 AND a.ZVISIBILITYSTATE=0 AND f.ZHIDDEN=0 AND f.ZISINTRASH=0 AND f.ZASSETVISIBLE=1 AND p.ZVERIFIEDTYPE=1 AND p.ZCLOUDDELETESTATE=0 AND (p.ZMERGETARGETPERSON IS NULL OR p.ZMERGETARGETPERSON=0) LIMIT {}",MAX_ROWS+1);
+    // Ph016: type 1 means a contact matching dictionary, type 0 means not
+    // contact-verified; neither value alone proves a name. Keep an existing
+    // valid display/full name and exact UUID/face membership for both known
+    // states. Unknown/null states, hidden/trashed assets, merged and deleted
+    // people remain excluded. A blank name is eligible only with an exact
+    // visible key-face relationship, not an arbitrary unassigned face cluster.
+    // Never read contact blobs, face crops/prints, or infer identity from pixels.
+    // Ph016 labels ZPERSON.ZKEYFACE as the ZDETECTEDFACE.Z_PK relationship
+    // in both iOS FK generations. A key face must belong to the same person,
+    // map to a currently visible asset and satisfy every existing face guard.
+    // These are stored unnamed groups, not proof of Apple's UI visibility.
+    // Missing key-face schema affects only unnamed groups; named paths work.
+    let key_asset=if person.contains("ZKEYFACE"){
+        format!("(SELECT ka.Z_PK FROM ZDETECTEDFACE k JOIN ZASSET ka ON ka.Z_PK=k.{asset_fk} WHERE typeof(p.ZKEYFACE)='integer' AND p.ZKEYFACE>0 AND k.Z_PK=p.ZKEYFACE AND k.{person_fk}=p.Z_PK AND k.ZHIDDEN=0 AND k.ZISINTRASH=0 AND k.ZASSETVISIBLE=1 AND ka.ZHIDDEN=0 AND ka.ZTRASHEDSTATE=0 AND ka.ZVISIBILITYSTATE=0)")
+    }else{"NULL".to_owned()};
+    let sql=format!("SELECT f.{asset_fk},p.Z_PK,p.ZPERSONUUID,p.ZDISPLAYNAME,p.ZFULLNAME,{key_asset} FROM ZDETECTEDFACE f JOIN ZPERSON p ON p.Z_PK=f.{person_fk} JOIN ZASSET a ON a.Z_PK=f.{asset_fk} WHERE a.ZHIDDEN=0 AND a.ZTRASHEDSTATE=0 AND a.ZVISIBILITYSTATE=0 AND f.ZHIDDEN=0 AND f.ZISINTRASH=0 AND f.ZASSETVISIBLE=1 AND p.ZVERIFIEDTYPE IN (0,1) AND p.ZCLOUDDELETESTATE=0 AND (p.ZMERGETARGETPERSON IS NULL OR p.ZMERGETARGETPERSON=0) LIMIT {}",MAX_ROWS+1);
     let mut stmt=db.prepare(&sql)?;let mut rows=stmt.query([])?;let mut count=0;
     let mut result:BTreeMap<_,Vec<AppleCollectionTag>>=visible.iter().map(|id|(*id,Vec::new())).collect();let mut uuid_owner=BTreeMap::<String,i64>::new();let mut dedup=BTreeSet::new();
     while let Some(row)=rows.next()?{count+=1;if count>MAX_ROWS{return Ok(None)}let asset:i64=row.get(0)?;if !visible.contains(&asset){continue}let person:i64=row.get(1)?;if person<=0{continue}
         let Some(uuid)=row.get::<_,Option<String>>(2)?.filter(|u|valid_uuid(u)).map(|u|u.to_ascii_lowercase())else{continue};
         if uuid_owner.insert(uuid.clone(),person).is_some_and(|prior|prior!=person){return Ok(None)}
         let display:Option<String>=row.get(3)?;let full:Option<String>=row.get(4)?;
-        let Some(title)=display.filter(|s|valid_title(s)).or_else(||full.filter(|s|valid_title(s)))else{continue};
+        let title=if let Some(title)=display.as_ref().filter(|s|valid_title(s)).or_else(||full.as_ref().filter(|s|valid_title(s))){
+            title.clone()
+        }else{
+            // A malformed nonempty name must not be reinterpreted as unnamed.
+            if !display.as_deref().is_none_or(|s|s.trim().is_empty())||!full.as_deref().is_none_or(|s|s.trim().is_empty()){continue}
+            let Some(id)=row.get::<_,Option<i64>>(5)?else{continue};
+            if !visible.contains(&id){continue}
+            "Группа без имени".to_owned()
+        };
         if !dedup.insert((asset,uuid.clone())){continue}
         let list=result.get_mut(&asset).expect("known visible ID");if list.len()>=MAX_PER_ASSET{return Ok(None)}
         list.push(AppleCollectionTag{kind:AppleCollectionKind::Person,uuid,title});
@@ -94,9 +114,72 @@ pub(super) fn read_existing(db:&Connection,table:&str,visible:&BTreeSet<i64>)->E
 mod tests{
     use super::*;
     fn db(pair:(&str,&str))->Connection{
-        let db=Connection::open_in_memory().unwrap();db.execute_batch(&format!("CREATE TABLE ZASSET(Z_PK INTEGER PRIMARY KEY,ZHIDDEN INTEGER,ZTRASHEDSTATE INTEGER,ZVISIBILITYSTATE INTEGER,ZLATITUDE REAL,ZLONGITUDE REAL); INSERT INTO ZASSET VALUES(1,0,0,0,0,0),(2,1,0,0,1,2),(3,0,1,0,1,2),(4,0,0,2,1,2),(5,0,0,0,45,-180),(6,0,0,0,91,2),(7,0,0,0,10,180),(8,NULL,0,0,1,2),(9,0,0,0,1,2); CREATE TABLE ZDETECTEDFACE(Z_PK INTEGER PRIMARY KEY,{} INTEGER,{} INTEGER,ZHIDDEN INTEGER,ZISINTRASH INTEGER,ZASSETVISIBLE INTEGER); CREATE TABLE ZPERSON(Z_PK INTEGER PRIMARY KEY,ZPERSONUUID TEXT,ZDISPLAYNAME TEXT,ZFULLNAME TEXT,ZVERIFIEDTYPE INTEGER,ZCLOUDDELETESTATE INTEGER,ZMERGETARGETPERSON INTEGER); INSERT INTO ZPERSON VALUES(1,'00000000-0000-0000-0000-000000000001','Synthetic A','Synthetic Full A',1,0,NULL),(2,'00000000-0000-0000-0000-000000000002','Unverified',NULL,0,0,NULL),(3,'00000000-0000-0000-0000-000000000003','Deleted',NULL,1,1,NULL),(4,'00000000-0000-0000-0000-000000000004','Merged',NULL,1,0,1),(5,'00000000-0000-0000-0000-000000000005',NULL,NULL,1,0,NULL); INSERT INTO ZDETECTEDFACE VALUES(1,1,1,0,0,1),(2,1,1,0,0,1),(3,2,1,0,0,1),(4,3,1,0,0,1),(5,4,1,0,0,1),(6,1,2,0,0,1),(7,1,3,0,0,1),(8,1,4,0,0,1),(9,1,5,0,0,1),(10,7,1,1,0,1),(11,7,1,0,1,1),(12,7,1,0,0,0),(13,8,1,0,0,1),(14,9,1,0,0,1);",pair.0,pair.1)).unwrap();db
+        let db=Connection::open_in_memory().unwrap();db.execute_batch(&format!("CREATE TABLE ZASSET(Z_PK INTEGER PRIMARY KEY,ZHIDDEN INTEGER,ZTRASHEDSTATE INTEGER,ZVISIBILITYSTATE INTEGER,ZLATITUDE REAL,ZLONGITUDE REAL); INSERT INTO ZASSET VALUES(1,0,0,0,0,0),(2,1,0,0,1,2),(3,0,1,0,1,2),(4,0,0,2,1,2),(5,0,0,0,45,-180),(6,0,0,0,91,2),(7,0,0,0,10,180),(8,NULL,0,0,1,2),(9,0,0,0,1,2); CREATE TABLE ZDETECTEDFACE(Z_PK INTEGER PRIMARY KEY,{} INTEGER,{} INTEGER,ZHIDDEN INTEGER,ZISINTRASH INTEGER,ZASSETVISIBLE INTEGER); CREATE TABLE ZPERSON(Z_PK INTEGER PRIMARY KEY,ZPERSONUUID TEXT,ZDISPLAYNAME TEXT,ZFULLNAME TEXT,ZVERIFIEDTYPE INTEGER,ZCLOUDDELETESTATE INTEGER,ZMERGETARGETPERSON INTEGER); INSERT INTO ZPERSON VALUES(1,'00000000-0000-0000-0000-000000000001','Synthetic A','Synthetic Full A',1,0,NULL),(2,'00000000-0000-0000-0000-000000000002','Synthetic Manual',NULL,0,0,NULL),(3,'00000000-0000-0000-0000-000000000003','Deleted',NULL,1,1,NULL),(4,'00000000-0000-0000-0000-000000000004','Merged',NULL,1,0,1),(5,'00000000-0000-0000-0000-000000000005',NULL,NULL,1,0,NULL); INSERT INTO ZDETECTEDFACE VALUES(1,1,1,0,0,1),(2,1,1,0,0,1),(3,2,1,0,0,1),(4,3,1,0,0,1),(5,4,1,0,0,1),(6,1,2,0,0,1),(7,1,3,0,0,1),(8,1,4,0,0,1),(9,1,5,0,0,1),(10,7,1,1,0,1),(11,7,1,0,1,1),(12,7,1,0,0,0),(13,8,1,0,0,1),(14,9,1,0,0,1);",pair.0,pair.1)).unwrap();db
     }
-    #[test]fn exact_legacy_and_modern_people_and_locations(){for pair in [("ZASSET","ZPERSON"),("ZASSETFORFACE","ZPERSONFORFACE")]{let db=db(pair);let visible=(1..=8).collect();let x=read_existing(&db,"ZASSET",&visible);assert_eq!(x.capabilities(),AppleCollectionCapabilities{persons:true,coordinates:true,memories:false});assert_eq!(x.memberships(1).unwrap().len(),1);assert_eq!(x.memberships(1).unwrap()[0].title,"Synthetic A");for id in [2,3,4,8,9]{assert!(x.memberships(id).is_none());assert!(x.location(id).is_none())}assert!(x.memberships(7).unwrap().is_empty());assert_eq!(x.location(1),Some(AppleLocation{latitude:0.,longitude:0.}));assert_eq!(x.location(7),Some(AppleLocation{latitude:10.,longitude:180.}));assert_eq!(x.location(5),None);assert_eq!(x.location(6),None);}}
+    #[test]fn exact_legacy_and_modern_people_and_locations(){for pair in [("ZASSET","ZPERSON"),("ZASSETFORFACE","ZPERSONFORFACE")]{let db=db(pair);let visible=(1..=8).collect();let x=read_existing(&db,"ZASSET",&visible);assert_eq!(x.capabilities(),AppleCollectionCapabilities{persons:true,coordinates:true,memories:false});let names=x.memberships(1).unwrap().iter().map(|t|t.title.as_str()).collect::<BTreeSet<_>>();assert_eq!(names,BTreeSet::from(["Synthetic A","Synthetic Manual"]));for id in [2,3,4,8,9]{assert!(x.memberships(id).is_none());assert!(x.location(id).is_none())}assert!(x.memberships(7).unwrap().is_empty());assert_eq!(x.location(1),Some(AppleLocation{latitude:0.,longitude:0.}));assert_eq!(x.location(7),Some(AppleLocation{latitude:10.,longitude:180.}));assert_eq!(x.location(5),None);assert_eq!(x.location(6),None);}}
+    #[test]
+    fn stored_named_groups_do_not_require_contact_matching(){
+        for pair in [("ZASSET","ZPERSON"),("ZASSETFORFACE","ZPERSONFORFACE")]{
+            let db=db(pair);
+            db.execute_batch("INSERT INTO ZPERSON VALUES
+                (6,'00000000-0000-0000-0000-000000000006',NULL,'Synthetic Full Only',0,0,NULL),
+                (7,'00000000-0000-0000-0000-000000000007','Unknown type',NULL,2,0,NULL),
+                (8,'00000000-0000-0000-0000-000000000008','Null type',NULL,NULL,0,NULL),
+                (9,'00000000-0000-0000-0000-000000000009','  ',NULL,0,0,NULL),
+                (10,'bad-uuid','Bad UUID',NULL,0,0,NULL),
+                (11,'00000000-0000-0000-0000-000000000011','Deleted manual',NULL,0,1,NULL),
+                (12,'00000000-0000-0000-0000-000000000012','Merged manual',NULL,0,0,2);
+                INSERT INTO ZDETECTEDFACE VALUES
+                (15,1,6,0,0,1),(16,1,7,0,0,1),(17,1,8,0,0,1),
+                (18,1,9,0,0,1),(19,1,10,0,0,1),(20,1,11,0,0,1),
+                (21,1,12,0,0,1),(22,7,2,1,0,1),(23,7,2,0,1,1),
+                (24,7,2,0,0,0),(25,2,2,0,0,1),(26,3,2,0,0,1),
+                (27,4,2,0,0,1),(28,8,2,0,0,1),(29,9,2,0,0,1),
+                (30,1,2,0,0,1);").unwrap();
+            let x=read_existing(&db,"ZASSET",&(1..=8).collect());
+            let tags=x.memberships(1).unwrap();
+            assert_eq!(tags.len(),3);
+            let names=tags.iter().map(|t|t.title.as_str()).collect::<BTreeSet<_>>();
+            assert_eq!(names,BTreeSet::from(["Synthetic A","Synthetic Manual","Synthetic Full Only"]));
+            assert!(x.memberships(7).unwrap().is_empty());
+            for id in [2,3,4,8,9]{assert!(x.memberships(id).is_none());}
+            assert!(x.capabilities().persons);
+            assert!(x.capabilities().coordinates);
+            assert!(!x.capabilities().memories);
+        }
+    }
+    #[test]
+    fn unnamed_group_requires_same_person_visible_key_face(){
+        for pair in [("ZASSET","ZPERSON"),("ZASSETFORFACE","ZPERSONFORFACE")]{
+            let db=db(pair);
+            db.execute_batch("ALTER TABLE ZPERSON ADD COLUMN ZKEYFACE INTEGER;
+                UPDATE ZPERSON SET ZKEYFACE=9 WHERE Z_PK=5;
+                INSERT INTO ZPERSON VALUES
+                (6,'00000000-0000-0000-0000-000000000006',NULL,NULL,0,0,NULL,15),
+                (7,'00000000-0000-0000-0000-000000000007',NULL,NULL,0,0,NULL,NULL),
+                (8,'00000000-0000-0000-0000-000000000008',NULL,NULL,0,0,NULL,15),
+                (9,'00000000-0000-0000-0000-000000000009',NULL,NULL,0,0,NULL,19),
+                (10,'00000000-0000-0000-0000-000000000010',NULL,NULL,0,0,NULL,21),
+                (11,'00000000-0000-0000-0000-000000000011',char(1),NULL,0,0,NULL,23),
+                (12,'00000000-0000-0000-0000-000000000012',NULL,NULL,2,0,NULL,24),
+                (13,'00000000-0000-0000-0000-000000000013',NULL,NULL,0,0,6,25),
+                (14,'00000000-0000-0000-0000-000000000014',NULL,NULL,0,1,NULL,26),
+                (15,'00000000-0000-0000-0000-000000000015',NULL,NULL,0,0,NULL,27),
+                (16,'00000000-0000-0000-0000-000000000016',NULL,NULL,0,0,NULL,29);
+                INSERT INTO ZDETECTEDFACE VALUES
+                (15,1,6,0,0,1),(16,7,6,0,0,1),(17,1,7,0,0,1),(18,1,8,0,0,1),
+                (19,1,9,1,0,1),(20,1,9,0,0,1),(21,9,10,0,0,1),(22,1,10,0,0,1),
+                (23,1,11,0,0,1),(24,1,12,0,0,1),(25,1,13,0,0,1),(26,1,14,0,0,1),
+                (27,3,15,0,0,1),(28,1,15,0,0,1),(29,1,16,0,1,1),(30,1,16,0,0,1);").unwrap();
+            let x=read_existing(&db,"ZASSET",&(1..=8).collect());
+            let unnamed=x.memberships(1).unwrap().iter().filter(|t|t.title=="Группа без имени").map(|t|t.uuid.as_str()).collect::<BTreeSet<_>>();
+            assert_eq!(unnamed,BTreeSet::from(["00000000-0000-0000-0000-000000000005","00000000-0000-0000-0000-000000000006"]));
+            let seven=x.memberships(7).unwrap();assert_eq!(seven.len(),1);assert_eq!(seven[0].uuid,"00000000-0000-0000-0000-000000000006");
+            assert!(x.memberships(1).unwrap().iter().any(|t|t.title=="Synthetic Manual"));
+            assert!(x.capabilities().persons);
+            assert!(!x.capabilities().memories);
+        }
+    }
     #[test]fn mixed_or_ambiguous_face_schema_fails_independently(){let mixed=db(("ZASSET","ZPERSONFORFACE"));let x=read_existing(&mixed,"ZASSET",&[1].into_iter().collect());assert!(!x.capabilities().persons);assert!(x.capabilities().coordinates);let db=db(("ZASSET","ZPERSON"));db.execute_batch("ALTER TABLE ZDETECTEDFACE ADD COLUMN ZASSETFORFACE INTEGER").unwrap();assert!(!read_existing(&db,"ZASSET",&[1].into_iter().collect()).capabilities().persons);}
     #[test]fn duplicate_person_uuid_is_not_guessed(){let db=db(("ZASSET","ZPERSON"));db.execute_batch("INSERT INTO ZPERSON VALUES(6,'00000000-0000-0000-0000-000000000001','Ambiguous',NULL,1,0,NULL);INSERT INTO ZDETECTEDFACE VALUES(15,1,6,0,0,1);").unwrap();let x=read_existing(&db,"ZASSET",&[1].into_iter().collect());assert!(!x.capabilities().persons);assert!(x.capabilities().coordinates);}
 }

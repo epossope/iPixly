@@ -40,6 +40,13 @@ try{
  async function screenshot(name){const p=path.join(profile,name+'.png');fs.writeFileSync(p,Buffer.from((await call('Page.captureScreenshot',{format:'png'})).data,'base64'));return p}
  const library=await ev("(()=>{const h=document.querySelector('.archive-head').getBoundingClientRect(),f=document.querySelector('.filters').getBoundingClientRect(),t=document.querySelector('.archive-title').getBoundingClientRect();return {height:h.height,right:f.x>t.right,global:!!document.querySelector('.toolbar')}})()");
  assert(library.height<=45&&library.right&&!library.global);console.log('LIBRARY',JSON.stringify(library));
+ const rawTile="document.querySelector('.photo-open[title=\"SYNTH_RAW.DNG\"]').parentElement";
+ assert(await ev("(()=>{const t="+rawTile+",b=t.querySelector('.local-fav');return t.querySelectorAll('.local-fav,.tile-heart').length===1&&b.getAttribute('aria-pressed')==='true'&&getComputedStyle(b).backgroundColor==='rgba(0, 0, 0, 0)'&&getComputedStyle(b.querySelector('path')).fill==='rgb(255, 48, 79)'&&b.getBoundingClientRect().right>t.getBoundingClientRect().right-10&&b.querySelector('svg').getBoundingClientRect().width>=24})()"));
+ await ev(rawTile+".querySelector('.local-fav').click()");
+ await wait(rawTile+".querySelector('.local-fav').getAttribute('aria-pressed')==='false'");
+ await ev(rawTile+".querySelector('.local-fav').click()");
+ await wait(rawTile+".querySelector('.local-fav').getAttribute('aria-pressed')==='true'");
+ console.log('PASS single red SVG favorite in upper-right, toggles both ways');
  const libraryScreenshot=await screenshot('compact-library');
  await call('Emulation.setDeviceMetricsOverride',{width:1050,height:740,deviceScaleFactor:1,mobile:false});
  await sleep(100);
