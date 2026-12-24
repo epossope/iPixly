@@ -373,7 +373,7 @@ mod tests {
         let rel=format!("imported/localsend/{digest}.jpg");let path=root.join(&rel);
         std::fs::write(&path,bytes).unwrap();
         let other=root.join("ordinary.jpg");std::fs::write(&other,b"other").unwrap();
-        let row=crate::folder_browse::BrowseRow{id:-1,rel:rel.clone(),size:bytes.len() as u64,modified:std::fs::metadata(&path).unwrap().modified().ok(),is_video:false};
+        let row=crate::folder_browse::BrowseRow{id:-1,rel:rel.clone(),size:bytes.len() as u64,modified:std::fs::metadata(&path).unwrap().modified().ok(),file_identity:None,is_video:false};
         let no=AtomicBool::new(false);
         let (verified,holds)=verify_legacy_item(&root,&row,&no,&no).unwrap();
         let meta=tempfile::tempdir().unwrap();let mut cat=Catalog::open(&meta.path().join("catalog.db")).unwrap();

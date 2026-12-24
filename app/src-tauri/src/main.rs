@@ -61,6 +61,7 @@ fn main() {
         .manage(wifi_apple_commands::WifiProofState::default())
         .manage(video_preview::ArchiveVideoState::default())
         .manage(cleanup::CleanupState::default())
+        .manage(cleanup_delete::LibraryDeleteState::default())
         .setup(|app| {
             let opened=(||->Result<(),String>{
                 commands::initialize_install_data(app.handle())?;
@@ -175,6 +176,8 @@ fn main() {
             cleanup::cleanup_poll,
             cleanup::cleanup_cancel,
             cleanup_delete::cleanup_remove,
+            cleanup_delete::library_delete_prepare,
+            cleanup_delete::library_delete_commit,
             cleanup_delete::cleanup_trash_list,
             cleanup_delete::cleanup_restore,
             commands::favorite,

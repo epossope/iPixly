@@ -9,7 +9,7 @@
 //! are retained rather than resolved destructively.
 
 use crate::{cleanup::{CleanupProof,CleanupRef,CleanupState},state::{AppState,Archive}};
-use serde::Serialize;
+use serde::{Deserialize,Serialize};
 use std::{collections::HashSet,sync::Mutex};
 use tauri::{AppHandle,Manager,WebviewWindow};
 
@@ -20,12 +20,47 @@ pub struct Failure { #[serde(flatten)] entry:CleanupRef, error:String }
 #[derive(Serialize)]
 pub struct Removed { removed:Vec<CleanupRef>, failed:Vec<Failure>, quarantine_path:String }
 #[derive(Serialize)]
-pub struct TrashEntry { operation_id:String, rel_path:String, size:u64 }
+pub struct TrashEntry { operation_id:String, rel_path:String, size:u64, file_count:usize, is_live:bool }
 #[derive(Serialize)]
 pub struct RestoreFailure { operation_id:String,error:String }
 #[derive(Serialize)]
 pub struct Restored { restored:Vec<String>,failed:Vec<RestoreFailure> }
 
+#[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq,Hash)]
+pub struct LibraryDeleteRef { asset_id:i64,browse_session:Option<u64> }
+#[derive(Serialize)]
+pub struct LibraryDeletePreview { token:u64,count:usize,file_count:usize,bytes:u64,live_count:usize }
+#[derive(Serialize)]
+pub struct LibraryDeleteFailure { #[serde(flatten)] entry:LibraryDeleteRef,error:String }
+#[derive(Serialize)]
+pub struct LibraryRemoved { removed:Vec<LibraryDeleteRef>,failed:Vec<LibraryDeleteFailure>,quarantine_path:String }
+#[derive(Default)]
+pub struct LibraryDeleteState {
+    #[cfg(windows)] plan:Mutex<Option<windows_impl::manual::Plan>>,
+}
+#[tauri::command]
+pub async fn library_delete_prepare(window:WebviewWindow,app:AppHandle,archive_path:String,entries:Vec<LibraryDeleteRef>)->Result<LibraryDeletePreview,String>{
+    if window.label()!="main"||entries.is_empty()||entries.len()>MAX_SELECTION{return Err("Выберите от 1 до 128 объектов локальной медиатеки".into())}
+    #[cfg(windows)]
+    {tauri::async_runtime::spawn_blocking(move||windows_impl::manual::prepare(&app,&archive_path,&entries)).await.map_err(|_|"Не удалось подтвердить выбранные файлы")?}
+    #[cfg(not(windows))]
+    {let _=(app,archive_path,entries);Err("Безопасное перемещение доступно на Windows.".into())}
+}
+#[tauri::command]
+pub async fn library_delete_commit(window:WebviewWindow,app:AppHandle,archive_path:String,token:u64,confirm:bool)->Result<LibraryRemoved,String>{
+    if window.label()!="main"||!confirm{return Err("Подтвердите перемещение в корзину iPixly.".into())}
+    #[cfg(windows)]
+    {tauri::async_runtime::spawn_blocking(move||windows_impl::manual::commit(&app,&archive_path,token)).await.map_err(|_|"Перемещение прервано. Проверьте корзину iPixly.")?}
+    #[cfg(not(windows))]
+    {let _=(app,archive_path,token);Err("Безопасное перемещение доступно на Windows.".into())}
+}
+
+/// V2 journal paths suppressed together during an interrupted logical move.
+/// No data mutation on library read; the restore command reconciles payloads.
+pub(crate) fn quarantined_group_paths(a:&Archive)->HashSet<String>{
+    #[cfg(windows)] {windows_impl::manual::missing_paths(a).unwrap_or_default()}
+    #[cfg(not(windows))] {let _=a;HashSet::new()}
+}
 #[tauri::command]
 pub async fn cleanup_remove(window:WebviewWindow,app:AppHandle,archive_path:String,token:u64,entries:Vec<CleanupRef>,confirm:bool)->Result<Removed,String>{
     if window.label()!="main"{return Err("Очистка доступна только в главном окне".into())}
@@ -64,7 +99,7 @@ pub async fn cleanup_restore(window:WebviewWindow,app:AppHandle,archive_path:Str
 /// becomes visible again. No archive-start mutations are required.
 pub(crate) fn missing_quarantined_assets(a:&Archive)->HashSet<i64>{
     #[cfg(windows)]
-    { windows_impl::missing_assets(a).unwrap_or_default() }
+    { let mut out=windows_impl::missing_assets(a).unwrap_or_default();out.extend(windows_impl::manual::missing_assets(a).unwrap_or_default());out }
     #[cfg(not(windows))]
     { let _=a;HashSet::new() }
 }
@@ -74,6 +109,7 @@ mod windows_impl {
     use super::*;
     use crate::cleanup::{cleanup_file_identity,cleanup_idle,deletion_candidates};
     use crate::cleanup_trash::{basename,hash,ntfs,open_rename_source,rename_no_replace,MAX_BYTES};
+    pub(super) mod manual { include!("library_delete.rs"); }
     use crate::recovery_commands::checked_handle;
     use ifoto_core::catalog::LibraryItem;
     use serde::{Deserialize,Serialize};
@@ -96,17 +132,20 @@ mod windows_impl {
     }
     fn valid_id(id:&str)->bool{id.starts_with("op-")&&(15..=80).contains(&id.len())&&id.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'-')}
     fn valid_sha(s:&str)->bool{s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit())}
-    fn path_parts(rel:&str)->Result<Vec<&str>,String>{
+    fn path_parts_media(rel:&str)->Result<Vec<&str>,String>{
         let parts:Vec<_>=rel.split('/').collect();
         if rel.len()>4096||parts.is_empty()||parts.len()>33||
             parts.iter().enumerate().any(|(i,p)|!basename(p)||p.starts_with('$')||
                 !crate::folder_browse::allowed_name(p,i+1<parts.len())){
             return Err("Небезопасный путь".into())
         }
-        if !still(Path::new(rel)){return Err("Можно перемещать только отдельные фотографии.".into())}Ok(parts)
+        if !crate::state::is_media(Path::new(rel)){return Err("Формат файла не поддерживается медиатекой.".into())}Ok(parts)
+    }
+    fn path_parts(rel:&str)->Result<Vec<&str>,String>{
+        let parts=path_parts_media(rel)?;if !still(Path::new(rel)){return Err("Можно перемещать только отдельные фотографии.".into())}Ok(parts)
     }
     fn parent_handles(root:&Path,rel:&str)->Result<(PathBuf,Vec<File>,String),String>{
-        let parts=path_parts(rel)?;let mut p=root.to_owned();let mut holds=vec![checked_handle(root,true).map_err(io_error)?];
+        let parts=path_parts_media(rel)?;let mut p=root.to_owned();let mut holds=vec![checked_handle(root,true).map_err(io_error)?];
         for name in &parts[..parts.len()-1]{
             p.push(name);
             let m=fs::symlink_metadata(&p).map_err(io_error)?;
@@ -182,7 +221,8 @@ mod windows_impl {
         Ok(out)
     }
     pub(super) fn list(a:&Archive)->Result<Vec<TrashEntry>,String>{
-        Ok(intents(&a.root)?.into_iter().map(|i|TrashEntry{operation_id:i.operation_id,rel_path:i.rel_path,size:i.size}).collect())
+        let mut out=intents(&a.root)?.into_iter().map(|i|TrashEntry{operation_id:i.operation_id,rel_path:i.rel_path,size:i.size,file_count:1,is_live:false}).collect::<Vec<_>>();
+        out.extend(manual::trash_entries(&a.root)?);Ok(out)
     }
     pub(super) fn missing_assets(a:&Archive)->Result<HashSet<i64>,String>{
         let intents=intents(&a.root)?;
@@ -293,6 +333,7 @@ mod windows_impl {
         Ok(result)
     }
     fn restore_one(root:&Path,trash:&Path,id:&str)->Result<(),String>{
+        if manual::group_id(id){return manual::restore_group(root,trash,id)}
         if !valid_id(id){return Err("Неверная запись".into())}
         let operation=trash.join(id);let _op=ordinary_dir(&operation)?;let intent=read_intent(&operation,id)?;
         let mut f=open_rename_source(&operation.join(&intent.payload)).map_err(io_error)?;
@@ -321,7 +362,7 @@ mod windows_impl {
                 Err(error)=>result.failed.push(RestoreFailure{operation_id:id.clone(),error}),
             }
         }
-        if !result.restored.is_empty(){a.browse=crate::folder_browse::FolderBrowse::start_prioritized(a.root.clone(),a.catalog.latest_browse_paths(256).unwrap_or_default())}
+        if !result.restored.is_empty()||ids.iter().any(|id|manual::group_id(id)){a.browse=crate::folder_browse::FolderBrowse::start_prioritized(a.root.clone(),a.catalog.latest_browse_paths(256).unwrap_or_default())}
         Ok(result)
     }
     #[cfg(test)]

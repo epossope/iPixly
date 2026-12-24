@@ -373,6 +373,7 @@ pub async fn reindex_live_page(state:State<'_,Mutex<AppState>>,archive_path:Stri
 }
 pub(crate) fn merge_browse(a:&Archive,items:Vec<ItemDto>,query:Option<&str>)->Vec<ItemDto>{
     let rows=a.browse.rows();
+    let suppressed=crate::cleanup_delete::quarantined_group_paths(a);
     // Exact relative spelling prevents a case-colliding or same-size unrelated
     // browse row from being given another item's mutable catalog identity.
     let index:std::collections::HashMap<_,_>=rows.iter().map(|r|(r.rel.as_str(),r.size)).collect();
@@ -384,6 +385,7 @@ pub(crate) fn merge_browse(a:&Archive,items:Vec<ItemDto>,query:Option<&str>)->Ve
     // that exact registered relative file, bounded per response, no SHA scan.
     for item in items{
         let key=item.rel_path.replace('\\',"/");
+        if suppressed.contains(&key){known.insert(key);continue}
         let indexed=index.get(key.as_str()).is_some_and(|size|*size==item.size);
         let missing=!index.contains_key(key.as_str());
         let expected=ifoto_localsend::legacy_candidate(&key).is_some_and(|(sha,_,_)|sha==item.sha256);
@@ -396,7 +398,7 @@ pub(crate) fn merge_browse(a:&Archive,items:Vec<ItemDto>,query:Option<&str>)->Ve
     }
     let search=query.map(|q|q.to_lowercase());
     for row in rows{
-        if known.contains(&row.rel)||search.as_ref().is_some_and(|q|!row.rel.to_lowercase().contains(q)){continue}
+        if suppressed.contains(&row.rel)||known.contains(&row.rel)||search.as_ref().is_some_and(|q|!row.rel.to_lowercase().contains(q)){continue}
         let taken_at_utc=row.modified.map(|t|crate::state::date_of(t).1);
         let date_source=taken_at_utc.as_ref().map(|_|"file_modified".to_owned());
         let localsend_recoverable=ifoto_localsend::legacy_candidate(&row.rel).is_some()&&row.modified.is_some()&&row.size>0&&row.size<=16*1024*1024*1024;

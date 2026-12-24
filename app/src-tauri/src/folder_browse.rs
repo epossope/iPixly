@@ -15,6 +15,7 @@ pub struct BrowseRow {
     pub rel:String,
     pub size:u64,
     pub modified:Option<SystemTime>,
+    pub file_identity:Option<(u32,u64)>,
     pub is_video:bool,
 }
 #[derive(Clone,Default,Serialize)]
@@ -50,6 +51,9 @@ impl FolderBrowse {
     }
     pub fn status(&self)->BrowseStatus{self.snapshot.lock().map(|s|s.status.clone()).unwrap_or_default()}
     pub fn rows(&self)->Vec<BrowseRow>{self.snapshot.lock().map(|s|s.rows.clone()).unwrap_or_default()}
+    pub fn lookup_id(&self,id:i64)->Option<BrowseRow>{
+        let s=self.snapshot.lock().ok()?;s.rows.get(*s.ids.get(&id)?).cloned()
+    }
     pub fn lookup(&self,id:i64,rel:&str)->Option<BrowseRow>{
         let s=self.snapshot.lock().ok()?;
         let row=s.rows.get(*s.ids.get(&id)?)?;
@@ -113,10 +117,10 @@ impl Walk<'_>{
             self.status.revision=g.status.revision+1;g.status=self.status.clone();
         }
     }
-    fn add(&mut self,rel:String,path:&Path,meta:fs::Metadata){
+    fn add(&mut self,rel:String,path:&Path,meta:fs::Metadata,identity:Option<(u32,u64)>){
         if self.stop_or_full()||!ordinary(&meta,false)||meta.len()==0||!self.seen.insert(rel.clone()){return}
         self.status.found+=1;
-        self.batch.push(BrowseRow{id:-(self.status.found as i64),rel,size:meta.len(),modified:meta.modified().ok(),is_video:crate::state::is_video(path)});
+        self.batch.push(BrowseRow{id:-(self.status.found as i64),rel,size:meta.len(),modified:meta.modified().ok(),file_identity:identity,is_video:crate::state::is_video(path)});
         if self.status.found==1||self.batch.len()>=64||self.last_flush.elapsed()>=Duration::from_millis(250){self.flush()}
     }
     fn priority(&mut self,paths:&[String]){
@@ -128,7 +132,7 @@ impl Walk<'_>{
             // Never hash or read media, nor mark a missing path as available.
             let Some((path,holds))=checked_browse_path(self.root,rel) else{continue};
             let Some(meta)=holds.last().and_then(|f|f.metadata().ok()) else{continue};
-            self.add(rel.clone(),&path,meta);
+            self.add(rel.clone(),&path,meta,holds.last().and_then(crate::cleanup::cleanup_file_identity));
         }
         if !self.batch.is_empty(){self.flush()}
     }
@@ -166,7 +170,7 @@ impl Walk<'_>{
             let Ok(file)=crate::recovery_commands::checked_handle(&path,false) else{self.status.skipped+=1;continue};
             let Ok(meta)=file.metadata() else{self.status.skipped+=1;continue};
             if !ordinary(&meta,false)||meta.len()==0{self.status.skipped+=1;continue}
-            self.add(rel,&path,meta);
+            self.add(rel,&path,meta,crate::cleanup::cleanup_file_identity(&file));
         }
     }
 }
