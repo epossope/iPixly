@@ -156,6 +156,28 @@ fn apply(plan:Plan)->io::Result<usize>{
     }
     drop(_dirs);Ok(retained)
 }
+/// Exact per-user installation for the running executable (or the helper's
+/// held live parent process image). The returned path is the original DOS
+/// path from NSIS registration, not a caller-supplied relocation. Only
+/// directory handles are retained: the closed executable may be replaced.
+pub(crate) fn registered_update_destination(exe:&Path)->io::Result<(PathBuf,String,Vec<File>)>{
+    if exe.file_name().and_then(|n|n.to_str())!=Some("ipixly.exe"){return Err(bad())}
+    let installed=quoted(&reg("InstallLocation")?)?;
+    let display=reg("DisplayVersion")?;
+    let parent=exe.parent().ok_or_else(bad)?;
+    if reg("MainBinaryName")?!="ipixly.exe"||reg("DisplayName")?!="iPixly"||
+        quoted(&reg("UninstallString")?)?!=installed.join("uninstall.exe")||
+        installed.canonicalize()?!=parent.canonicalize()?{return Err(bad())}
+    let holds=hold_chain(&installed)?;
+    let root=installed.canonicalize()?;
+    // Check ordinary exact known files including link count under held
+    // ancestors, but release file handles before the installer writes.
+    let main=root.join("ipixly.exe");
+    if exe.canonicalize()?!=main{return Err(bad())}
+    let _main=crate::recovery_commands::checked_handle(&main,false)?;
+    let _uninstaller=crate::recovery_commands::checked_handle(&root.join("uninstall.exe"),false)?;
+    Ok((installed,display,holds))
+}
 pub(crate) fn registered_parent()->io::Result<(PathBuf,Vec<File>)>{
     let exe=std::env::current_exe()?;if exe.file_name().and_then(|x|x.to_str())!=Some("ipixly.exe"){return Err(bad())}
     let parent=exe.parent().ok_or_else(bad)?;

@@ -97,6 +97,7 @@ Var InstallerArgs
 ; Command line flags, set to 1 when the flag was passed to the installer
 Var PassiveMode    ; /P
 Var UpdateMode     ; /UPDATE
+Var ExistingOnly   ; /IPIXLYEXISTING (one-click updater, no fresh install)
 Var NoShortcutMode ; /NS
 
 ; Start menu folder picked in the start menu page,
@@ -564,6 +565,10 @@ Function ValidateRegisteredDestination
   ReadRegStr $2 SHCTX "${UNINSTKEY}" "MainBinaryName"
   ReadRegStr $3 SHCTX "${UNINSTKEY}" "DisplayName"
   ${If} "$0$1$2$3" == ""
+    ${If} $ExistingOnly = 1
+      SetErrorLevel 81
+      !insertmacro IPIXLY_REFUSE "The verified installation is no longer registered. No files were written."
+    ${EndIf}
     Call CheckFreshInstallFolder
     ClearErrors
     Return
@@ -672,6 +677,11 @@ FunctionEnd
 !macroend
 Function .onInit
   ${GetParameters} $InstallerArgs
+  ${GetOptions} $InstallerArgs "/IPIXLYEXISTING" $ExistingOnly
+  ${IfNot} ${Errors}
+    StrCpy $ExistingOnly 1
+  ${EndIf}
+  ClearErrors
   ${GetOptions} $InstallerArgs "/P" $PassiveMode
   ${IfNot} ${Errors}
     StrCpy $PassiveMode 1

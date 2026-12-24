@@ -5,12 +5,14 @@ use serde::{Deserialize,Serialize};
 use sha2::{Digest,Sha256};
 use tauri::{AppHandle,Manager,WebviewWindow};
 use crate::state::AppState;
+#[path="update_helper.rs"] mod helper;
+pub(crate) use helper::run as run_update_helper;
 const API:&str="https://api.github.com/repos/epossope/iPixly/releases";
 const BASE:&str="https://github.com/epossope/iPixly/releases/download";
 const MAX_JSON:usize=8*1024*1024;
 const MAX_INSTALLER:u64=128*1024*1024;
 type Result<T>=std::result::Result<T,String>;
-#[derive(Clone,Debug,PartialEq,Eq,Serialize)]
+#[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
 pub struct UpdateInfo {version:String,tag:String,asset_name:String,size:u64,sha256:String}
 #[derive(Clone,Deserialize)]
 struct Release{tag_name:String,draft:bool,prerelease:bool,published_at:Option<String>,assets:Vec<Asset>}
@@ -95,12 +97,33 @@ async fn fetch(previous:&[CachedPage])->Result<(Option<UpdateInfo>,Vec<CachedPag
     }
     Err("Слишком много релизов для безопасной проверки".into())
 }
+/// Exact release revalidation for the one-shot post-exit helper. The downloaded
+/// file remains locked and unchanged; this checks current official metadata,
+/// never a caller-provided digest on its own.
+async fn fetch_exact_release(info:&UpdateInfo)->Result<()> {
+    let c=client(false)?;
+    let mut response=c.get(format!("{API}/tags/{}",info.tag)).header("Accept","application/vnd.github+json").send().await.map_err(|_|"Не удалось подтвердить скачанный релиз на GitHub")?;
+    if !response.status().is_success(){return Err("Релиз не удалось подтвердить на GitHub".into())}
+    let mut data=Vec::new();
+    while let Some(chunk)=response.chunk().await.map_err(|_|"Проверка релиза прервана")?{
+        if data.len().saturating_add(chunk.len())>MAX_JSON{return Err("Некорректный ответ GitHub".into())}
+        data.extend_from_slice(&chunk);
+    }
+    let release:Release=serde_json::from_slice(&data).map_err(|_|"Некорректный ответ GitHub")?;
+    if select(&[release],env!("CARGO_PKG_VERSION"))?.as_ref()!=Some(info){
+        return Err("Релиз или контрольная сумма изменились. Проверьте обновления заново.".into())
+    }
+    Ok(())
+}
 fn main_only(window:&WebviewWindow)->Result<()> {if window.label()!="main"{return Err("Main window required".into())}Ok(())}
 fn ordinary(p:&Path,dir:bool)->Result<()> {let m=fs::symlink_metadata(p).map_err(|_|"Временная папка обновления недоступна")?;if m.file_attributes()&0x400!=0||m.is_dir()!=dir||(!dir&&!m.is_file()){return Err("Unexpected update staging path".into())}Ok(())}
 fn hex(bytes:impl AsRef<[u8]>)->String{bytes.as_ref().iter().map(|b|format!("{b:02x}")).collect()}
 fn verify(path:&Path,info:&UpdateInfo)->Result<File>{
     ordinary(path,false)?;
-    let mut f=OpenOptions::new().read(true).share_mode(1).custom_flags(0x00200000).open(path).map_err(|_|"Установщик недоступен")?;
+    let canonical=path.canonicalize().map_err(|_|"Установщик недоступен")?;
+    let expected=path.parent().ok_or("Установщик недоступен")?.canonicalize().map_err(|_|"Установщик недоступен")?.join(path.file_name().ok_or("Установщик недоступен")?);
+    if canonical!=expected{return Err("Некорректный путь установщика".into())}
+    let mut f=crate::recovery_commands::checked_handle(&canonical,false).map_err(|_|"Установщик недоступен")?;
     let m=f.metadata().map_err(|_|"Установщик недоступен")?;
     if m.file_attributes()&0x400!=0||!m.is_file()||m.len()!=info.size{return Err("Размер установщика не совпадает".into())}
     let mut h=Sha256::new();let mut b=[0u8;65536];loop{let n=f.read(&mut b).map_err(|_|"Не удалось прочитать установщик")?;if n==0{break}h.update(&b[..n]);}
@@ -194,17 +217,19 @@ pub fn update_install_readiness(app:AppHandle,window:WebviewWindow)->Result<Upda
     main_only(&window)?;
     if BUSY.load(Ordering::Acquire){return Ok(blocked("Выполняется проверка или скачивание обновления"))}
     let result=(||->Result<()>{
-        let (_install,_install_holds)=crate::uninstall_data::registered_parent().map_err(|_|"Установите обновление вручную: текущая копия не зарегистрирована")?;
+        helper::readiness()?;
         let slot=READY.try_lock().map_err(|_|"Состояние загрузки занято")?;
         let ready=slot.as_ref().ok_or("Сначала скачайте проверенное обновление")?;
+        if !helper::supported_release(&ready.info){return Err("Релиз не подходит для безопасной установки. Используйте официальный установщик вручную.".into())}
         if CHECKED.try_lock().map_err(|_|"Состояние проверки занято")?.as_ref()!=Some(&ready.info){return Err("Обновление изменилось. Проверьте и скачайте заново".into())}
         let state=app.state::<Mutex<AppState>>();
         let guard=state.try_lock().map_err(|_|"Медиатека занята, подождите")?;
         if crate::localsend_ui::archive_switch_blocked(&app){return Err("Остановите приём по Wi-Fi".into())}
         let worker=guard.importer.clone();
         let _gate=if let Some(w)=&worker{Some(w.gate.try_lock().map_err(|_|"Дождитесь завершения текущего файла")?)}else{None};
-        if worker.as_ref().is_some_and(|w|w.resetting.load(Ordering::Acquire)){return Err("Дождитесь завершения отмены очереди".into())}
+        if worker.as_ref().is_some_and(|w|w.stop.load(Ordering::Acquire)||w.resetting.load(Ordering::Acquire)){return Err("Дождитесь завершения отмены очереди".into())}
         if let Some(a)=&guard.archive{
+            if a.jobs.cancellation_requested().map_err(|_|"Очередь недоступна")?{return Err("Дождитесь завершения отмены очереди".into())}
             let s=a.jobs.queue_summary().map_err(|_|"Очередь недоступна")?;
             let pending=a.jobs.folder_pending().map_err(|_|"Очередь недоступна")?;
             let paused=worker.as_ref().is_none_or(|w|w.paused.load(Ordering::Acquire));
@@ -238,17 +263,20 @@ fn install_verified(app:&AppHandle)->Result<()>{
     let worker=guard.importer.clone();
     let _gate=if let Some(w)=&worker{Some(w.gate.try_lock().map_err(|_|"Дождитесь завершения текущего файла")?)}else{None};
     if let Some(w)=&worker {
-        if w.resetting.load(Ordering::Acquire){return Err("Дождитесь завершения сброса очереди".into())}
+        if w.stop.load(Ordering::Acquire)||w.resetting.load(Ordering::Acquire){return Err("Дождитесь завершения сброса очереди".into())}
     }
     if let Some(a)=&guard.archive{
+        if a.jobs.cancellation_requested().map_err(|_|"Очередь недоступна")?{return Err("Дождитесь завершения сброса очереди".into())}
         let s=a.jobs.queue_summary().map_err(|_|"Очередь недоступна")?;
         let pending=a.jobs.folder_pending().map_err(|_|"Очередь недоступна")?;
         let paused=worker.as_ref().is_none_or(|w|w.paused.load(Ordering::Acquire));
         queue_reason(s.copying,s.verifying,pending,paused)?;
         if pending>0{a.jobs.park_folder().map_err(|_|"Очередь недоступна")?;}
     }
-    // Open exact verified file via normal Windows shell with Internet zone marker; no suppressing warnings or silent arguments.
-    shell_open(&path,ready.dir.path())?;
+    // The verified local helper independently rechecks GitHub identity and
+    // starts the downloaded installer through the normal Windows shell only
+    // after this confirmed and safely parked process has actually exited.
+    helper::spawn(ready.dir.path(),&ready.info)?;
     if let Some(w)=&worker{w.stop.store(true,Ordering::Release);w.wake();}
     let ready=slot.take().unwrap();let _persisted=ready.dir.keep();
     app.exit(0);drop(_gate);drop(guard);drop(slot);Ok(())
