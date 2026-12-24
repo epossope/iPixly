@@ -63,6 +63,7 @@
     let updateInfo:UpdateInfo|null=null,downloadedUpdate:UpdateInfo|null=null;
     let updateAction:'check'|'download'|'install'|null=null,updateNotice='',updateError='',updateDialog:HTMLDialogElement,updateDisposed=false,updateInstallStarted=false;
     type UpdateReadiness={ready:boolean;reason:string|null};
+    let updateFlowBusy=false,updateIntentGeneration=0;
     let updateReadiness:UpdateReadiness|null=null,readinessPending=false,readinessGeneration=0;
     let nextUpdateCheckAt=0,updateTimer:ReturnType<typeof setTimeout>|undefined;
     const currentVersion=packageInfo.version;
@@ -96,7 +97,7 @@
         return !!a&&!!b&&a.version===b.version&&a.tag===b.tag&&a.asset_name===b.asset_name&&a.size===b.size&&a.sha256===b.sha256
     }
     function openUpdate(){
-        if(!updateDialog?.open)updateDialog?.showModal();
+        if(!updateDialog?.open){closeViewer();usbNavigation++;updateDialog?.showModal()}
         if(downloadedUpdate)void refreshUpdateReadiness();
     }
     function invalidateReadiness(){readinessGeneration++;updateReadiness=null;readinessPending=false}
@@ -157,7 +158,20 @@
             if(!sameUpdate(expected,verified)){updateInfo=newerVersion(verified.version)?verified:null;rememberUpdateVersion(updateInfo?.version??null);updateNotice='Версия изменилась. Проверьте обновление перед установкой.';return}
             downloadedUpdate=verified;updateInfo=verified;rememberUpdateVersion(verified.version);updateNotice='Установщик скачан и проверен.';
         }catch(e){if(!updateDisposed){updateError=String(e);updateNotice=''}}
-        finally{if(!updateDisposed){updateAction=null;void refreshUpdateReadiness()}}
+        finally{if(!updateDisposed)updateAction=null}
+    }
+    async function updateNow(){
+        if(updateFlowBusy||updateAction||!updateInfo||updateInstallStarted)return;
+        updateFlowBusy=true;const intent=updateIntentGeneration;
+        try{
+            if(!sameUpdate(updateInfo,downloadedUpdate))await downloadUpdate();
+            if(updateDisposed||!sameUpdate(updateInfo,downloadedUpdate))return;
+            await refreshUpdateReadiness();
+            // The one explicit Update click covers download and restart only
+            // while this dialog remains open. A blocked or dismissed attempt
+            // never implicitly installs later after a queue state change.
+            if(updateDialog?.open&&intent===updateIntentGeneration&&updateReadiness?.ready!==false)await installUpdate();
+        }finally{if(!updateDisposed)updateFlowBusy=false}
     }
     async function installUpdate(){
         if(!sameUpdate(updateInfo,downloadedUpdate)||updateAction||updateReadiness?.ready===false||updateInstallStarted)return;
@@ -198,7 +212,8 @@
     let loading = false;
     let error = '';
     let toast = '';
-    let viewerItem: Item | null = null;
+    let viewerItem: Item | null = null;let viewerSection='',usbNavigation=0;
+    $: if(viewerItem&&viewerSection!==section)closeViewer();
     let usbDevices:string[]=[];
     let deviceSearchBusy=false;
     let deviceSearchError='',discoveryGrace=false,discoveryErrorSince:number|null=null,discoveryTerminal=false,discoveryLastError='';
@@ -242,7 +257,7 @@
         }
         finally{deviceSearchBusy=false}
     }
-    function enterUsb(){section='usb';void discoverUsb()}
+    function enterUsb(){usbNavigation++;section='usb';void discoverUsb()}
     async function usbQueued(e:CustomEvent<{queued:number;total:number}>){
         toast='Добавлено в очередь: '+e.detail.queued.toLocaleString('ru-RU');
         if(section==='usb')section='queue';await pollImport();
@@ -467,6 +482,7 @@
 
     function requestCancelQueue(){
         if(!config?.archive||cancelDisabled||!queueCanCancel(queueSummary,progress)||cancelDialog?.open)return;
+        closeViewer();usbNavigation++;
         cancelArchivePath=config.archive;
         cancelDialog.showModal();
         cancelKeep?.focus();
@@ -491,7 +507,9 @@
     }
     let localImage:string|null=null,localVideo:string|null=null,localPoster:string|null=null,localQuality='',localMessage='',localBusy=false;
     let localPreviewTicket=0,localLive=false,localPlaybackFailed=false,localPreviewFallback:string|null=null;
-    const autoplayLive=true;
+    let autoplayLive=true;
+    try{autoplayLive=localStorage.getItem('ipixly-live-autoplay-v1')!=='0'}catch{}
+    function setAutoplayLive(value:boolean){autoplayLive=value;try{localStorage.setItem('ipixly-live-autoplay-v1',value?'1':'0')}catch{}}
     let liveReindexRunning=false,liveReindexCancel=false,liveReindexStatus='';
     async function reindexLive(){
         if(!config?.archive||liveReindexRunning)return;
@@ -551,9 +569,9 @@
     function openViewer(i:Item,siblings?:Item[]):void{
         if(!i)return;
         if(archiveSwitching||!config?.archive)return;
-        viewerItem=i;localViewerQueue=siblings??null;localLive=false;localPoster=null;localMessage='';
+        viewerSection=section;viewerItem=i;localViewerQueue=siblings??null;localLive=false;localPoster=null;localMessage='';
         const companion=findLocalCompanion(i,items);
-        if(autoplayLive&&companion&&i.live_companion_asset_id!=null&&i.live_companion_rel_path){localLive=true;localPoster=null;void loadLocal(companion);if(!localPoster)void fetchLivePoster(i,localPreviewTicket)}
+        if(autoplayLive&&companion){localLive=true;localPoster=null;void loadLocal(companion);if(!localPoster)void fetchLivePoster(i,localPreviewTicket)}
         else void loadLocal(i);
     }
     async function fetchLivePoster(item:Item,ticket:number){
@@ -694,10 +712,7 @@
     {#if sidebarCollapsed}
         <button type="button" class="brand-rail-toggle" aria-label="Развернуть панель" title="Развернуть панель" aria-expanded="false" aria-controls="ifoto-navigation" on:click={toggleSidebar}><span class="sidebar-logo"><AppMark/></span></button>
     {:else}
-        <span class="sidebar-brand" aria-label="iPixly"><span class="brand-wordmark"><img class="wordmark-light" src={logoLight} alt="iPixly"/><img class="wordmark-dark" src={logoDark} alt="iPixly"/></span></span>
-        <button type="button" class="sidebar-toggle" aria-expanded="true" aria-controls="ifoto-navigation" aria-label="Свернуть панель" title="Свернуть панель" on:click={toggleSidebar}>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16m7-7-3 3 3 3"/></svg>
-        </button>
+        <button type="button" class="sidebar-brand brand-name-toggle" aria-label="Свернуть панель" title="Свернуть панель" aria-expanded="true" aria-controls="ifoto-navigation" on:click={toggleSidebar}><span class="brand-wordmark"><img class="wordmark-light" src={logoLight} alt="iPixly"/><img class="wordmark-dark" src={logoDark} alt="iPixly"/></span></button>
     {/if}
 </div>
 {#if queueVisible}<QueuePanel compact summary={queueSummary} runtime={progress} {preparation} rate={queueRate} toggleAction={queueAction} toggleBusy={resumeBusy} toggleDisabled={queueSyncPending||!config?.archive||!!preparation?.active} controlError={queueControlError} {cancelAvailable} {cancelDisabled} {cancelBusy} {cancelReason} on:cancel={requestCancelQueue} on:toggle={e=>togglePause(e.detail)} on:open={()=>{section='queue';void pollImport()}}/>{/if}
@@ -705,13 +720,13 @@
 <div class="layout" class:sidebar-collapsed={sidebarCollapsed}>
     <aside class="sidebar" class:rail={sidebarCollapsed} aria-label="Навигация">
         <nav id="ifoto-navigation" class="sidebar-navigation" aria-label="Разделы iPixly">
-            <button type="button" class="sidebar-item" class:active={section==='library'} aria-label="Медиатека" aria-current={section==='library'?'page':undefined} title="Медиатека" data-tip="Медиатека" on:click={()=>{section='library';refresh()}}>
+            <button type="button" class="sidebar-item" class:active={section==='library'} aria-label="Медиатека" aria-current={section==='library'?'page':undefined} title="Медиатека" data-tip="Медиатека" on:click={()=>{closeViewer();section='library';refresh()}}>
                 <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m3 17 6-5 4 4 3-3 5 5"/></svg><span class="nav-label">Медиатека</span>
             </button>
-            <button type="button" class="sidebar-item" class:active={section==='favorites'} aria-label="Избранное" aria-current={section==='favorites'?'page':undefined} title="Избранное" data-tip="Избранное" on:click={()=>section='favorites'}>
+            <button type="button" class="sidebar-item" class:active={section==='favorites'} aria-label="Избранное" aria-current={section==='favorites'?'page':undefined} title="Избранное" data-tip="Избранное" on:click={()=>{closeViewer();section='favorites'}}>
                 <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M20.8 8.4c0 4.4-8.8 10-8.8 10s-8.8-5.6-8.8-10c0-5 6-6 8.8-1.7 2.8-4.3 8.8-3.3 8.8 1.7z"/></svg><span class="nav-label">Избранное</span>
             </button>
-            <button type="button" class="sidebar-item" class:active={section==='collections'} aria-label="Коллекции" aria-current={section==='collections'?'page':undefined} title="Коллекции" data-tip="Коллекции" on:click={()=>section='collections'}>
+            <button type="button" class="sidebar-item" class:active={section==='collections'} aria-label="Коллекции" aria-current={section==='collections'?'page':undefined} title="Коллекции" data-tip="Коллекции" on:click={()=>{closeViewer();section='collections'}}>
                 <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg><span class="nav-label">Коллекции</span>
             </button>
             <button type="button" class="sidebar-item import-parent" class:parent-current={importCurrent} aria-label="Импорт" aria-expanded={importExpanded} aria-controls="import-navigation" title="Импорт" data-tip="Импорт" on:click={toggleImport}>
@@ -765,7 +780,7 @@
             {#if config?.archive}
                 {#key config.archive}
                     <section class="persistent-usb" hidden={section!=='usb'} aria-hidden={section!=='usb'}>
-                        <UsbGallery active={section==='usb'} devices={usbDevices} discovering={deviceSearchBusy||discoveryGrace} discoveryError={deviceSearchError} archiveReady={!!config.archive} {autoplayLive} {decoderBootstrap} on:discover={discoverUsb} on:queued={usbQueued} on:busy={e=>usbImporting=e.detail} on:preparing={e=>preparation=e.detail}/>
+                        <UsbGallery active={section==='usb'} devices={usbDevices} discovering={deviceSearchBusy||discoveryGrace} discoveryError={deviceSearchError} archiveReady={!!config.archive} {autoplayLive} {usbNavigation} {decoderBootstrap} on:discover={discoverUsb} on:queued={usbQueued} on:busy={e=>usbImporting=e.detail} on:preparing={e=>preparation=e.detail}/>
                     </section>
                 {/key}
             {/if}
@@ -777,6 +792,7 @@
             {:else if section === 'settings'}
                 <section class="storage-settings">
                     <div class="settings-heading"><h2>Настройки</h2><button type="button" class="btn update-check-button" on:click={()=>checkUpdate(true)} disabled={updateAction==="check"}>Проверить обновления</button></div>
+                    <div class="live-setting"><div><strong>Live Photo</strong><small>Автоматически воспроизводить при открытии</small></div><button type="button" role="switch" aria-label="Автовоспроизведение Live Photo" aria-checked={autoplayLive} class:enabled={autoplayLive} on:click={()=>setAutoplayLive(!autoplayLive)}><span></span></button></div>
                     <div class="settings-grid">
                     <div class="storage-card">
                         <h3>Папка архива</h3>
@@ -852,20 +868,18 @@
         <button type="button" class="btn cancel-confirm" on:click={confirmCancelQueue}>Отменить очередь</button>
     </div>
 </dialog>
-<dialog class="update-dialog" aria-labelledby="update-title" bind:this={updateDialog}>
+<dialog class="update-dialog" aria-labelledby="update-title" bind:this={updateDialog} on:close={()=>updateIntentGeneration++}>
     <div class="update-title-row"><h2 id="update-title">Обновление iPixly</h2><button type="button" class="update-close" aria-label="Закрыть обновление" title="Закрыть" on:click={()=>updateDialog.close()}>×</button></div>
     <div class="update-versions"><span>Текущая версия <strong>{currentVersion}</strong></span>{#if availableUpdateVersion}<span>Новая версия <strong>{availableUpdateVersion}</strong></span>{/if}</div>
-    {#if updateInfo&&!downloadedUpdate}<p>Доступен проверяемый установщик обновления. Скачивание и установка выполняются только по вашему запросу.</p>{:else if cachedUpdateVersion&&!updateInfo}<p>Обновление найдено ранее. Проверьте актуальность выпуска перед скачиванием.</p>{/if}
+    {#if updateInfo&&!downloadedUpdate}<p>Нажмите «Обновить», чтобы скачать, проверить и установить новую версию. После успешной установки iPixly перезапустится.</p>{:else if cachedUpdateVersion&&!updateInfo}<p>Обновление найдено ранее. Проверьте актуальность выпуска перед скачиванием.</p>{/if}
     {#if downloadedUpdate&&updateReadiness?.ready===false}<p class="update-warning" role="status">{updateReadiness.reason??'Установка пока недоступна. Повторяем проверку…'}</p>{/if}
     {#if updateAction}<progress class="update-progress" aria-label="Выполняется проверка или загрузка обновления"></progress>{/if}
     {#if updateNotice}<p role="status">{updateNotice}</p>{/if}
     {#if updateError}<p class="update-error" role="alert">{updateError}</p>{/if}
     <div class="update-actions">
         <button type="button" class="btn" on:click={()=>updateDialog.close()}>Позже</button>
-        {#if updateInfo&&sameUpdate(updateInfo,downloadedUpdate)}
-            <button type="button" class="btn primary" disabled={!!updateAction||updateReadiness?.ready===false||updateInstallStarted} on:click={installUpdate}>{updateInstallStarted?"Запущен":"Установить"}</button>
-        {:else if updateInfo}
-            <button type="button" class="btn primary" disabled={!!updateAction} on:click={downloadUpdate}>Скачать обновление</button>
+        {#if updateInfo}
+            <button type="button" class="btn primary" title="Установить и перезапустить" disabled={!!updateAction||updateFlowBusy||sameUpdate(updateInfo,downloadedUpdate)&&updateReadiness?.ready===false||updateInstallStarted} on:click={updateNow}>{updateInstallStarted?"Запущен":"Обновить"}</button>
         {:else if cachedUpdateVersion}<button type="button" class="btn primary" disabled={!!updateAction} on:click={()=>checkUpdate(true)}>Проверить обновление</button>
         {:else}
             <button type="button" class="btn primary" disabled={!!updateAction} on:click={()=>checkUpdate(true)}>Проверить</button>
@@ -875,6 +889,7 @@
 <style>
 .decoder-bootstrap{padding:5px 12px;color:var(--text-secondary);font-size:11px;flex:none;border-bottom:1px solid var(--border)}
 .storage-settings{max-width:1120px;margin:0 auto;padding:12px 14px}
+.live-setting{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 11px;margin:0 0 8px;border:1px solid var(--border);border-radius:11px;background:var(--bg-secondary)}.live-setting strong{display:block;font-size:13px;font-weight:620}.live-setting small{display:block;font-size:11px;color:var(--text-secondary);margin-top:3px}.live-setting button{width:37px;height:21px;padding:2px;border:0;border-radius:20px;display:flex;align-items:center;background:var(--border-strong);cursor:pointer;flex:none}.live-setting button.enabled{background:var(--accent-fill)}.live-setting button span{width:17px;height:17px;background:#fff;border-radius:50%;box-shadow:0 1px 3px #0003;transition:transform .15s}.live-setting button.enabled span{transform:translateX(16px)}
 .storage-settings h2{font-size:18px;font-weight:650;margin:0 0 9px}
 .settings-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,285px),1fr));gap:8px}.storage-card{min-width:0;padding:10px 11px;margin:0;border-radius:13px;background:var(--bg-secondary);border:1px solid var(--border)}
 .storage-card h3{font-size:13px;font-weight:620;margin:0 0 3px}

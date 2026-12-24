@@ -186,7 +186,7 @@
         if(stage&&old!==zoomScale){const x=(stage.scrollLeft+stage.clientWidth/2)/Math.max(1,stage.scrollWidth),y=(stage.scrollTop+stage.clientHeight/2)/Math.max(1,stage.scrollHeight);
             requestAnimationFrame(()=>{if(stage?.isConnected&&stillMode){stage.scrollLeft=x*stage.scrollWidth-stage.clientWidth/2;stage.scrollTop=y*stage.scrollHeight-stage.clientHeight/2}})}
     }
-    function rotatePhoto(){if(stillMode){rotation=(rotation+45)%360;requestAnimationFrame(()=>{if(stage?.isConnected&&stillMode){stage.scrollLeft=(stage.scrollWidth-stage.clientWidth)/2;stage.scrollTop=(stage.scrollHeight-stage.clientHeight)/2}})}}
+    function rotatePhoto(){if(stillMode){rotation=(rotation+90)%360;requestAnimationFrame(()=>{if(stage?.isConnected&&stillMode){stage.scrollLeft=(stage.scrollWidth-stage.clientWidth)/2;stage.scrollTop=(stage.scrollHeight-stage.clientHeight)/2}})}}
     function viewerWheel(e:WheelEvent){
         if(nativeMode||nativeSuspended||!(e.target instanceof Element)||e.target.closest('button,input,select,a,[role=slider]'))return;
         if(!stillMode&&!video)return;
@@ -242,19 +242,15 @@
     onMount(()=>{const prev=document.activeElement as HTMLElement|null;closeButton?.focus();return()=>{disposed=true;clearTrial();clearFallback();nativeStop?.();if(prev?.isConnected)prev.focus()}});
     function key(e:KeyboardEvent){
         // Don't take arrow keys from native video controls.
-        if(e.key==='Tab'&&dialog){
-            const focusable=Array.from(dialog.querySelectorAll<HTMLElement>('button:not([disabled]),video[controls],input:not([disabled])'));
-            if(focusable.length&&((!e.shiftKey&&document.activeElement===focusable[focusable.length-1])||(e.shiftKey&&document.activeElement===focusable[0]))){e.preventDefault();focusable[e.shiftKey?focusable.length-1:0].focus()}
-        }
         if(e.key==='Escape'){e.preventDefault();closeViewer();return}
-        if(e.target instanceof HTMLVideoElement||e.target instanceof HTMLInputElement)return;
+        if(e.target instanceof HTMLVideoElement||e.target instanceof HTMLInputElement||e.target instanceof Node&&e.target!==window&&e.target!==document.body&&!dialog.contains(e.target))return;
         if(e.key==='ArrowLeft'&&canPrevious){e.preventDefault();navigate('previous')}
         if(e.key==='ArrowRight'&&canNext){e.preventDefault();navigate('next')}
     }
 </script>
 
 <svelte:window on:keydown={key}/>
-<div class="photo-viewer" bind:this={dialog} role="dialog" aria-modal="true" aria-label={'Просмотр '+name}>
+<div class="photo-viewer" bind:this={dialog} role="dialog" aria-modal="false" aria-label={'Просмотр '+name}>
     <header class="viewer-bar">
         <div class="viewer-leading">
             <button type="button" class="viewer-back icon-button" bind:this={closeButton} on:click={closeViewer} aria-label="Закрыть просмотр" title="Назад (Esc)">
@@ -263,13 +259,13 @@
         </div>
         <nav class="viewer-navigation" aria-label="Навигация по медиатеке">
             <button class="viewer-arrow left icon-button" type="button" aria-label="Предыдущий файл" title="Предыдущий файл" disabled={!canPrevious} on:click={()=>navigate('previous')}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 6-6 6 6 6"/></svg></button>
-            {#if live}<button type="button" class="live-play icon-button" class:active={playingLive} aria-pressed={playingLive} aria-label={playingLive?"Показать фото":liveLabel} title={playingLive?'Показать фото':'Воспроизвести Live Photo'} on:click={toggleLive}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.4"/><circle cx="12" cy="12" r="8.2" stroke-dasharray="2.2 2.4"/></svg><span>LIVE</span></button>{/if}
+            {#if live}<button type="button" class="live-play icon-button" class:active={playingLive} aria-pressed={playingLive} aria-label={playingLive?"Показать фото":liveLabel} title={playingLive?'Показать фото':'Воспроизвести Live Photo'} on:click={toggleLive}><svg viewBox="0 0 24 24" aria-hidden="true">{#if playingLive}<circle cx="12" cy="12" r="4.4"/>{:else}<path d="m10 8.5 5 3.5-5 3.5Z" fill="currentColor"/>{/if}<circle cx="12" cy="12" r="8.2" stroke-dasharray="2.2 2.4"/></svg><span>LIVE</span></button>{/if}
             <button class="viewer-arrow right icon-button" type="button" aria-label="Следующий файл" title="Следующий файл" disabled={!canNext} on:click={()=>navigate('next')}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 6 6 6-6 6"/></svg></button>
         </nav>
         <div class="viewer-actions">
             {#if selectable}<button type="button" class="icon-button" class:active={selected} aria-label={selected?'Снять выбор':'Выбрать'} aria-pressed={selected} title={selected?'Снять выбор':'Выбрать'} on:click={()=>dispatch('toggle')}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6" opacity={selected?1:0.4}/></svg></button>{/if}
             {#if localActions}<button type="button" class="icon-button heart" class:active={favorite} aria-pressed={favorite} on:click={()=>dispatch('favorite')} aria-label="Избранное" title={favorite?'Убрать из избранного':'В избранное'}><svg viewBox="0 0 24 24" aria-hidden="true" fill={favorite?'currentColor':'none'}><path d="M20.6 8.5c0 4.3-5.4 7.7-8.6 11-3.2-3.3-8.6-6.7-8.6-11a4.7 4.7 0 0 1 8.6-2.6 4.7 4.7 0 0 1 8.6 2.6Z"/></svg></button><button type="button" class="icon-button" class:active={hidden} aria-label={hidden?'Показать':'Скрыть'} title={hidden?'Показать':'Скрыть'} on:click={()=>dispatch('hide')}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.6-6.2 9.5-6.2S21.5 12 21.5 12s-3.6 6.2-9.5 6.2S2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.7"/>{#if hidden}<path d="M4 3.8 20 20.2" stroke-width="2.3"/>{/if}</svg></button>{/if}
-            <button type="button" class="icon-button rotate-photo" disabled={!stillMode} aria-label="Повернуть фото на 45 градусов" title="Повернуть на 45° (только просмотр)" on:click={rotatePhoto}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v5h-5M20 10a8 8 0 1 0 .1 4"/><path d="M8 9h8v8H8z"/></svg></button>
+            <button type="button" class="icon-button rotate-photo" disabled={!stillMode} aria-label="Повернуть фото на 90 градусов" title="Повернуть на 90° (только просмотр)" on:click={rotatePhoto}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v5h-5M20 10a8 8 0 1 0 .1 4"/></svg></button>
             <button type="button" class="icon-button zoom-toggle" class:active={zoomOpen} disabled={!stillMode} aria-label="Масштаб" aria-expanded={zoomOpen} on:click={()=>zoomOpen=!zoomOpen} title="Масштаб (Ctrl + колесо)"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.8"/><path d="m15 15 4.5 4.5M8 10.5h5M10.5 8v5"/></svg></button>
             <button type="button" class="icon-button" class:active={infoOpen} aria-label="Информация о файле" aria-expanded={infoOpen} aria-controls="viewer-info" title="Информация" on:click={()=>infoOpen=!infoOpen}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><circle cx="12" cy="7.7" r=".9" fill="currentColor" stroke="none"/></svg></button>
         </div>
@@ -279,10 +275,7 @@
         {#if infoDate}<div><span>{infoDateLabel}</span><strong>{infoDate}</strong></div>{/if}
         {#if infoSize}<div><span>Размер</span><strong>{infoSize}</strong></div>{/if}
     </section>{/if}
-    {#if zoomOpen&&stillMode}<div class="viewer-zoom-panel" role="group" aria-label="Масштаб фото">
-        <button type="button" class="compact-play" on:click={()=>setZoom(1)}>Вписать</button>
-        <span>−</span><input type="range" min="1" max="5" step="0.05" value={zoomScale} aria-label="Масштаб фото" on:input={e=>setZoom(Number(e.currentTarget.value))}/><span>+</span><span class="zoom-percent">{Math.round(zoomScale*100)}%</span>
-    </div>{/if}
+    <div class="viewer-stage-shell">
     <main class="viewer-stage" class:photo-stage={stillMode} class:zoomed={stillMode&&zoomScale>1} class:dragging={dragPointer!==null} class:native-stage={nativeMode} bind:this={stage} bind:clientWidth={stageWidth} bind:clientHeight={stageHeight} on:wheel|nonpassive={viewerWheel} on:pointerdown={startPan} on:pointermove={movePan} on:pointerup={endPan} on:pointercancel={endPan}>
         {#if nativeMode&&nativeMedia}
             {#key nativeIdentity}
@@ -308,6 +301,10 @@
         {/if}
         {#if busy&&!nativeMode&&!autoLiveFailed}<div class="viewer-loading" role="status"><i></i> Подготовка…</div>{/if}
     </main>
+    {#if zoomOpen&&stillMode}<div class="viewer-zoom-panel" role="group" aria-label="Масштаб фото">
+        <span>−</span><input type="range" min="1" max="5" step="0.05" value={zoomScale} aria-label="Масштаб фото" on:input={e=>setZoom(Number(e.currentTarget.value))}/><span>+</span><span class="zoom-percent">{Math.round(zoomScale*100)}%</span>
+    </div>{/if}
+    </div>
     {#if video&&!nativeMode&&!nativeSuspended&&!autoLiveFailed}
         <div class="browser-transport" role="group" aria-label="Управление видео">
             <button class="transport-button" type="button" disabled={!browserReady} on:click={browserPlay} aria-label={browserPaused||browserEnded?'Воспроизвести':'Пауза'} title={browserPaused||browserEnded?'Воспроизвести':'Пауза'}><svg viewBox="0 0 24 24" aria-hidden="true">{#if browserPaused||browserEnded}<path d="m8 5 12 7-12 7Z" fill="currentColor" stroke="none"/>{:else}<path d="M9 5v14M15 5v14" stroke-width="3.3"/>{/if}</svg></button>
@@ -359,7 +356,7 @@
 .live-play{display:flex;width:auto;gap:4px;padding:0 7px;height:30px;font-size:10px;letter-spacing:.35px;font-weight:600}.live-play svg{width:17px;height:17px}.live-play.active{color:var(--warning);background:var(--warning-bg)}
 .viewer-info{flex:none;background:var(--bg-secondary);border-bottom:1px solid var(--border);display:flex;justify-content:center;gap:30px;padding:9px 16px;min-height:48px;overflow:hidden}
 .viewer-info>div{display:flex;flex-direction:column;gap:3px;min-width:0;font-size:12px}.viewer-info-name{max-width:45%}.viewer-info strong{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.viewer-info span{font-size:10px;color:var(--text-secondary)}
-.viewer-stage{flex:1;min-height:0;position:relative;display:grid;place-items:center;padding:8px 20px;overflow:auto;background:#101010}
+.viewer-stage{flex:1;min-height:0;min-width:0;position:relative;display:grid;place-items:center;padding:8px 20px;overflow:auto;background:#101010}
 .viewer-quality{position:absolute;bottom:12px;padding:5px 9px;border-radius:6px;background:#242424cc;color:#ddd;font-size:11px;text-align:center;max-width:90%}.viewer-stage img{image-orientation:from-image}
 .viewer-stage img,.viewer-stage video{max-width:100%;max-height:100%;object-fit:contain;border-radius:2px;min-height:0}
 .viewer-stage.native-stage{display:flex;align-items:stretch;justify-content:stretch;overflow:hidden;padding:6px 14px 0}
@@ -367,8 +364,8 @@
 .photo-canvas{position:relative;min-width:100%;min-height:100%;overflow:hidden}
 .photo-canvas img{position:absolute;left:50%;top:50%;max-width:none;max-height:none;object-fit:contain;user-select:none;touch-action:none}
 .viewer-stage.zoomed .photo-canvas img{cursor:grab}.viewer-stage.dragging .photo-canvas img{cursor:grabbing}
-.viewer-zoom-panel{display:flex;justify-content:flex-end;align-items:center;gap:8px;padding:5px 14px;background:var(--bg-secondary);color:var(--text-secondary);border-bottom:1px solid var(--border);font-size:11px;flex:none}
-.viewer-zoom-panel input{width:min(180px,30vw);accent-color:var(--accent-fill)}.zoom-percent{min-width:36px;text-align:right}
+.viewer-stage-shell{position:relative;display:flex;flex:1;min-height:0;min-width:0}.viewer-zoom-panel{position:absolute;z-index:3;top:8px;right:10px;display:flex;align-items:center;gap:6px;padding:4px 8px;background:var(--glass-solid);color:var(--text-secondary);border:1px solid var(--border);border-radius:8px;font-size:10px;box-shadow:0 3px 12px #0003}
+.viewer-zoom-panel input{width:min(110px,22vw);margin:0;accent-color:var(--accent-fill)}.zoom-percent{min-width:36px;text-align:right}
 .viewer-empty{display:grid;place-items:center;text-align:center;color:#939396;font-size:13px}.viewer-empty svg{width:46px;height:46px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linejoin:round}
 .viewer-loading{position:absolute;bottom:14px;padding:6px 12px;background:#242424c9;border-radius:8px;font-size:12px;color:#bbb;display:flex;gap:7px;align-items:center}
 .viewer-loading i{width:12px;height:12px;border:1px solid #ffffff44;border-top-color:#fff;border-radius:50%;animation:spin .8s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}

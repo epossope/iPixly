@@ -76,7 +76,7 @@ try{
    await ev("window.__mock.orientationImage="+JSON.stringify(large)+";document.querySelector('.photo-open[title=\"SYNTH_OLD.JPG\"]').click()");
    await wait("document.querySelector('.photo-viewer .photo-canvas img')?.naturalWidth===2048");
    await ev("document.querySelector('.rotate-photo').click()");
-   await wait("document.querySelector('.photo-viewer .photo-canvas img').style.transform.includes('rotate(45deg)')");
+   await wait("document.querySelector('.photo-viewer .photo-canvas img').style.transform.includes('rotate(90deg)')");
    assert(await ev("(()=>{const st=document.querySelector('.viewer-stage').getBoundingClientRect(),im=document.querySelector('.photo-viewer .photo-canvas img').getBoundingClientRect();return im.left>=st.left-1&&im.right<=st.right+1&&im.top>=st.top-1&&im.bottom<=st.bottom+1})()"),'Rotated photo fits stage');
    await ev("document.querySelector('.zoom-toggle').click()");
    await wait("document.querySelector('.viewer-zoom-panel input')");
@@ -91,7 +91,7 @@ try{
    assert(await ev("(()=>{const a=document.querySelector('.viewer-stage');return Math.abs(a.scrollLeft-"+before.x+")>20||Math.abs(a.scrollTop-"+before.y+")>20})()"),'Pointer pan moves visible content');
    await ev("document.querySelector('.viewer-stage').dispatchEvent(new WheelEvent('wheel',{deltaY:120,ctrlKey:true,bubbles:true,cancelable:true}))");
    await wait("parseInt(document.querySelector('.zoom-percent').textContent)<400");
-   await ev("document.querySelector('.viewer-zoom-panel button').click()");
+   await ev("(()=>{const x=document.querySelector('.viewer-zoom-panel input');x.value='1';x.dispatchEvent(new Event('input',{bubbles:true}))})()");
    await wait("document.querySelector('.zoom-percent')?.textContent==='100%'");
    const prevName=await ev("document.querySelector('.photo-viewer').getAttribute('aria-label')");
    await ev("document.querySelector('.viewer-zoom-panel input').dispatchEvent(new WheelEvent('wheel',{deltaY:120,bubbles:true,cancelable:true}))");

@@ -10,7 +10,8 @@
     export let discovering=false;
     export let discoveryError='';
     export let archiveReady=true;
-    export let autoplayLive=true;
+    export let autoplayLive=true;export let usbNavigation=0;let lastUsbNavigation=0;
+    $: if(usbNavigation!==lastUsbNavigation){lastUsbNavigation=usbNavigation;closeViewer()}
     export let decoderBootstrap='';
     export let active=true;
     const dispatch=createEventDispatcher();

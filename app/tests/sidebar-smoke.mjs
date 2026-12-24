@@ -54,8 +54,8 @@ try{
  const expandedScreenshot=await screenshot('expanded-sidebar');
  await ev("document.querySelector('.cleanup-action').click()");
  await wait("document.querySelector('.cleanup-panel')");
- await ev("[...document.querySelectorAll('.cleanup-actions button')].find(b=>b.innerText==='Начать анализ').click()");
- await wait("document.querySelector('.cleanup-progress')?.innerText.includes('Анализ завершён') && document.querySelector('.cleanup-results li')");
+ await ev("[...document.querySelectorAll('.cleanup-panel header button')].find(b=>b.innerText==='Начать анализ').click()");
+ await wait("document.querySelector('.cleanup-panel .progress-row')?.innerText.includes('Анализ завершён') && document.querySelector('.cleanup-grid .card')");
  assert.equal(await ev("window.__mock.calls.cleanup_start"),1);
  assert(await ev("!document.querySelector('.cleanup-panel').innerText.includes('Удалить безвозвратно')"));
  await ev("document.querySelector('[aria-label=\"Назад в медиатеку\"]').click()");
@@ -100,7 +100,7 @@ try{
  await ev("document.querySelector('[aria-label=Настройки]').click()");
  await wait("document.querySelector('.storage-settings')");
  assert(await ev("document.querySelector('[aria-label=\"Путь установки iPixly\"]').value==='F:'+String.fromCharCode(92)+'synthetic-install'"));
- assert(await ev("!document.querySelector('.storage-settings [aria-label=\"Путь к служебным данным\"]')&&!document.querySelector('.storage-settings .advanced-codecs')&&!document.querySelector('.storage-settings .live-setting')"));
+ assert(await ev("!document.querySelector('.storage-settings [aria-label=\"Путь к служебным данным\"]')&&!document.querySelector('.storage-settings .advanced-codecs')&&document.querySelector('.storage-settings .live-setting [role=switch]')"));
  assert(await ev("!document.querySelector('.storage-settings').innerText.includes('Временные файлы') && document.querySelectorAll('.settings-grid .storage-card').length===5&&!document.querySelector('.appearance-card')&&document.querySelector('.sidebar-theme').nextElementSibling.matches('.sidebar-bottom') && !document.querySelector('.storage-settings details')"));
  await ev("document.querySelector('.setting-path-row button').click()");
  await wait("document.querySelector('.archive-nav-path').textContent==='F:/synthetic-archive-new'&&document.querySelector('.archive-gallery')");
