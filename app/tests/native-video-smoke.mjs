@@ -135,6 +135,9 @@ try{
  await ev("[...document.querySelectorAll('.photo-open')].find(x=>x.title==='USB_VIDEO.MOV').click()");
  await wait("window.__mock.native.usbOpens?.length===1 && window.__mock.native.actions.some(x=>x.action==='play'&&x.request===window.__mock.native.usbOpens[0].request)");
  assert(await ev("window.__mock.native.usbOpens[0].previewRequest===window.__mock.usbPreview"));
+ assert(await ev("!document.querySelector('.viewer-delete')"));
+ await ev("window.dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',bubbles:true,cancelable:true}))");
+ assert(await ev("!document.querySelector('.library-delete-dialog').open&&!window.__mock.calls.library_delete_prepare"));
  assert(await ev("!window.__mock.calls.usb_preview_compatible&&!document.querySelector('.viewer-stage video')"));
  await ev("document.querySelector('.viewer-back').click()");
  await wait("!document.querySelector('.photo-viewer')");

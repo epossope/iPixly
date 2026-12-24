@@ -20,6 +20,8 @@
     export let selected=false;
     export let favorite=false;
     export let localActions=false;
+    export let deleteAvailable=false;
+    export let deleteDisabled=false;
     export let hidden=false;
     export let externalPlayback=false;
     export let retryImage=false;
@@ -244,6 +246,7 @@
         // Don't take arrow keys from native video controls.
         if(e.key==='Escape'){e.preventDefault();closeViewer();return}
         if(e.target instanceof HTMLVideoElement||e.target instanceof HTMLInputElement||e.target instanceof Node&&e.target!==window&&e.target!==document.body&&!dialog.contains(e.target))return;
+        if(e.key==='Delete'&&deleteAvailable&&!deleteDisabled&&!e.repeat&&!e.ctrlKey&&!e.altKey&&!e.metaKey){e.preventDefault();dispatch('delete');return}
         if(e.key==='ArrowLeft'&&canPrevious){e.preventDefault();navigate('previous')}
         if(e.key==='ArrowRight'&&canNext){e.preventDefault();navigate('next')}
     }
@@ -264,9 +267,10 @@
         </nav>
         <div class="viewer-actions">
             {#if selectable}<button type="button" class="icon-button" class:active={selected} aria-label={selected?'Снять выбор':'Выбрать'} aria-pressed={selected} title={selected?'Снять выбор':'Выбрать'} on:click={()=>dispatch('toggle')}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6" opacity={selected?1:0.4}/></svg></button>{/if}
-            {#if localActions}<button type="button" class="icon-button heart" class:active={favorite} aria-pressed={favorite} on:click={()=>dispatch('favorite')} aria-label="Избранное" title={favorite?'Убрать из избранного':'В избранное'}><svg viewBox="0 0 24 24" aria-hidden="true" fill={favorite?'currentColor':'none'}><path d="M20.6 8.5c0 4.3-5.4 7.7-8.6 11-3.2-3.3-8.6-6.7-8.6-11a4.7 4.7 0 0 1 8.6-2.6 4.7 4.7 0 0 1 8.6 2.6Z"/></svg></button><button type="button" class="icon-button" class:active={hidden} aria-label={hidden?'Показать':'Скрыть'} title={hidden?'Показать':'Скрыть'} on:click={()=>dispatch('hide')}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.6-6.2 9.5-6.2S21.5 12 21.5 12s-3.6 6.2-9.5 6.2S2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.7"/>{#if hidden}<path d="M4 3.8 20 20.2" stroke-width="2.3"/>{/if}</svg></button>{/if}
+            {#if localActions}<button type="button" class="icon-button heart" class:active={favorite} aria-pressed={favorite} on:click={()=>dispatch('favorite')} aria-label="Избранное" title={favorite?'Убрать из избранного':'В избранное'}><svg viewBox="0 0 24 24" aria-hidden="true" fill={favorite?'currentColor':'none'}><path d="M12 20.25 4.6 13a5 5 0 0 1 7.4-6.7A5 5 0 0 1 19.4 13Z"/></svg></button><button type="button" class="icon-button" class:active={hidden} aria-label={hidden?'Показать':'Скрыть'} title={hidden?'Показать':'Скрыть'} on:click={()=>dispatch('hide')}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.6-6.2 9.5-6.2S21.5 12 21.5 12s-3.6 6.2-9.5 6.2S2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.7"/>{#if hidden}<path d="M4 3.8 20 20.2" stroke-width="2.3"/>{/if}</svg></button>{/if}
             <button type="button" class="icon-button rotate-photo" disabled={!stillMode} aria-label="Повернуть фото на 90 градусов" title="Повернуть на 90° (только просмотр)" on:click={rotatePhoto}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v5h-5M20 10a8 8 0 1 0 .1 4"/></svg></button>
             <button type="button" class="icon-button zoom-toggle" class:active={zoomOpen} disabled={!stillMode} aria-label="Масштаб" aria-expanded={zoomOpen} on:click={()=>zoomOpen=!zoomOpen} title="Масштаб (Ctrl + колесо)"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.8"/><path d="m15 15 4.5 4.5M8 10.5h5M10.5 8v5"/></svg></button>
+            {#if deleteAvailable}<button type="button" class="icon-button viewer-delete" disabled={deleteDisabled} aria-label="Удалить из архива" title="В корзину iPixly (Delete)" on:click={()=>dispatch('delete')}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg></button>{/if}
             <button type="button" class="icon-button" class:active={infoOpen} aria-label="Информация о файле" aria-expanded={infoOpen} aria-controls="viewer-info" title="Информация" on:click={()=>infoOpen=!infoOpen}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><circle cx="12" cy="7.7" r=".9" fill="currentColor" stroke="none"/></svg></button>
         </div>
     </header>
@@ -349,8 +353,9 @@
 .icon-button,.transport-button{display:grid;place-items:center;width:34px;height:34px;border:0;background:transparent;border-radius:7px;padding:0;color:var(--text-primary);cursor:pointer;flex:none}
 .icon-button svg,.transport-button svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}
 .icon-button:hover:not(:disabled){background:var(--hover);color:var(--text-primary)}.transport-button:hover:not(:disabled){background:#ffffff0e;color:#fff}
+.icon-button.viewer-delete{color:var(--danger)}.icon-button.viewer-delete:hover:not(:disabled){color:var(--danger);background:var(--danger-bg)}
 .icon-button:disabled,.transport-button:disabled{opacity:.24;cursor:default}
-.icon-button.active{color:var(--accent);background:var(--selection)}.icon-button.heart.active{color:#ff5577;background:transparent}
+.icon-button.active{color:var(--accent);background:var(--selection)}.icon-button.heart.active{color:#ff5577;background:transparent}.icon-button.heart.active svg{fill:currentColor}
 .viewer-back svg{width:21px;height:21px}
 .viewer-arrow{height:30px;width:30px}
 .live-play{display:flex;width:auto;gap:4px;padding:0 7px;height:30px;font-size:10px;letter-spacing:.35px;font-weight:600}.live-play svg{width:17px;height:17px}.live-play.active{color:var(--warning);background:var(--warning-bg)}

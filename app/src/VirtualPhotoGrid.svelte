@@ -6,6 +6,8 @@
     export let thumbs:Record<string,string|null>={};
     export let selected:Set<string>=new Set();
     export let selectable=false;
+    export let allowReadonlySelection=false;
+    export let deleteEnabled=false;
     export let selectMode=false;
     export let disabled=false;
     export let density=150;
@@ -22,7 +24,8 @@
         const mouse=e instanceof MouseEvent&&(e.clientX!==0||e.clientY!==0);
         menu={id:tile.id,x:mouse?e.clientX:rect.left+12,y:mouse?e.clientY:rect.top+12,trigger};
     }
-    function menuKey(tile:PhotoTile,e:KeyboardEvent){if(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10'))showMenu(tile,e)}
+    function menuKey(tile:PhotoTile,e:KeyboardEvent){if(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10'))showMenu(tile,e);else if(e.key==='Delete'&&deleteEnabled&&!disabled&&!e.repeat&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&contextActions(tile.id).some(a=>a.id==='delete'&&!a.disabled)){e.preventDefault();e.stopPropagation();dispatch('context',{id:tile.id,action:'delete'})}}
+    function regionKey(e:KeyboardEvent){if(e.key==='Delete'&&deleteEnabled&&!disabled&&!e.repeat&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&selected.size){e.preventDefault();dispatch('deleteSelection')}}
     function perform(action:string){const id=menu?.id;dismissMenu(true);if(id&&items.some(x=>x.id===id))dispatch('context',{id,action})}
     $: if(!active||disabled||(menu&&!items.some(x=>x.id===menu?.id)))dismissMenu();
     let viewport:HTMLDivElement;
@@ -88,12 +91,12 @@
     });
     function activate(tile:PhotoTile){
         if(disabled)return;
-        if(selectMode&&selectable&&!tile.readonly)dispatch('toggle',tile.id);
+        if(selectMode&&selectable&&(!tile.readonly||allowReadonlySelection))dispatch('toggle',tile.id);
         else dispatch('open',tile.id);
     }
 </script>
-<!-- svelte-ignore a11y-no-noninteractive-tabindex: scroll region is intentionally keyboard-scrollable -->
-<div class="photo-scroll" bind:this={viewport} on:scroll={onScroll} role="region" aria-label="Лента фотографий" tabindex="0">
+<!-- svelte-ignore a11y-no-noninteractive-tabindex a11y-no-noninteractive-element-interactions: scroll region is intentionally keyboard-scrollable and supports explicit Delete for selection -->
+<div class="photo-scroll" bind:this={viewport} on:scroll={onScroll} on:keydown={regionKey} role="region" aria-label="Лента фотографий" tabindex="0">
     <div class="photo-canvas" style:height={geometry.height+'px'}>
         {#each shown as row (row.key)}
             {#if row.tiles}
@@ -113,14 +116,14 @@
                                 {#if tile.live}<span class="tile-badge tile-live">◎ LIVE</span>
                                 {:else if tile.kind==='video'}<span class="tile-badge">▶ Видео</span>{/if}
                                 {#if tile.favorite && (tile.readonly || selectable)}
-                                    <span class="tile-heart" aria-label="Избранное"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21S2 15 2 8.5a5.5 5.5 0 0 1 10-3.2 5.5 5.5 0 0 1 10 3.2C22 15 12 21 12 21Z"/></svg></span>
+                                    <span class="tile-heart" aria-label="Избранное"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.25 4.6 13a5 5 0 0 1 7.4-6.7A5 5 0 0 1 19.4 13Z"/></svg></span>
                                 {/if}
                             </button>
-                            {#if selectable&&!tile.readonly}
-                                <button type="button" class="photo-check" class:with-favorite={!!tile.favorite} class:checked={selected.has(tile.id)} aria-pressed={selected.has(tile.id)} aria-label={'Выбрать '+tile.name} disabled={disabled} on:click={()=>dispatch('toggle',tile.id)}>{selected.has(tile.id)?'✓':''}</button>
+                            {#if selectable&&(!tile.readonly||allowReadonlySelection)}
+                                <button type="button" class="photo-check" class:with-favorite={!!tile.favorite} class:checked={selected.has(tile.id)} aria-pressed={selected.has(tile.id)} aria-label={'Выбрать '+tile.name} disabled={disabled} on:click={()=>dispatch('toggle',tile.id)}>{#if selected.has(tile.id)}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 12 4 4 8-8"/></svg>{/if}</button>
                             {:else if !tile.readonly&&!selectable}
                                 <button type="button" class="local-fav" class:checked={!!tile.favorite} aria-pressed={!!tile.favorite} aria-label={(tile.favorite?'Убрать из избранного ':'Добавить в избранное ')+tile.name} title={tile.favorite?'Убрать из избранного':'Добавить в избранное'} {disabled} on:click={()=>dispatch('favorite',tile.id)}>
-                                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21S2 15 2 8.5a5.5 5.5 0 0 1 10-3.2 5.5 5.5 0 0 1 10 3.2C22 15 12 21 12 21Z"/></svg>
+                                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.25 4.6 13a5 5 0 0 1 7.4-6.7A5 5 0 0 1 19.4 13Z"/></svg>
                                  </button>
                             {/if}
                         </article>
@@ -157,8 +160,8 @@
 .tile-badge{position:absolute;color:white;text-shadow:0 1px 4px #000;background:#10131a99;border-radius:4px;font-size:10px;font-weight:650;padding:3px 5px;pointer-events:none}
 .tile-badge{left:5px;bottom:5px}.tile-live{letter-spacing:.3px}
 .photo-check{position:absolute;right:6px;top:6px;width:24px;height:24px;border:1.5px solid #fff9;border-radius:50%;background:#12182066;color:white;font-size:15px;font-weight:650;display:grid;place-items:center;padding:0;cursor:pointer;opacity:0}
-.photo-tile:hover .photo-check,.photo-check:focus-visible,.photo-check.checked{opacity:1} .photo-tile:focus-within .photo-check,.photo-tile.selecting .photo-check{opacity:1}
-.photo-check.checked{background:var(--accent-fill);border-color:var(--accent-fill)}
+.photo-tile:hover .photo-check,.photo-check:focus-visible, .photo-check svg{width:17px;height:17px}.photo-check.checked{opacity:1} .photo-tile:focus-within .photo-check,.photo-tile.selecting .photo-check{opacity:1}
+ .photo-check svg{width:17px;height:17px}.photo-check.checked{background:var(--accent-fill);border-color:var(--accent-fill)}
 .photo-check:disabled{cursor:default}
 .tile-heart,.local-fav{position:absolute;right:5px;top:5px;width:30px;height:30px;display:grid;place-items:center;padding:0;border:0;border-radius:4px;background:none;color:white;filter:drop-shadow(0 1px 2px #000b)}
 .tile-heart{pointer-events:none}

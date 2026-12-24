@@ -15,12 +15,14 @@
     const cache=new Map<string,string|null>();const LIMIT=192;
     const retry=new Map<string,{attempts:number;at:number}>(),directUsed=new Set<string>();
     let byId=new Map<string,any>();
-    let selected=new Set<string>(),selectMode=false; export let selectionBusy=false; export let registerBusy=false;
-    function toggle(id:string){if((byId.get(id)?.asset_id??0)<0)return;const next=new Set(selected);if(next.has(id))next.delete(id);else next.add(id);selected=next}
+    let selected=new Set<string>(),selectMode=false; export let selectionBusy=false; export let registerBusy=false; export let deleteDisabled=false; export let deleteRevision=0;
+    let lastDeleteRevision=deleteRevision;
+    $: if(deleteRevision!==lastDeleteRevision){lastDeleteRevision=deleteRevision;clearSelection()}
+    function toggle(id:string){if(!byId.has(id))return;const next=new Set(selected);if(next.has(id))next.delete(id);else next.add(id);selected=next}
     function clearSelection(){selected=new Set();selectMode=false}
     function favoriteSelected(){
         if(selectionBusy)return;
-        const chosen=Array.from(selected).map(id=>byId.get(id)).filter(Boolean);
+        const chosen=Array.from(selected).map(id=>byId.get(id)).filter(i=>i?.asset_id>0);
         dispatch('favoritebatch',chosen);clearSelection();
     }
     function makeTiles(list:any[],filter:string):PhotoTile[]{
@@ -87,16 +89,19 @@
             }
         }
     }
+    function deleteSelected(id?:string){if(deleteDisabled)return;const ids=id&&!selected.has(id)?[id]:[...selected];const chosen=ids.map(k=>byId.get(k)).filter(Boolean);if(chosen.length)dispatch('delete',chosen)}
     function contextActions(id:string){
-        const i=byId.get(id);if(!i)return [];if(i.asset_id<0)return i.localsend_recoverable?[{id:'open',label:'Открыть'},{id:'register',label:'Добавить в медиатеку',disabled:registerBusy}]:[{id:'open',label:'Открыть'}];
-        return [{id:'open',label:'Открыть'},{id:'select',label:selected.has(id)?'Снять выбор':'Выбрать'},{id:'favorite',label:i.favorite?'Убрать из избранного':'Добавить в избранное'},
-            {id:'hide',label:i.hidden?'Показать в медиатеке':'Скрыть в медиатеке'}];
+        const i=byId.get(id);if(!i)return [];const actions=[{id:'open',label:'Открыть'},{id:'select',label:selected.has(id)?'Снять выбор':'Выбрать'}];
+        if(i.asset_id<0){if(i.localsend_recoverable)actions.push({id:'register',label:'Добавить в медиатеку',disabled:registerBusy})}
+        else actions.push({id:'favorite',label:i.favorite?'Убрать из избранного':'Добавить в избранное'},{id:'hide',label:i.hidden?'Показать в медиатеке':'Скрыть в медиатеке'});
+        actions.push({id:'delete',label:'Удалить',disabled:deleteDisabled});return actions;
     }
     function contextAction({id,action}:{id:string;action:string}){
         const i=byId.get(id);if(!i)return;
         if(action==='open')dispatch('open',{item:{...i,preview:thumbs[id]??null},siblings:tiles.map(t=>({...byId.get(t.id),preview:thumbs[t.id]??null}))});
         else if(i.asset_id<0&&i.localsend_recoverable&&action==='register'&&!registerBusy)dispatch('register',i);
-        else if(i.asset_id>0&&action==='select'){selectMode=true;toggle(id)}
+        else if(action==='select'){selectMode=true;toggle(id)}
+        else if(action==='delete')deleteSelected(id)
         else if(i.asset_id>0&&(action==='favorite'||action==='hide'))dispatch(action,i);
     }
     function selectFilter(f:string){filter=f;clearSelection()}
@@ -112,8 +117,9 @@
         {#if section==='library'}<button type="button" class="cleanup-action" title="Очистка медиатеки" aria-label="Очистка медиатеки" on:click={()=>dispatch('cleanup')}><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h16M9 8V5h6v3M6 8l1 12h10l1-12M10 12v5M14 12v5"/></svg>Очистка</button>{/if}
         <div class="archive-actions">
             {#if selectMode}
-                <button type="button" class="icon-action" title="В избранное" aria-label="Добавить выбранное в избранное" disabled={selectionBusy||!selected.size} on:click={favoriteSelected}>♡</button>
-                <button type="button" class="icon-action" title="Снять выбор" aria-label="Снять выбор" disabled={selectionBusy} on:click={clearSelection}>×</button>
+                <button type="button" class="icon-action" title="В избранное" aria-label="Добавить выбранное в избранное" disabled={selectionBusy||![...selected].some(id=>byId.get(id)?.asset_id>0)} on:click={favoriteSelected}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M12 20.25 4.6 13a5 5 0 0 1 7.4-6.7A5 5 0 0 1 19.4 13Z"/></svg></button>
+                <button type="button" class="icon-action" title="Удалить из архива" aria-label="Удалить выбранное" disabled={deleteDisabled||!selected.size} on:click={()=>deleteSelected()}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg></button>
+                <button type="button" class="icon-action" title="Снять выбор" aria-label="Снять выбор" disabled={selectionBusy} on:click={clearSelection}><svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
             {:else}
                 <button type="button" class="icon-action" title="Выбрать" aria-label="Выбрать фото и видео" on:click={()=>selectMode=true}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12 3 3 5-6"/></svg></button>
             {/if}
@@ -123,7 +129,7 @@
     </header>
     {#if browseStatus&&!browseStatus.done}<p class="browse-status" role="status">Читаем папку… {browseStatus.found.toLocaleString('ru-RU')} найдено</p>{:else if browseStatus?.limited}<p class="browse-status">Показана найденная часть папки. Для более подробного просмотра выберите вложенную папку.</p>{/if}
     {#if tiles.length}
-        {#key filter}<VirtualPhotoGrid items={tiles} {thumbs} {density}  {selected} {selectMode} selectable={selectMode} disabled={selectionBusy} on:toggle={e=>toggle(e.detail)} on:range={e=>range(e.detail)} on:broken={e=>brokenThumb(e.detail)} on:open={e=>dispatch('open',{item:byId.has(e.detail)?{...byId.get(e.detail),preview:thumbs[e.detail]??null}:null,siblings:tiles.map(t=>({...byId.get(t.id),preview:thumbs[t.id]??null}))})} {contextActions} on:context={e=>contextAction(e.detail)} on:favorite={e=>{const i=byId.get(e.detail);if(i?.asset_id>0)dispatch('favorite',i)}}/>{/key}
+        {#key filter}<VirtualPhotoGrid items={tiles} {thumbs} {density}  {selected} {selectMode} selectable={selectMode} allowReadonlySelection={true} deleteEnabled={!deleteDisabled} on:deleteSelection={()=>deleteSelected()} disabled={selectionBusy} on:toggle={e=>toggle(e.detail)} on:range={e=>range(e.detail)} on:broken={e=>brokenThumb(e.detail)} on:open={e=>dispatch('open',{item:byId.has(e.detail)?{...byId.get(e.detail),preview:thumbs[e.detail]??null}:null,siblings:tiles.map(t=>({...byId.get(t.id),preview:thumbs[t.id]??null}))})} {contextActions} on:context={e=>contextAction(e.detail)} on:favorite={e=>{const i=byId.get(e.detail);if(i?.asset_id>0)dispatch('favorite',i)}}/>{/key}
     {:else}
         <div class="empty"><span>▧</span><h2>{browseStatus&&!browseStatus.done?"Ищем фото и видео…":"Пока нет объектов"}</h2><p>Выберите другой фильтр или импортируйте фото и видео в архив.</p></div>
     {/if}

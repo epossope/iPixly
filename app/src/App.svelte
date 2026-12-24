@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { onMount } from 'svelte';
+    import { onMount, tick } from 'svelte';
     import packageInfo from '../package.json';
     import Titlebar from './Titlebar.svelte';
     import AppMark from './AppMark.svelte';
@@ -212,6 +212,40 @@
     let loading = false;
     let error = '';
     let toast = '';
+    type DeleteRef={asset_id:number;browse_session:number|null};
+    type DeletePlan={token:number;count:number;file_count:number;bytes:number;live_count:number};
+    type DeleteResult={removed:DeleteRef[];failed:(DeleteRef&{error:string})[];quarantine_path:string};
+    let deleteDialog:HTMLDialogElement,deleteKeep:HTMLButtonElement,deletePlan:DeletePlan|null=null,deleteArchive='',deleteError='',deleteCount=0,deleteGeneration=0,deleteRevision=0,deletePreparing=false,deleteCommitting=false;
+    $: deleteUnsafe=archiveSwitching||usbImporting||importing||registerBusy||liveReindexRunning||favoriteBatchBusy||wifiAttention.active||wifiAttention.starting||resumeBusy||cancelBusy||!!preparation?.active||!!progress?.running||queuePending>0||!!queueSummary&&(queueSummary.copying+queueSummary.verifying>0);
+    $: deleteDisabled=deleteUnsafe||deletePreparing||deleteCommitting;
+    function closeDelete(){if(deleteCommitting)return;deleteDialog?.close();onDeleteClosed()}
+    function onDeleteClosed(){deleteGeneration++;deletePreparing=false;deletePlan=null;deleteError='';deleteArchive=''}
+    async function requestDelete(list:Item[]){
+        if(deleteDisabled||!config?.archive||deleteDialog?.open)return;
+        let map=new Map<string,DeleteRef>();for(const i of list){if(!i||!Number.isSafeInteger(i.asset_id)||i.asset_id===0)continue;const r={asset_id:i.asset_id,browse_session:i.browse_session??null};map.set(r.asset_id+':'+r.browse_session,r)}
+        const entries=[...map.values()];if(!entries.length)return;
+        const archivePath=config.archive,seq=++deleteGeneration;deleteCount=entries.length;deleteArchive=archivePath;deletePlan=null;deleteError='';deletePreparing=true;
+        closeViewer();await tick();if(seq!==deleteGeneration)return;
+        deleteDialog.showModal();deleteKeep?.focus();
+        try{
+            if(entries.length>128)throw new Error('Выберите не более 128 объектов за один раз.');
+            const p=await invoke<DeletePlan>('library_delete_prepare',{archivePath,entries});
+            if(seq===deleteGeneration&&deleteDialog.open&&config?.archive===archivePath)deletePlan=p;
+        }catch(e){if(seq===deleteGeneration)deleteError=String(e)}finally{if(seq===deleteGeneration)deletePreparing=false}
+    }
+    async function confirmDelete(){
+        const plan=deletePlan,archivePath=deleteArchive;if(!plan||deletePreparing||deleteCommitting||deleteUnsafe||config?.archive!==archivePath||!deleteDialog.open)return;
+        deleteCommitting=true;deleteError='';deletePlan=null;
+        try{
+            const result=await invoke<DeleteResult>('library_delete_commit',{archivePath,token:plan.token,confirm:true});
+            if(config?.archive!==archivePath)return;
+            const removed=new Set(result.removed.map(r=>r.asset_id+':'+(r.browse_session??null)));
+            items=items.filter(i=>!removed.has(i.asset_id+':'+(i.browse_session??null)));
+            deleteRevision++;await refreshLibrary();void pollBrowse();
+            if(result.failed.length){deleteError='Перемещено: '+result.removed.length+'. Не удалось: '+result.failed.length+'. '+result.failed[0].error;}
+            else {toast='Перемещено в корзину iPixly: '+result.removed.length.toLocaleString('ru-RU');setTimeout(()=>toast='',7000);deleteDialog.close();onDeleteClosed()}
+        }catch(e){deleteError=String(e);deleteRevision++;await refreshLibrary();void pollBrowse()}finally{deleteCommitting=false}
+    }
     let viewerItem: Item | null = null;let viewerSection='',usbNavigation=0;
     $: if(viewerItem&&viewerSection!==section)closeViewer();
     let usbDevices:string[]=[];
@@ -335,7 +369,7 @@
         finally{browsePolling=false}
     }
     async function chooseArchive():Promise<void>{
-        if(archiveSwitching||usbImporting||importing||resumeBusy||wifiAttention.active||wifiAttention.starting)return;
+        if(archiveSwitching||usbImporting||importing||resumeBusy||wifiAttention.active||wifiAttention.starting||deletePreparing||deleteCommitting)return;
         try{
             const path=await invoke<string|null>('pick_folder');if(!path)return;
             archiveSwitching=true;libraryToken++;queuePollToken++;polling=false;closeViewer();
@@ -836,13 +870,13 @@
             {:else if section === 'cleanup'}
                 {#key config.archive}<CleanupPanel archive={config.archive} deletionEnabled={true} importActive={wifiAttention.active||wifiAttention.starting||!!preparation?.active||queuePending>0||!!queueSummary&&(queueSummary.copying+queueSummary.verifying>0)} on:open={e=>openCleanupItem(e.detail)} on:back={()=>{section='library';void refreshLibrary()}} on:changed={()=>void refreshLibrary()}/>{/key}
             {:else if section === 'collections'}
-                {#key config.archive+":"+browseSession}<Collections archivePath={config.archive} browseRevision={browseChange} onOpen={openViewer}/>{/key}
+                {#key config.archive+":"+browseSession}<Collections archivePath={config.archive} browseRevision={browseChange} {deleteRevision} {deleteDisabled} on:delete={e=>requestDelete(e.detail)} onOpen={openViewer}/>{/key}
             {:else if section === 'usb'}
                 <!-- Persistent gallery mounted above. -->
             {:else if section === 'queue'}
                 <QueuePanel summary={queueSummary} runtime={progress} {preparation} rate={queueRate} {jobs} {retryingIds} refreshKey={cancelRevision} {cancelAvailable} {cancelDisabled} {cancelBusy} {cancelReason} controlError={queueControlError} on:cancel={requestCancelQueue} on:retry={e=>retryJob(e.detail)} on:changed={()=>pollImport()}/>
             {:else}
-                {#key config.archive+section+":"+browseSession}<ArchiveGallery archivePath={config.archive} section={section} items={visibleItems} {browseStatus} {decoderBootstrap} bind:query on:search={onSearch} on:open={e=>openViewer(e.detail.item,e.detail.siblings)} on:favorite={e=>toggleFav(e.detail)} on:hide={e=>toggleHide(e.detail)} selectionBusy={favoriteBatchBusy} {registerBusy} on:register={e=>registerLegacy(e.detail)} on:cleanup={openCleanup} on:favoritebatch={e=>favoriteBatch(e.detail)}/>{/key}
+                {#key config.archive+section+":"+browseSession}<ArchiveGallery archivePath={config.archive} section={section} items={visibleItems} {browseStatus} {decoderBootstrap} bind:query on:search={onSearch} on:open={e=>openViewer(e.detail.item,e.detail.siblings)} on:favorite={e=>toggleFav(e.detail)} on:hide={e=>toggleHide(e.detail)} selectionBusy={favoriteBatchBusy} {registerBusy} {deleteRevision} {deleteDisabled} on:delete={e=>requestDelete(e.detail)} on:register={e=>registerLegacy(e.detail)} on:cleanup={openCleanup} on:favoritebatch={e=>favoriteBatch(e.detail)}/>{/key}
             {/if}
         </div>
     </main>
@@ -852,7 +886,7 @@
     <PhotoViewer mediaKey={viewerItem.asset_id+':'+viewerItem.rel_path+':'+(viewerItem.browse_session??'')} name={viewerItem.rel_path.split(/[\\/]/).pop()??viewerItem.rel_path} detail={localDate(archiveDay(viewerItem))+' · '+fmtBytes(viewerItem.size)}
         image={localImage} video={localVideo} poster={localPoster} busy={localBusy} quality={localQuality} message={localMessage}
         live={!!localCompanion} playingLive={localLive} canPrevious={localViewerIndex>0} canNext={localViewerIndex>=0&&localViewerIndex<viewerList.length-1}
-        externalPlayback={localPlaybackFailed&&!localBusy&&!!(localLive?localCompanion&&isVideo(localCompanion):isVideo(viewerItem))} {nativeMedia} on:nativeenter={enterNativePane} on:nativeexit={e=>leaveNativePane(e.detail)} on:external={openExternalVideo} localActions={viewerItem.asset_id>0} favorite={viewerItem.favorite} hidden={viewerItem.hidden} on:close={closeViewer}
+        externalPlayback={localPlaybackFailed&&!localBusy&&!!(localLive?localCompanion&&isVideo(localCompanion):isVideo(viewerItem))} {nativeMedia} on:nativeenter={enterNativePane} on:nativeexit={e=>leaveNativePane(e.detail)} on:external={openExternalVideo} localActions={viewerItem.asset_id>0} deleteAvailable={section!=='cleanup'} {deleteDisabled} on:delete={()=>viewerItem&&requestDelete([viewerItem])} favorite={viewerItem.favorite} hidden={viewerItem.hidden} on:close={closeViewer}
         on:previous={()=>navigateLocal(-1)} on:next={()=>navigateLocal(1)} on:favorite={()=>viewerItem&&viewerItem.asset_id>0&&toggleFav(viewerItem)}
         on:hide={()=>viewerItem&&viewerItem.asset_id>0&&toggleHide(viewerItem)} on:live={toggleLocalLive} on:mediaerror={localMediaError} {decoderBootstrap} retryImage={!localBusy&&!nativeMedia&&!!localMessage} on:retry={()=>viewerItem&&loadLocal(viewerItem)}/>
 {/if}
@@ -860,6 +894,15 @@
     <div class="toast">{toast}</div>
 {/if}
 
+<dialog class="cancel-queue-dialog library-delete-dialog" aria-labelledby="library-delete-title" bind:this={deleteDialog} on:cancel={e=>{e.preventDefault();closeDelete()}}>
+    <h2 id="library-delete-title">Удалить из архива?</h2>
+    <p>Выбрано объектов: {(deletePlan?.count??deleteCount).toLocaleString('ru-RU')}. Переместить их из архива в корзину iPixly? Восстановление доступно через очистку медиатеки. Файлы на iPhone не изменятся.</p>
+    {#if deletePlan}<p>{deletePlan.file_count.toLocaleString('ru-RU')} файл(ов) · {fmtBytes(deletePlan.bytes)}{#if deletePlan.live_count} · Live Photo: {deletePlan.live_count}{/if}</p>{/if}
+    {#if deletePreparing||deleteCommitting}<p role="status">{deletePreparing?'Проверяем выбранные объекты…':'Перемещаем в корзину…'}</p>{/if}
+    {#if deleteError}<p class="delete-error" role="alert">{deleteError}</p>{/if}
+    {#if deleteUnsafe&&deletePlan}<p role="status">Остановите импорт или приём по Wi-Fi перед удалением.</p>{/if}
+    <div class="cancel-queue-actions"><button type="button" class="btn" bind:this={deleteKeep} disabled={deleteCommitting} on:click={closeDelete}>{deleteError&&!deletePlan?'Закрыть':'Отмена'}</button><button type="button" class="btn cancel-confirm" disabled={!deletePlan||deleteUnsafe||deletePreparing||deleteCommitting} on:click={confirmDelete}>В корзину</button></div>
+</dialog>
 <dialog class="cancel-queue-dialog" aria-labelledby="cancel-queue-title" aria-describedby="cancel-queue-description" bind:this={cancelDialog} on:close={()=>cancelArchivePath=null}>
     <h2 id="cancel-queue-title">Отменить очередь?</h2>
     <p id="cancel-queue-description">Текущий файл может завершиться, оставшиеся задания будут отменены. Уже сохранённые оригиналы не удаляются, результаты останутся в истории.</p>
@@ -898,7 +941,7 @@
 .setting-path-row{display:flex;gap:6px;align-items:center}.setting-path-row button{flex:none}
 .storage-card.action-card{display:flex;flex-direction:column;align-items:flex-start}.storage-card.action-card .btn{margin-top:auto;align-self:flex-start;white-space:normal;text-align:left}
 .cancel-queue-dialog{width:min(420px,calc(100vw - 32px));border:1px solid var(--border);border-radius:15px;background:var(--glass-solid);color:var(--text-primary);padding:18px;box-shadow:var(--shadow)}
-.cancel-queue-dialog::backdrop{background:#1118}
+.cancel-queue-dialog::backdrop{background:#1118}.library-delete-dialog .delete-error{color:var(--danger);overflow-wrap:anywhere;max-height:150px;overflow:auto}
 .cancel-queue-dialog h2{font-size:17px;margin:0 0 8px}.cancel-queue-dialog p{font-size:13px;line-height:1.5;color:var(--text-secondary);margin:0 0 15px}
 .cancel-queue-actions{display:flex;justify-content:flex-end;gap:7px;flex-wrap:wrap}
 .cancel-queue-actions .cancel-confirm{color:var(--danger);border-color:var(--danger-border);background:var(--danger-bg)}

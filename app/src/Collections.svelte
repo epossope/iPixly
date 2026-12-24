@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { onMount, onDestroy } from 'svelte';
+    import { onMount, onDestroy, createEventDispatcher } from 'svelte';
     import { invoke } from '@tauri-apps/api/core';
     import VirtualPhotoGrid from './VirtualPhotoGrid.svelte';
     import {archiveDay,sortArchiveItems,importedDay,recentlyAdded,isRawFile,type PhotoTile} from './photoLayout';
@@ -17,6 +17,9 @@
     function normalAlbum(album:Album){return !appleCollection(album)}
     export let archivePath: string;
     export let browseRevision=-1;
+    export let deleteRevision=0;
+    export let deleteDisabled=false;
+    const dispatch=createEventDispatcher();
     function available(i:Item){return i.available??!!i.abs_path}
     function thumbEntry(i:Item){return {asset_id:i.asset_id,rel_path:i.rel_path,browse_session:i.browse_session??null}}
     export let onOpen: (item: Item,siblings?:Item[]) => void;
@@ -115,7 +118,7 @@
     let renameName = '';
     let renaming = false;
     let confirmDelete = false;
-    let mode: 'view' | 'add' | 'remove' = 'view';
+    let mode: 'view' | 'add' | 'remove' | 'delete' = 'view';
     let selected = new Set<number>();
     let query = '';
     let typeFilter = 'all';
@@ -194,7 +197,7 @@
         {id:'raw',name:'RAW',icon:'▣',count:unique.filter(i=>isRawFile(i.rel_path)).length}
     ];
     $: pinned=pinOrder.map(id=>allPins.find(card=>card.id===id)).filter(card=>card&& (card.id!=='raw'||card.count>0)) as typeof allPins;
-    $: filtered = filterAndSort((mode==='view'?logical(base):base).filter(i=>(!favoriteOnly||i.favorite)&&(!locationOnly||i.asset_id>0&&available(i)&&coordinates.has(i.asset_id))&&(!sourceMediaFilter||i.asset_id>0&&available(i)&&mediaByKind.get(sourceMediaFilter)?.has(i.asset_id))&&(!recentOnly||recentlyAdded(i))&&(!dateFilter||month(i)===dateFilter||month(i).startsWith(dateFilter+'-'))),query,typeFilter,ordering);
+    $: filtered = filterAndSort((mode==='view'||mode==='delete'?logical(base):base).filter(i=>(!favoriteOnly||i.favorite)&&(!locationOnly||i.asset_id>0&&available(i)&&coordinates.has(i.asset_id))&&(!sourceMediaFilter||i.asset_id>0&&available(i)&&mediaByKind.get(sourceMediaFilter)?.has(i.asset_id))&&(!recentOnly||recentlyAdded(i))&&(!dateFilter||month(i)===dateFilter||month(i).startsWith(dateFilter+'-'))),query,typeFilter,ordering);
     async function openCategory(id:string,title:string){
         await choose(null);overview=false;collectionTitle=title;
         favoriteOnly=id==='favorite';recentOnly=id==='recent';locationOnly=id==='locations';sourceMediaFilter=id.startsWith('apple-media:')?id.slice(12):'';dateFilter=id==='unknown'||/^[0-9]{4}(-[0-9]{2})?$/.test(id)?id:'';
@@ -249,6 +252,9 @@
             }
         }
     }
+    function deleteSelected(id?:string){if(deleteDisabled||busy||loading)return;const ids=id&&!selected.has(Number(id))?[Number(id)]:[...selected];const chosen=ids.map(k=>byId.get(String(k))).filter(Boolean);if(chosen.length)dispatch('delete',chosen)}
+    function contextActions(id:string){if(mode==='add'||mode==='remove')return [];return [{id:'open',label:'Открыть'},{id:'select',label:selected.has(Number(id))?'Снять выбор':'Выбрать'},{id:'delete',label:'Удалить',disabled:deleteDisabled}]}
+    function contextAction({id,action}:{id:string;action:string}){const i=byId.get(id);if(!i)return;if(action==='delete')deleteSelected(id);else if(action==='select'){mode='delete';toggle(i)}else if(action==='open'&&available(i))onOpen(i,ordered)}
     function selectTile(id:string){const item=byId.get(id);if(item)toggle(item)}
     function favoriteTile(id:string){const item=byId.get(id);if(item&&item.asset_id>0)void mutate(()=>invoke('favorite',{assetId:item.asset_id,favorite:!item.favorite}),'Избранное обновлено.')}
 
@@ -316,20 +322,22 @@
     }
     function toggle(item:Item):void{
         if(mode==='view'){if(!available(item)){error='Файл отсутствует или путь небезопасен. Проверьте архив.';return;}onOpen(item,ordered);return;}
-        if(item.asset_id<0)return;const copy=new Set(selected);
+        if(item.asset_id<0&&mode!=='delete')return;const copy=new Set(selected);
         if(copy.has(item.asset_id)) copy.delete(item.asset_id);
         else if(copy.size<5000) copy.add(item.asset_id);
         else {error='За один раз можно выбрать не более 5000 элементов.';return;}
         selected=copy;
     }
     async function saveSelection(): Promise<void> {
-        if(albumId===null||appleCollection(current)||selected.size===0||mode==='view')return;
+        if(albumId===null||appleCollection(current)||selected.size===0||mode==='view'||mode==='delete')return;
         const id=albumId,ids=[...selected];
         const command=mode==='add'?'add_local_album_assets':'remove_local_album_assets';
         await mutate(()=>invoke(command,{archivePath,albumId:id,assetIds:ids}),
             mode==='add'?'Добавлено в альбом.':'Убрано из альбома. Оригиналы сохранены.');
     }
     function startMode(m:'add'|'remove'):void {if(appleCollection(current))return;mode=m;selected=new Set();query='';limit=250;notice='';confirmDelete=false;renaming=false;}
+    let seenDeleteRevision=deleteRevision;
+    $: if(deleteRevision!==seenDeleteRevision){seenDeleteRevision=deleteRevision;mode='view';selected=new Set();void reload(albumId)}
     let lastBrowseRevision=-1,refreshingBrowse=false;
     async function refreshBrowse(revision:number){
         if(refreshingBrowse||loading||busy||!alive||lastBrowseRevision===revision)return;
@@ -411,12 +419,13 @@
                 <button class="icon-button" aria-label="Убрать из альбома" title="Убрать из альбома" on:click={()=>startMode('remove')} disabled={busy||loading||!members.length}>−</button>
                 <button class="icon-button" aria-label="Переименовать" title="Переименовать" on:click={()=>{renaming=true;renameName=current?.name??'';}} disabled={busy||loading}>✎</button>
                 <button class="icon-button" aria-label="Удалить альбом" title="Удалить альбом" on:click={()=>{confirmDelete=true;}} disabled={busy||loading}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg></button>
-            {:else if mode!=='view'}
+            {:else if mode==='add'||mode==='remove'}
                 <button class="accent compact-action" on:click={saveSelection} disabled={busy||loading||!selected.size}>{mode==='add'?'Добавить':'Убрать'}</button>
-                <button class="icon-button" title="Отмена" aria-label="Отмена выбора" on:click={()=>{mode='view';selected=new Set();}} disabled={busy}>×</button>
+                <button class="icon-button" title="Отмена" aria-label="Отмена выбора" on:click={()=>{mode='view';selected=new Set();}} disabled={busy}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
             {/if}
             </div>
         {/if}
+        {#if mode==='delete'}<button class="icon-button" aria-label="Удалить выбранное" title="В корзину iPixly" disabled={deleteDisabled||busy||loading||!selected.size} on:click={()=>deleteSelected()}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg></button><button class="icon-button" aria-label="Снять выбор" on:click={()=>{mode='view';selected=new Set()}}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>{:else if mode==='view'}<button class="icon-button" aria-label="Выбрать фото и видео" title="Выбрать" disabled={busy||loading} on:click={()=>{mode='delete';selected=new Set()}}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12 3 3 5-6"/></svg></button>{/if}
         <div class="filters">
             <input type="search" bind:value={query} placeholder="Поиск" aria-label="Фильтр по имени или дате"/>
             <select bind:value={typeFilter} aria-label="Тип медиа">
@@ -454,7 +463,7 @@
         <p class="empty">{mode==='add'?'Нет доступных снимков для добавления.':albumId!==null?'В альбоме нет снимков по выбранным фильтрам.':'Нет снимков по выбранным фильтрам.'}</p>
     {:else}
         <div class="collection-feed">
-            <VirtualPhotoGrid items={tiles} {thumbs} selected={selectedIds} selectable={mode!=='view'} selectMode={mode!=='view'} disabled={busy} groupNote={recentOnly?"добавлено":""} on:range={e=>range(e.detail)} on:broken={e=>{thumbRetry.delete(e.detail);thumbCache.set(e.detail,null);thumbs=Object.fromEntries(thumbCache)}} on:open={e=>selectTile(e.detail)} on:toggle={e=>selectTile(e.detail)} on:favorite={e=>favoriteTile(e.detail)}/>
+            <VirtualPhotoGrid items={tiles} {thumbs} selected={selectedIds} selectable={mode!=='view'} selectMode={mode!=='view'} allowReadonlySelection={mode==='delete'} deleteEnabled={!deleteDisabled&&(mode==='view'||mode==='delete')} {contextActions} on:context={e=>contextAction(e.detail)} on:deleteSelection={()=>deleteSelected()} disabled={busy} groupNote={recentOnly?"добавлено":""} on:range={e=>range(e.detail)} on:broken={e=>{thumbRetry.delete(e.detail);thumbCache.set(e.detail,null);thumbs=Object.fromEntries(thumbCache)}} on:open={e=>selectTile(e.detail)} on:toggle={e=>selectTile(e.detail)} on:favorite={e=>favoriteTile(e.detail)}/>
         </div>
     {/if}
     {/if}
