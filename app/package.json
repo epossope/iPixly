@@ -1,6 +1,6 @@
 {
     "name": "ifoto",
-    "version": "0.3.1",
+    "version": "0.3.2",
     "description": "iPixly — Windows-утилита для фото и видео с iPhone (Tauri + Svelte)",
     "type": "module",
     "scripts": {
