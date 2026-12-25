@@ -165,9 +165,12 @@ fn read_impl(
     let folders=read_folder_chains(db,&album_cols).unwrap_or_default();
     let mut tags = BTreeMap::new();
     let mut uuids = BTreeSet::new();
-    let mut q = db.prepare(
-        "SELECT Z_PK,ZUUID,ZTITLE FROM ZGENERICALBUM WHERE ZKIND=2 AND ZTRASHEDSTATE=0 LIMIT 10001",
-    )?;
+    // The verified folder adapter already treats cloud-deleted containers
+    // as inactive; apply the same guard to the user album itself. Old schemas
+    // lacking this column retain the existing legacy trash-state guard.
+    let cloud_guard=if album_cols.contains("ZCLOUDDELETESTATE"){" AND ZCLOUDDELETESTATE=0"}else{""};
+    let album_sql=format!("SELECT Z_PK,ZUUID,ZTITLE FROM ZGENERICALBUM WHERE ZKIND=2 AND ZTRASHEDSTATE=0{cloud_guard} LIMIT 10001");
+    let mut q = db.prepare(&album_sql)?;
     let mut rows = q.query([])?;
     while let Some(row) = rows.next()? {
         let id: i64 = row.get(0)?;
@@ -255,6 +258,15 @@ mod tests {
         assert!(read_memberships(&db, &visible).is_none());
         let empty = Connection::open_in_memory().unwrap();
         assert!(read_memberships(&empty, &visible).is_none());
+    }
+    #[test]
+    fn cloud_deleted_or_unknown_album_is_not_membership(){
+        let db=fixture();
+        db.execute_batch("ALTER TABLE ZGENERICALBUM ADD COLUMN ZCLOUDDELETESTATE INTEGER DEFAULT 0; UPDATE ZGENERICALBUM SET ZCLOUDDELETESTATE=1 WHERE Z_PK=2;").unwrap();
+        let visible=BTreeSet::from([100]);
+        let res=read_memberships(&db,&visible).unwrap();assert_eq!(res[&100].len(),1);assert_eq!(res[&100][0].title,"Family");
+        db.execute_batch("UPDATE ZGENERICALBUM SET ZCLOUDDELETESTATE=NULL WHERE Z_PK=1").unwrap();
+        assert!(read_memberships(&db,&visible).unwrap().is_empty());
     }
     #[test]
     fn duplicate_album_uuid_fails_closed() {

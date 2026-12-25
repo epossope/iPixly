@@ -319,6 +319,21 @@ mod tests {
         let before=std::fs::read(&p).unwrap();let index=read_photo_db(&p).unwrap();assert_eq!(index.collection_capabilities(),AppleCollectionCapabilities{persons:true,coordinates:true,memories:false});assert_eq!(index.collections(1).unwrap()[0].title,"Synthetic person");assert_eq!(index.location(1),Some(AppleLocation{latitude:42.0,longitude:17.0}));assert_eq!(std::fs::read(&p).unwrap(),before);drop(dir);
     }
     #[test]
+    fn coherent_snapshot_unnamed_group_survives_cloud_only_visible_key_face(){
+        let (_dir,p)=fixture("ZASSET");let db=Connection::open(&p).unwrap();
+        db.execute_batch("UPDATE ZASSET SET ZVISIBILITYSTATE=0 WHERE Z_PK=1;
+            INSERT INTO ZASSET VALUES(7,'PhotoData/CPLAssets','synthetic.jpg',0,0,0,0,0,NULL,0);
+            CREATE TABLE ZPERSON(Z_PK INTEGER PRIMARY KEY,ZPERSONUUID TEXT,ZDISPLAYNAME TEXT,ZFULLNAME TEXT,ZVERIFIEDTYPE INTEGER,ZCLOUDDELETESTATE INTEGER,ZMERGETARGETPERSON INTEGER,ZKEYFACE INTEGER);
+            INSERT INTO ZPERSON VALUES(1,'00000000-0000-0000-0000-000000000001',NULL,NULL,0,0,NULL,2);
+            CREATE TABLE ZDETECTEDFACE(Z_PK INTEGER PRIMARY KEY,ZASSETFORFACE INTEGER,ZPERSONFORFACE INTEGER,ZHIDDEN INTEGER,ZISINTRASH INTEGER,ZASSETVISIBLE INTEGER);
+            INSERT INTO ZDETECTEDFACE VALUES(1,1,1,0,0,1),(2,7,1,0,0,1);").unwrap();drop(db);
+        let before=std::fs::read(&p).unwrap();let index=read_photo_db(&p).unwrap();
+        assert_eq!(index.collections(1).unwrap()[0].uuid,"00000000-0000-0000-0000-000000000001");assert!(index.collections(7).is_none());
+        assert_eq!(std::fs::read(&p).unwrap(),before);
+        let db=Connection::open(&p).unwrap();db.execute_batch("UPDATE ZASSET SET ZHIDDEN=1 WHERE Z_PK=7").unwrap();drop(db);
+        let index=read_photo_db(&p).unwrap();assert!(index.collections(1).unwrap().is_empty());
+    }
+    #[test]
     fn coherent_snapshot_exposes_exact_smart_media_metadata_without_mutation(){
         let (_dir,p)=fixture("ZASSET");let db=Connection::open(&p).unwrap();
         db.execute_batch("ALTER TABLE ZASSET ADD COLUMN ZKIND INTEGER;ALTER TABLE ZASSET ADD COLUMN ZDERIVEDCAMERACAPTUREDEVICE INTEGER;ALTER TABLE ZASSET ADD COLUMN ZDEPTHTYPE INTEGER;ALTER TABLE ZASSET ADD COLUMN ZUNIFORMTYPEIDENTIFIER TEXT;UPDATE ZASSET SET ZKIND=0,ZVISIBILITYSTATE=0,ZDERIVEDCAMERACAPTUREDEVICE=1,ZDEPTHTYPE=1,ZUNIFORMTYPEIDENTIFIER='com.adobe.raw-image' WHERE Z_PK IN (1,2,3);UPDATE ZASSET SET ZKIND=1,ZVISIBILITYSTATE=0,ZKINDSUBTYPE=103 WHERE Z_PK=6;").unwrap();drop(db);

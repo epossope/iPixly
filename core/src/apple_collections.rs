@@ -95,7 +95,12 @@ fn people(db:&Connection,table:&str,visible:&BTreeSet<i64>)->rusqlite::Result<Op
             // A malformed nonempty name must not be reinterpreted as unnamed.
             if !display.as_deref().is_none_or(|s|s.trim().is_empty())||!full.as_deref().is_none_or(|s|s.trim().is_empty()){continue}
             let Some(id)=row.get::<_,Option<i64>>(5)?else{continue};
-            if !visible.contains(&id){continue}
+            // The SQL subquery already proves the exact same-person key face
+            // belongs to a visible, non-hidden, non-trashed Apple asset. That
+            // representative need not be an accessible DCIM original: iCloud
+            // optimization can leave the key photo outside our transfer set.
+            // Never add the key asset itself unless it is in `visible`.
+            if id<=0{continue}
             "Группа без имени".to_owned()
         };
         if !dedup.insert((asset,uuid.clone())){continue}
@@ -173,7 +178,7 @@ mod tests{
                 (27,3,15,0,0,1),(28,1,15,0,0,1),(29,1,16,0,1,1),(30,1,16,0,0,1);").unwrap();
             let x=read_existing(&db,"ZASSET",&(1..=8).collect());
             let unnamed=x.memberships(1).unwrap().iter().filter(|t|t.title=="Группа без имени").map(|t|t.uuid.as_str()).collect::<BTreeSet<_>>();
-            assert_eq!(unnamed,BTreeSet::from(["00000000-0000-0000-0000-000000000005","00000000-0000-0000-0000-000000000006"]));
+            assert_eq!(unnamed,BTreeSet::from(["00000000-0000-0000-0000-000000000005","00000000-0000-0000-0000-000000000006","00000000-0000-0000-0000-000000000010"]));
             let seven=x.memberships(7).unwrap();assert_eq!(seven.len(),1);assert_eq!(seven[0].uuid,"00000000-0000-0000-0000-000000000006");
             assert!(x.memberships(1).unwrap().iter().any(|t|t.title=="Synthetic Manual"));
             assert!(x.capabilities().persons);
