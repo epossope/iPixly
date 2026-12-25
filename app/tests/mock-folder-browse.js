@@ -18,7 +18,7 @@ const invoke=async(cmd,args={})=>{m.calls[cmd]=(m.calls[cmd]||0)+1;switch(cmd){
   case 'plugin:event|unlisten':return;
   case 'pick_folder':return 'F:/synthetic-after';
   case 'set_archive':m.active=args.path;m.session=2;m.revision=1;return config();
-  case 'get_browse_status':{const rev=m.revision;const current=m.session;return{archive_path:m.active,session:current,status:{found:current===1?1:rev,examined:rev,skipped:0,done:current===1||rev>=2,limited:false,revision:rev}}}
+  case 'get_browse_status':{const rev=m.revision;const current=m.session;return{archive_path:m.active,session:current,status:{found:m.foundOverride??(current===1?1:rev),examined:rev,skipped:(m.unavailable||0)+(m.excluded||0),unavailable:m.unavailable||0,excluded:m.excluded||0,done:m.scanning!==true&&(current===1||rev>=2),limited:!!m.limitReason,limit_reason:m.limitReason||null,revision:rev}}}
   case 'list_library':case 'search':{
     if(args.archivePath!==m.active)throw Error('Wrong archive');
     if(cmd==='search'&&m.session===1&&args.query==='slow'){m.oldPending=true;return new Promise(resolve=>{m.releaseOld=()=>resolve([old])})}

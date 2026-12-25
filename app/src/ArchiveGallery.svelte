@@ -8,7 +8,7 @@
     export let items:any[]=[];
     export let query="";
     export let decoderBootstrap='';
-    export let browseStatus:{found:number;examined:number;skipped:number;done:boolean;limited:boolean;revision:number}|null=null;
+    export let browseStatus:{found:number;examined:number;skipped:number;unavailable?:number;excluded?:number;done:boolean;limited:boolean;limit_reason?:'resident_rows'|'worker_unavailable'|null;revision:number}|null=null;
     const dispatch=createEventDispatcher();
     let density=152,filter='all',thumbs:Record<string,string|null>={},wanted:string[]=[],busy=false,closed=false;
     let timer:ReturnType<typeof setTimeout>|undefined;
@@ -127,7 +127,9 @@
             <div class="density"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 12h16M12 4v16"/></svg><input type="range" min="92" max="220" step="16" bind:value={density} aria-label="Размер миниатюр"/></div>
         </div>
     </header>
-    {#if browseStatus&&!browseStatus.done}<p class="browse-status" role="status">Загружаем… {browseStatus.found.toLocaleString('ru-RU')}</p>{:else if browseStatus?.limited}<p class="browse-status">Показана часть файлов. Откройте более узкую папку.</p>{/if}
+    {#if browseStatus&&!browseStatus.done}<p class="browse-status" role="status">Загружаем… {browseStatus.found.toLocaleString('ru-RU')}</p>
+    {:else if browseStatus?.limited}<p class="browse-status" role="status">{browseStatus.limit_reason==='resident_rows'?'Показаны первые 100 000 файлов. Остальные пока не отображаются.':browseStatus.limit_reason==='worker_unavailable'?'Не удалось начать чтение папки. Повторите выбор архива.':'Сканирование завершено не полностью.'}</p>{/if}
+    {#if browseStatus?.done&&browseStatus.unavailable}<p class="browse-status" role="status">Не удалось прочитать: {browseStatus.unavailable.toLocaleString('ru-RU')} объектов. Доступные файлы показаны.</p>{/if}
     {#if tiles.length}
         {#key filter}<VirtualPhotoGrid items={tiles} {thumbs} {density}  {selected} {selectMode} selectable={selectMode} allowReadonlySelection={true} deleteEnabled={!deleteDisabled} on:deleteSelection={()=>deleteSelected()} disabled={selectionBusy} on:toggle={e=>toggle(e.detail)} on:range={e=>range(e.detail)} on:broken={e=>brokenThumb(e.detail)} on:open={e=>dispatch('open',{item:byId.has(e.detail)?{...byId.get(e.detail),preview:thumbs[e.detail]??null}:null,siblings:tiles.map(t=>({...byId.get(t.id),preview:thumbs[t.id]??null}))})} {contextActions} on:context={e=>contextAction(e.detail)} on:favorite={e=>{const i=byId.get(e.detail);if(i?.asset_id>0)dispatch('favorite',i)}}/>{/key}
     {:else}

@@ -346,7 +346,7 @@
               : items.filter((i) => !i.hidden);
 
     let libraryToken=0,archiveSwitching=false,browsePolling=false,browseRevision=-1;let browseSession=-1,browseChange=0,refreshBrowsePending=0,browseLastRefresh=0;
-    let browseStatus:{found:number;examined:number;skipped:number;done:boolean;limited:boolean;revision:number}|null=null;
+    let browseStatus:{found:number;examined:number;skipped:number;unavailable?:number;excluded?:number;done:boolean;limited:boolean;limit_reason?:'resident_rows'|'worker_unavailable'|null;revision:number}|null=null;
     function available(i:Item){return i.available??(!!i.abs_path||i.browse_session!=null)}
     function thumbEntry(i:Item){return {asset_id:i.asset_id,rel_path:i.rel_path,browse_session:i.browse_session??null}}
     async function refreshLibrary():Promise<void>{
@@ -376,7 +376,10 @@
             browseSession=result.session;
             browseStatus=result.status;
             if(changedSession||result.status.revision!==browseRevision){
-                if(changedSession||!items.length||result.status.done||Date.now()-browseLastRefresh>=900){
+                // Full snapshots become costly with many resident rows. Counters stay
+                // responsive every poll; issue a final refresh immediately on completion.
+                const refreshInterval=result.status.found>=50000?5000:result.status.found>=10000?2500:900;
+                if(changedSession||!items.length||result.status.done||Date.now()-browseLastRefresh>=refreshInterval){
                     browseRevision=result.status.revision;browseChange++;browseLastRefresh=Date.now();await refreshLibrary()
                 }
             }

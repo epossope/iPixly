@@ -4,10 +4,18 @@ use std::{collections::{HashMap,HashSet},fs,path::{Path,PathBuf},sync::{Arc,Mute
 use serde::Serialize;
 
 static NEXT_SESSION:AtomicU64=AtomicU64::new(1);
+// Full-snapshot IPC/renderer still retain rows. Until that is paged, bound
+// the resident index; neither elapsed time nor non-media entry counts limit
+// traversal. Directory sorting buffers are independently bounded by chunk.
 const MAX_ROWS:usize=100_000;
-const MAX_ENTRIES:usize=250_000;
+const DIRECTORY_BATCH:usize=2048;
 const MAX_DEPTH:usize=32;
-const MAX_SCAN:Duration=Duration::from_secs(120);
+#[derive(Clone,Copy)]
+struct WalkLimits{rows:usize,directory_batch:usize}
+const PRODUCTION_LIMITS:WalkLimits=WalkLimits{rows:MAX_ROWS,directory_batch:DIRECTORY_BATCH};
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize)]
+#[serde(rename_all="snake_case")]
+pub enum BrowseLimit{ResidentRows,WorkerUnavailable}
 
 #[derive(Clone,Debug)]
 pub struct BrowseRow {
@@ -23,8 +31,13 @@ pub struct BrowseStatus {
     pub found:usize,
     pub examined:usize,
     pub skipped:usize,
+    /// Real filesystem/metadata failures or empty media; not intentional skips.
+    pub unavailable:usize,
+    /// Hidden, system, reparse, invalid paths and the safety depth limit.
+    pub excluded:usize,
     pub done:bool,
     pub limited:bool,
+    pub limit_reason:Option<BrowseLimit>,
     pub revision:u64,
 }
 #[derive(Default)]
@@ -46,7 +59,7 @@ impl FolderBrowse {
         let stop=Arc::new(AtomicBool::new(false));
         let (r,s,c)=(root.clone(),snapshot.clone(),stop.clone());
         let spawned=std::thread::Builder::new().name("ifoto-folder-browse".into()).spawn(move||scan_prioritized(&r,&s,&c,&priority));
-        if spawned.is_err(){if let Ok(mut g)=snapshot.lock(){g.status.done=true;g.status.limited=true;g.status.revision+=1}}
+        if spawned.is_err(){if let Ok(mut g)=snapshot.lock(){g.status.done=true;g.status.limited=true;g.status.limit_reason=Some(BrowseLimit::WorkerUnavailable);g.status.revision+=1}}
         Self{root,session:NEXT_SESSION.fetch_add(1,Ordering::Relaxed),snapshot,stop}
     }
     pub fn status(&self)->BrowseStatus{self.snapshot.lock().map(|s|s.status.clone()).unwrap_or_default()}
@@ -98,23 +111,26 @@ pub(crate) fn checked_browse_path(root:&Path,rel:&str)->Option<(PathBuf,Vec<fs::
     if relative(root,&path).as_deref()!=Some(rel)||!crate::state::is_media(&path){return None}
     Some((path,holds))
 }
-struct Walk<'a>{root:&'a Path,snapshot:&'a Mutex<Snapshot>,stop:&'a AtomicBool,start:Instant,last_flush:Instant,status:BrowseStatus,batch:Vec<BrowseRow>,seen:HashSet<String>}
+struct Walk<'a>{root:&'a Path,snapshot:&'a Mutex<Snapshot>,stop:&'a AtomicBool,limits:WalkLimits,last_flush:Instant,status:BrowseStatus,batch:Vec<BrowseRow>,seen:HashSet<String>}
+type Candidate=(Option<String>,Option<SystemTime>,PathBuf,bool);
 impl Walk<'_>{
     fn stop_or_full(&mut self)->bool{
         if self.stop.load(Ordering::Acquire){return true}
-        if self.status.found>=MAX_ROWS||self.start.elapsed()>=MAX_SCAN{self.status.limited=true;return true}
+        if self.status.found>=self.limits.rows{self.status.limited=true;self.status.limit_reason=Some(BrowseLimit::ResidentRows);return true}
         false
     }
-    fn halted(&mut self)->bool{
-        if self.stop_or_full(){return true}
-        if self.status.examined>=MAX_ENTRIES{self.status.limited=true;return true}
-        false
-    }
+    fn count_entry(&mut self){self.status.examined=self.status.examined.saturating_add(1);self.progress()}
+    fn unavailable(&mut self){self.status.skipped=self.status.skipped.saturating_add(1);self.status.unavailable=self.status.unavailable.saturating_add(1);self.progress()}
+    fn excluded(&mut self){self.status.skipped=self.status.skipped.saturating_add(1);self.status.excluded=self.status.excluded.saturating_add(1);self.progress()}
+    fn progress(&mut self){if self.last_flush.elapsed()>=Duration::from_millis(250){self.flush()}}
     fn flush(&mut self){
         self.last_flush=Instant::now();
         if let Ok(mut g)=self.snapshot.lock(){
+            let changed=!self.batch.is_empty()||self.status.done!=g.status.done||self.status.limited!=g.status.limited;
             for row in self.batch.drain(..){let index=g.rows.len();g.ids.insert(row.id,index);g.rows.push(row)}
-            self.status.revision=g.status.revision+1;g.status=self.status.clone();
+            // Counters can update during non-media enumeration without causing
+            // a redundant full snapshot IPC response or resetting scroll.
+            self.status.revision=g.status.revision+u64::from(changed);g.status=self.status.clone();
         }
     }
     fn add(&mut self,rel:String,path:&Path,meta:fs::Metadata,identity:Option<(u32,u64)>){
@@ -125,9 +141,9 @@ impl Walk<'_>{
     }
     fn priority(&mut self,paths:&[String]){
         for rel in paths.iter().take(512){
-            if self.halted(){break}
+            if self.stop_or_full(){break}
             if self.seen.contains(rel){continue}
-            self.status.examined+=1;
+            self.count_entry();
             // Reuse the exact ordinary-path and ancestor-handle verification.
             // Never hash or read media, nor mark a missing path as available.
             let Some((path,holds))=checked_browse_path(self.root,rel) else{continue};
@@ -137,41 +153,49 @@ impl Walk<'_>{
         if !self.batch.is_empty(){self.flush()}
     }
     fn walk(&mut self,dir:&Path,depth:usize){
-        if self.halted(){return}
-        if depth>MAX_DEPTH{self.status.skipped+=1;return}
-        let Ok(_hold)=crate::recovery_commands::checked_handle(dir,true) else{self.status.skipped+=1;return};
-        let Ok(entries)=fs::read_dir(dir) else{self.status.skipped+=1;return};
-        // Windows DirEntry metadata is enumeration data and need not open every
-        // file. Sort one directory's lightweight descriptors, then verify the
-        // most recent actual file handles first. A date-named folder is only a
-        // traversal hint, never a fabricated photo capture date.
-        let mut candidates=Vec::new();
+        if self.stop_or_full(){return}
+        if depth>MAX_DEPTH{self.excluded();return}
+        let Ok(_hold)=crate::recovery_commands::checked_handle(dir,true) else{self.unavailable();return};
+        let Ok(entries)=fs::read_dir(dir) else{self.unavailable();return};
+        // Keep a bounded descriptor chunk per active recursion level. Small
+        // directories retain newest-first traversal; large directories publish
+        // each sorted chunk promptly. The merged gallery globally sorts by
+        // actual capture/modified date regardless of discovery order.
+        let mut candidates=Vec::with_capacity(self.limits.directory_batch);
         for entry in entries{
-            if self.halted(){break}
-            self.status.examined+=1;
-            let Ok(entry)=entry else{self.status.skipped+=1;continue};
-            let Some(name)=entry.file_name().to_str().map(str::to_owned) else{self.status.skipped+=1;continue};
+            if self.stop_or_full(){break}
+            self.count_entry();
+            let Ok(entry)=entry else{self.unavailable();continue};
+            let Some(name)=entry.file_name().to_str().map(str::to_owned) else{self.excluded();continue};
             let path=entry.path();
-            let Ok(meta)=entry.metadata() else{self.status.skipped+=1;continue};
+            let Ok(meta)=entry.metadata() else{self.unavailable();continue};
             let is_dir=meta.is_dir();
-            if !allowed_name(&name,is_dir)||!ordinary(&meta,is_dir){self.status.skipped+=1;continue}
+            if !allowed_name(&name,is_dir)||!ordinary(&meta,is_dir){self.excluded();continue}
             if !is_dir&&!crate::state::is_media(&path){continue}
             let modified=meta.modified().ok();
             let date=(if is_dir{folder_date_hint(&name)}else{None})
                 .or_else(||modified.map(|m|crate::state::date_of(m).1.chars().take(10).collect::<String>()));
             candidates.push((date,modified,path,is_dir));
+            if candidates.len()>=self.limits.directory_batch{self.consume_chunk(&mut candidates,depth);self.progress()}
         }
+        self.consume_chunk(&mut candidates,depth);
+    }
+    fn consume_chunk(&mut self,candidates:&mut Vec<Candidate>,depth:usize){
         candidates.sort_unstable_by(|a,b|b.0.cmp(&a.0).then_with(||b.1.cmp(&a.1)).then_with(||a.2.cmp(&b.2)));
-        for (_,_,path,is_dir) in candidates{
+        for (_,_,path,is_dir) in candidates.drain(..){
             if self.stop_or_full(){break}
             if is_dir{self.walk(&path,depth+1);continue}
-            let Some(rel)=relative(self.root,&path) else{self.status.skipped+=1;continue};
+            let Some(rel)=relative(self.root,&path) else{self.excluded();continue};
             if self.seen.contains(&rel){continue}
-            let Ok(file)=crate::recovery_commands::checked_handle(&path,false) else{self.status.skipped+=1;continue};
-            let Ok(meta)=file.metadata() else{self.status.skipped+=1;continue};
-            if !ordinary(&meta,false)||meta.len()==0{self.status.skipped+=1;continue}
+            let Ok(file)=crate::recovery_commands::checked_handle(&path,false) else{self.unavailable();continue};
+            let Ok(meta)=file.metadata() else{self.unavailable();continue};
+            if !ordinary(&meta,false){self.excluded();continue}
+            if meta.len()==0{self.unavailable();continue}
             self.add(rel,&path,meta,crate::cleanup::cleanup_file_identity(&file));
         }
+        // Do not wait for another directory or wall-clock threshold to publish
+        // a sparse/slow batch of discoveries.
+        if !self.batch.is_empty(){self.flush()}
     }
 }
 /// Only strict YYYY-MM or YYYY-MM-DD directory names are priority hints.
@@ -186,7 +210,10 @@ fn folder_date_hint(name:&str)->Option<String>{
     (1..=31).contains(&day).then(||name.to_owned())
 }
 fn scan_prioritized(root:&Path,snapshot:&Mutex<Snapshot>,stop:&AtomicBool,priority:&[String]){
-    let mut walk=Walk{root,snapshot,stop,start:Instant::now(),last_flush:Instant::now(),status:BrowseStatus::default(),batch:Vec::with_capacity(64),seen:HashSet::new()};
+    scan_with_limits(root,snapshot,stop,priority,PRODUCTION_LIMITS)
+}
+fn scan_with_limits(root:&Path,snapshot:&Mutex<Snapshot>,stop:&AtomicBool,priority:&[String],limits:WalkLimits){
+    let mut walk=Walk{root,snapshot,stop,limits,last_flush:Instant::now(),status:BrowseStatus::default(),batch:Vec::with_capacity(64),seen:HashSet::new()};
     walk.priority(priority);walk.walk(root,0);walk.status.done=true;walk.flush();
 }
 #[cfg(test)]
@@ -217,6 +244,25 @@ mod tests{
         let prioritized=Mutex::new(Snapshot::default());scan_prioritized(&root,&prioritized,&AtomicBool::new(false),&["bbb-mid.jpg".into(),"../escape.jpg".into(),"missing.jpg".into()]);
         let g=prioritized.lock().unwrap();assert_eq!(g.rows.len(),3);assert_eq!(g.rows[0].rel,"bbb-mid.jpg");assert_eq!(g.rows[1].rel,"zzz-new.jpg");
         assert_eq!(folder_date_hint("2026-12").as_deref(),Some("2026-12-31"));assert!(folder_date_hint("2026-99").is_none());
+    }
+    #[test]fn bounded_chunks_continue_across_sparse_entries_and_report_reason_only_at_resident_guard(){
+        let dir=tempfile::tempdir().unwrap();let root=dir.path().canonicalize().unwrap();
+        for i in 0..15{fs::write(root.join(format!("media-{i}.jpg")),b"x").unwrap();fs::write(root.join(format!("ignore-{i}.txt")),b"x").unwrap();}
+        fs::write(root.join("empty.jpg"),b"").unwrap();fs::create_dir(root.join(".hidden")).unwrap();fs::write(root.join(".hidden/a.jpg"),b"x").unwrap();
+        let snap=Mutex::new(Snapshot::default());scan_with_limits(&root,&snap,&AtomicBool::new(false),&["media-1.jpg".into()],WalkLimits{rows:20,directory_batch:3});
+        let g=snap.lock().unwrap();assert_eq!(g.status.found,15);assert!(g.status.done&&!g.status.limited);assert_eq!(g.status.limit_reason,None);assert!(g.status.examined>30);assert_eq!(g.status.unavailable,1);assert_eq!(g.status.excluded,1);assert_eq!(g.status.skipped,2);assert_eq!(g.rows[0].rel,"media-1.jpg");assert_eq!(g.ids.len(),15);assert!(g.status.revision>3);drop(g);
+        let limited=Mutex::new(Snapshot::default());scan_with_limits(&root,&limited,&AtomicBool::new(false),&[],WalkLimits{rows:4,directory_batch:3});let g=limited.lock().unwrap();assert_eq!(g.rows.len(),4);assert!(g.status.done&&g.status.limited);assert_eq!(g.status.limit_reason,Some(BrowseLimit::ResidentRows));
+    }
+    #[test]fn progress_without_rows_does_not_change_revision(){
+        let dir=tempfile::tempdir().unwrap();let root=dir.path().canonicalize().unwrap();let snap=Mutex::new(Snapshot::default());let stop=AtomicBool::new(false);
+        let mut w=Walk{root:&root,snapshot:&snap,stop:&stop,limits:PRODUCTION_LIMITS,last_flush:Instant::now()-Duration::from_secs(1),status:BrowseStatus::default(),batch:Vec::new(),seen:HashSet::new()};
+        w.count_entry();let g=snap.lock().unwrap();assert_eq!(g.status.examined,1);assert_eq!(g.status.revision,0);assert!(!g.status.done);
+    }
+    #[test]fn separate_session_and_cancelled_worker_do_not_leak_rows(){
+        let a=tempfile::tempdir().unwrap();let b=tempfile::tempdir().unwrap();let ra=a.path().canonicalize().unwrap();let rb=b.path().canonicalize().unwrap();fs::write(ra.join("old.jpg"),b"old").unwrap();fs::write(rb.join("new.jpg"),b"new").unwrap();
+        let old=FolderBrowse::start(ra);let session=old.session;let flag=old.cancel_flag();drop(old);assert!(flag.load(Ordering::Acquire));
+        let new=FolderBrowse::start(rb);assert_ne!(new.session,session);for _ in 0..200{if new.status().done{break}std::thread::sleep(Duration::from_millis(10));}
+        assert!(new.status().done);assert_eq!(new.rows().len(),1);assert_eq!(new.rows()[0].rel,"new.jpg");assert!(new.lookup(-1,"old.jpg").is_none());
     }
     #[test]fn cancellation_stops_before_read(){
         let dir=tempfile::tempdir().unwrap();let root=dir.path().canonicalize().unwrap();fs::write(root.join("a.jpg"),b"x").unwrap();
