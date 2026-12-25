@@ -6,10 +6,19 @@ import http from 'node:http';
 import {spawn} from 'node:child_process';
 import assert from 'node:assert/strict';
 const root=path.dirname(fileURLToPath(import.meta.url));
+// Exercise the exact locked Tauri Windows drag injection, not a second approximation.
+const lock=fs.readFileSync(path.resolve(root,'../../Cargo.lock'),'utf8');
+const tauriVersion=lock.match(/\[\[package\]\]\s+name = "tauri"\s+version = "([^"]+)"/)?.[1];
+assert(tauriVersion,'Locked Tauri version required');
+const registry=path.join(process.env.CARGO_HOME||path.join(os.homedir(),'.cargo'),'registry','src');
+const dragCandidates=fs.existsSync(registry)?fs.readdirSync(registry).map(x=>path.join(registry,x,'tauri-'+tauriVersion,'src','window','scripts','drag.js')).filter(x=>fs.existsSync(x)):[];
+const dragPath=process.env.TAURI_DRAG_SCRIPT||dragCandidates[0];
+assert(dragPath && fs.existsSync(dragPath),'Locked Tauri source drag.js required (cargo fetch or TAURI_DRAG_SCRIPT)');
+const nativeDrag=fs.readFileSync(dragPath,'utf8').replace('__TEMPLATE_os_name__',JSON.stringify('windows'));
 const dist=path.join(root,'../dist'),mock=fs.readFileSync(path.join(root,'mock.js'),'utf8')+`
 ;(()=>{const original=window.__TAURI_INTERNALS__.invoke;window.__mock.transientScanFails=0;
  let acknowledged=false,cancelled=false;const fixture={id:9001,state:'error',source:'apple_usb',transport:'apple_usb',rel_path:'imported/SYNTH_ERROR.JPG',expected_size:100,bytes_done:0,attempts:1,last_error:'Synthetic unavailable'};
- window.__TAURI_INTERNALS__.invoke=async(cmd,args)=>{if(cmd==='usb_scan_poll'&&window.__mock.transientScanFails<2){window.__mock.transientScanFails++;throw Error('Synthetic transient USB startup')}
+ window.__TAURI_INTERNALS__.invoke=async(cmd,args)=>{if(cmd.startsWith('plugin:window|')){window.__mock.calls[cmd]=(window.__mock.calls[cmd]||0)+1;return cmd.endsWith('is_maximized')?false:null}if(cmd==='usb_scan_poll'&&window.__mock.transientScanFails<2){window.__mock.transientScanFails++;throw Error('Synthetic transient USB startup')}
  if(cmd==='cancel_queue'){window.__mock.calls.cancel_queue=(window.__mock.calls.cancel_queue??0)+1;await new Promise(r=>setTimeout(r,150));cancelled=true;return {cancelled:5190,archived_done:0,archived_errors:1}}
  if(cmd==='get_import_status'&&cancelled){return {total:0,done:0,imported:0,duplicates:0,failed:0,paused:false,running:false,errors:[]}}
  if(cmd==='get_queue_summary'&&cancelled){return {total:0,discovered:0,queued:0,copying:0,verifying:0,done:0,paused:0,error:0,source_unavailable:0,verified_bytes:0,known_total_bytes:0,unknown_sizes:0,archived_done:161,archived_errors:1,archived_cancelled:5190}}
@@ -19,7 +28,7 @@ const dist=path.join(root,'../dist'),mock=fs.readFileSync(path.join(root,'mock.j
  if(cmd==='get_jobs_page'){window.__mock.calls.get_jobs_page=(window.__mock.calls.get_jobs_page??0)+1;return args.filter==='problems'?{jobs:[fixture],next:null}:args.filter==='history'&&acknowledged?{jobs:[{...fixture,id:1,state:'done',rel_path:'imported/SYNTH_1.JPG',last_error:null,bytes_done:100}],next:null}:{jobs:[],next:null}}
  if(cmd==='get_queue_summary'&&acknowledged){const q=await original(cmd,args);return {...q,total:q.total-q.done,done:0,archived_done:161,error:1,paused:q.paused-1,verified_bytes:0,known_total_bytes:q.known_total_bytes-q.verified_bytes}}
  return original(cmd,args)};})();
-`;
+`+nativeDrag;
 const server=http.createServer((req,res)=>{
  let name=req.url==='/'?'index.html':req.url.replace(/^\//,'');
  if(name.includes('..'))return res.writeHead(404).end();
@@ -54,7 +63,19 @@ try{
  assert(await ev("!document.querySelector('.persistent-usb').innerText.includes('Synthetic transient USB startup')"));
  console.log('PASS transient USB scan polls recover without a new scan or warning');
  await wait("document.querySelector('.gallery-footer')?.innerText.includes('Список загружен') && document.querySelector('.gallery-footer')?.innerText.replace(/\\s/g,'').includes('5352объектов')",200);
- await ev("[...document.querySelectorAll('.sidebar-item')].find(b=>b.innerText.includes('Очередь')).click()");
+ // Real Tauri injected handler receives mousedown on exact rendered targets.
+ const mouse=async(selector,detail=1,button=0)=>ev(`document.querySelector(${JSON.stringify(selector)}).dispatchEvent(new MouseEvent('mousedown',{bubbles:true,composed:true,cancelable:true,button:${button},detail:${detail}}))`);
+ const dragCount=()=>ev("window.__mock.calls['plugin:window|start_dragging']??0");
+ const countBefore=await dragCount();
+ for(const sel of ['.window-titlebar','.window-drag','.title-queue','.queue-mini','.mini-progress','.mini-state span','.mini-count','.mini-progress progress','.frame-brand'])await mouse(sel);
+ assert.equal(await dragCount(),countBefore+9,'all noninteractive top-bar targets drag');
+ await mouse('.mini-state span',2);assert.equal(await ev("window.__mock.calls['plugin:window|internal_toggle_maximize']??0"),1,'double click maximizes');
+ await mouse('.mini-state span',1,2);
+ for(const sel of ['.mini-title svg','.queue-toggle svg','.window-controls button svg','.brand-name-toggle img'])await mouse(sel);
+ assert.equal(await dragCount(),countBefore+9,'interactive descendants and right click never drag');
+ await ev("document.querySelector('.window-controls button').click()");assert.equal(await ev("window.__mock.calls['plugin:window|minimize']??0"),1);
+ await ev("document.querySelector('.window-controls button:nth-child(2)').click()");assert.equal(await ev("window.__mock.calls['plugin:window|toggle_maximize']??0"),1);
+ await ev("document.querySelector('.mini-title').click()");
  await wait("document.querySelector('.queue-panel') && document.querySelector('.big')?.innerText.replace(/\\s/g,'').includes('161из5352')");
  const paused=await ev("({text:document.querySelector('.queue-panel').innerText,button:document.querySelector('.queue-toggle')?.getAttribute('aria-label'),count:document.querySelectorAll('.queue-toggle').length})");
  assert(paused.text.includes('На паузе'));assert(paused.text.replace(/\s/g,'').includes('5191'));assert.equal(paused.button,'Продолжить очередь');assert.equal(paused.count,1);
@@ -101,6 +122,7 @@ try{
  // A failed resume leaves paused authoritative state and offers no automatic retry.
  await ev("window.__mock.failResume=true;document.querySelector('.queue-toggle').click()");
  await wait("window.__mock.calls.resume_queue===2&&document.querySelector('.mini-error')&&!document.querySelector('.queue-toggle').disabled");
+ const beforeErrorDrag=await dragCount();await mouse('.mini-error summary');assert.equal(await dragCount(),beforeErrorDrag);
  assert(await ev("document.querySelector('.queue-toggle').getAttribute('aria-label')==='Продолжить очередь'"));
  await sleep(1000);assert.equal(await ev("window.__mock.calls.resume_queue"),2);
  await ev("[...document.querySelectorAll('.sidebar-item')].find(b=>b.innerText.includes('Очередь')).click()");
@@ -115,6 +137,7 @@ try{
  assert.equal(await ev("window.__mock.calls.resume_queue"),2);console.log('PASS done acknowledged separately, errors and history reachable, no auto resume');
  // Global and queue-view cancel share the same deliberate modal; dismiss never sends IPC.
  assert.equal(await ev("document.querySelectorAll('.queue-cancel').length"),2);
+ const beforeCancelDrag=await dragCount();await mouse('.window-titlebar .queue-cancel svg');assert.equal(await dragCount(),beforeCancelDrag);
  await ev("document.querySelector('.window-titlebar .queue-cancel').click()");
  await wait("document.querySelector('.cancel-queue-dialog:not(.library-delete-dialog)').open");
  assert.equal(await ev("window.__mock.calls.cancel_queue??0"),0);
@@ -132,6 +155,10 @@ try{
  assert(await ev("document.querySelector('.job-pill').innerText==='Отменено'"));
  assert.equal(await ev("window.__mock.calls.cancel_queue"),1);
  console.log('PASS cancel from titlebar and queue view, dismiss no IPC, explicit confirm one call, cancelled history and hidden idle titlebar');
+ const idleDrag=await dragCount();await mouse('.title-queue');await mouse('.window-drag');assert.equal(await dragCount(),idleDrag+2,'empty queue strip remains draggable');
+ await mouse('.title-queue',2);assert.equal(await ev("window.__mock.calls['plugin:window|internal_toggle_maximize']??0"),2,'empty queue strip double click maximizes');
+ await mouse('.window-close svg');assert.equal(await dragCount(),idleDrag+2);await ev("document.querySelector('.window-close').click()");assert.equal(await ev("window.__mock.calls['plugin:window|close']??0"),1);
+ console.log('PASS locked native Tauri drag handler: active/empty titlebar, double click, interactive exclusions and controls');
  const screenshot=await call('Page.captureScreenshot',{format:'png'});fs.writeFileSync(path.join(profile,'synthetic-queue.png'),Buffer.from(screenshot.data,'base64'));
  console.log('PASS Russian persistent queue, navigation while preparing, resume exact count, 0 JS exceptions? '+errors.length);assert.equal(errors.length,0)
 }finally{if(ws)ws.close();chrome.kill();server.close()}

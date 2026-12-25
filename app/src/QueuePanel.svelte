@@ -87,7 +87,7 @@
                 {/if}
                 {/if}
             </div>
-            {#if controlError}<details class="mini-error"><summary title={controlError}>Ошибка</summary><p role="alert">{controlError}</p></details>{/if}
+            {#if controlError}<details class="mini-error" data-tauri-drag-region="false"><summary title={controlError}>Ошибка</summary><p role="alert">{controlError}</p></details>{/if}
         </div>
 {:else}
 <div class="queue-panel">

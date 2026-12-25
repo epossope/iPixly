@@ -16,11 +16,12 @@
         return()=>{disposed=true;window.removeEventListener('resize',refresh)}
     });
 </script>
-<div class="window-titlebar">
+<!-- Tauri 2.13.1 deep regions include descendants, but native clickable controls block drag. -->
+<div class="window-titlebar" data-tauri-drag-region="deep">
     <slot name="brand"/>
     <div class="title-queue"><slot/></div>
     <div class="window-drag" data-tauri-drag-region aria-label="Переместить окно"></div>
-    <div class="window-controls" role="group" aria-label="Управление окном">
+    <div class="window-controls" data-tauri-drag-region="false" role="group" aria-label="Управление окном">
         <button type="button" title="Свернуть окно" aria-label="Свернуть окно" on:click={()=>action('minimize')}><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><path d="M3 8.5h10"/></svg></button>
         <button type="button" title={maximized?'Восстановить окно':'Развернуть окно'} aria-label={maximized?'Восстановить окно':'Развернуть окно'} on:click={()=>action('maximize')}><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">{#if maximized}<path d="M5.5 4V2.5h8v8h-2M3 5h8v8H3z"/>{:else}<rect x="3" y="3" width="10" height="10"/>{/if}</svg></button>
         <button type="button" class="window-close" title="Закрыть окно" aria-label="Закрыть окно" on:click={()=>action('close')}><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><path d="m3.5 3.5 9 9m0-9-9 9"/></svg></button>
