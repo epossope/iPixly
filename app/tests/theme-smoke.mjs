@@ -49,9 +49,10 @@ try{
    assert.equal(await theme(),mode);
    assert.equal(await ev("localStorage.getItem('ifoto-theme-preference')"),mode);
    assert(await ev("getComputedStyle(document.querySelector('.wordmark-"+mode+"')).display==='block'&&document.querySelector('.wordmark-"+mode+"').naturalWidth>0"));
-   const panel=color('.storage-card');
-   const expected=mode==='light'?'rgb(255, 255, 255)':'rgb(36, 40, 47)';
-   assert.equal(await panel,expected);
+   assert.equal(await color('.storage-card'),'rgba(0, 0, 0, 0)');
+   const expected=mode==='light'?'rgb(255, 255, 255)':'rgb(28, 28, 30)';
+   assert.equal(await color('.content'),'rgba(0, 0, 0, 0)');
+   assert.equal(await color('body'),expected);
    snapshots[mode+'-settings']=await screenshot(mode+'-settings');
    await ev("document.querySelector('[aria-label=Медиатека]').click()");
    await wait("document.querySelector('.archive-gallery')");

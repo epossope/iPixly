@@ -1,0 +1,169 @@
+/* iPixly desktop primitives. Solid, neutral surfaces; only media supplies colour.
+   Shared geometry and semantics apply to every renderer, including narrow windows. */
+:root,:root[data-theme="dark"]{
+ --bg-primary:#1c1c1e;--bg-secondary:#252527;--bg-grid:#333336;
+ --sidebar-surface:#242426;--glass-solid:#252527;--glass:#252527;--hover:#303033;
+ --text-primary:#f4f4f5;--text-secondary:#b1b1b7;--text-tertiary:#929299;
+ --border:#39393d;--border-subtle:#303033;--border-strong:#65656b;
+ --accent:#80b5ff;--accent-fill:#1769d2;--accent-hover:#2279e8;
+ --selection:#303d50;--selection-text:#e5efff;--selection-border:#4b6586;
+ --control-selected:#424246;--control-shadow:none;--shadow:0 12px 38px #0005;
+ --thumb-a:#303033;--thumb-b:#303033;--media-bg:#151517;--control-track:#414146;
+ --danger:#ff777d;--danger-bg:#382a2d;--danger-border:#70444a;
+}
+:root[data-theme="light"]{
+ --bg-primary:#fff;--bg-secondary:#f5f5f7;--bg-grid:#ececef;
+ --sidebar-surface:#f5f5f7;--glass-solid:#f9f9fa;--glass:#f9f9fa;--hover:#e9e9ec;
+ --text-primary:#222225;--text-secondary:#62626a;--text-tertiary:#77777f;
+ --border:#dedee2;--border-subtle:#ebebed;--border-strong:#b2b2b9;
+ --accent:#075bb9;--accent-fill:#0965ce;--accent-hover:#045cbf;
+ --selection:#e1eaf8;--selection-text:#164d95;--selection-border:#c3d6ef;
+ --control-selected:#fff;--control-shadow:none;--shadow:0 12px 38px #2222;
+ --thumb-a:#eeeff1;--thumb-b:#eeeff1;--media-bg:#151517;--control-track:#e5e5e9;
+ --danger:#b42935;--danger-bg:#f9e9eb;--danger-border:#dfb3b8;
+}
+:root{--ui-control:30px;--ui-radius:7px;--ui-gap:8px;--ui-page:16px;--ui-header:42px}
+body{font-size:13px;font-weight:400;font-variant-numeric:tabular-nums}
+.window-titlebar.window-titlebar,.collections .detail-head{backdrop-filter:none;background:var(--glass-solid)}
+.sidebar,.frame-brand{border-color:var(--border-subtle)}
+.sidebar-navigation .sidebar-item.active{box-shadow:none;background:var(--selection)}
+.sidebar-navigation .sidebar-item{font-size:13px;border-radius:var(--ui-radius);height:34px}
+.sidebar-navigation .sidebar-item.active .nav-icon{color:var(--accent)}
+.sidebar-navigation .sidebar-item:hover{background:var(--hover)}
+.sidebar-archive,.sidebar-settings{border-radius:var(--ui-radius)}
+/* All top-level page bars use one rhythm and a subtle separator, no stacked cards. */
+#app .layout .archive-head,#app .layout .gallery-head,#app .layout .cleanup-head,#app .layout .detail-head{
+ min-height:var(--ui-header);padding:5px var(--ui-page);gap:var(--ui-gap);background:var(--bg-primary);
+ border-bottom:1px solid var(--border-subtle);flex-wrap:wrap
+}
+#app .layout .collections{padding:0;min-height:0}
+#app .layout .collections:not(.detail-mode){padding:0 var(--ui-page) 18px}
+#app .layout .collections-top{min-height:var(--ui-header);border-bottom:1px solid var(--border-subtle);padding:5px 0;background:var(--bg-primary)}
+#app .layout .archive-head h1,#app .layout .gallery-head h1,#app .layout .cleanup-head h1,#app .layout .collections h2,#app .layout .queue-panel h1,#app .layout .settings-heading h2,#app .layout .wifi-head h2{
+ font-size:17px;font-weight:650;letter-spacing:-.3px;line-height:1.25;margin:0
+}
+#app .layout .archive-count,#app .layout .usb-count,#app .layout .cleanup-head .count{font-size:11px;color:var(--text-secondary)}
+/* Control families: outlined secondary, solid primary, icon-only hover, segmented. */
+#app .layout .btn,#app .layout .select-action,#app .layout .cleanup-panel button:not(.photo):not(.check),#app .layout .collections button:not(.collection-card):not(.album-card):not(.date-card),#app .layout .wifi-panel button,#app .layout .retry-button{
+ min-height:var(--ui-control);padding:5px 10px;border-radius:var(--ui-radius);font-size:12px;line-height:1.2;box-shadow:none;transition:background .12s
+}
+#app .layout .icon-action,#app .layout .collections .icon-button,#app .layout .queue-cancel{width:var(--ui-control);height:var(--ui-control);padding:5px;display:grid;place-items:center;border:0;background:transparent;color:var(--text-secondary);border-radius:var(--ui-radius)}
+#app .layout .icon-action:hover:not(:disabled),#app .layout .collections .icon-button:hover:not(:disabled),#app .layout .queue-cancel:hover:not(:disabled){background:var(--hover);color:var(--text-primary)}
+#app .layout .icon-action svg,#app .layout .collections .icon-button svg,#app .layout .queue-cancel svg{width:18px;height:18px}
+#app .layout .archive-actions .icon-action{padding:5px}
+#app .layout .btn.primary,#app .layout .wifi-panel .primary,#app .layout .cleanup-panel .primary,#app .layout .collections .accent{background:var(--accent-fill);border:1px solid transparent;color:#fff;font-weight:600}
+#app .layout .collections .icon-button.accent{background:transparent;color:var(--accent);border:0}
+#app .layout .btn:not(.primary),#app .layout .retry-button{background:var(--bg-secondary);border:1px solid var(--border);color:var(--text-primary)}
+#app .layout .btn:hover:not(.primary):not(:disabled),#app .layout .retry-button:hover:not(:disabled){background:var(--hover)}
+#app .layout .danger-action,#app .layout .delete-action{color:var(--danger)!important}
+#app .layout .filters,#app .layout .segments{background:var(--bg-secondary);border:1px solid var(--border-subtle);border-radius:8px;padding:2px;gap:2px}
+#app .layout .filters button,#app .layout .segments button{min-height:24px;padding:4px 8px;font-size:12px;border:0;border-radius:6px;box-shadow:none;background:transparent}
+#app .layout .filters button.active,#app .layout .segments button.active{background:var(--control-selected);color:var(--text-primary);font-weight:600}
+#app .layout input[type="search"],#app .layout .filters select,#app .layout .head-controls select{height:var(--ui-control);border:1px solid var(--border);background:var(--bg-secondary);border-radius:var(--ui-radius);color:var(--text-primary);font-size:12px;padding:4px 8px}
+#app .layout .archive-search{max-width:210px;width:150px;min-width:95px}
+#app .layout .archive-head .cleanup-action{border:0;min-height:var(--ui-control);font-size:12px;padding:5px 7px;border-radius:var(--ui-radius)}
+#app .layout .gallery-info,#app .layout .browse-status,#app .layout .gallery-footer,#app .layout .enqueue-progress{padding:5px var(--ui-page);border-color:var(--border-subtle);font-size:12px}
+#app .layout .photo-scroll{padding:0 var(--ui-page) 12px}
+#app .layout .photo-day{font-size:14px;font-weight:600}
+#app .layout .photo-tile{background:var(--bg-grid);border-radius:3px}
+#app .layout .photo-fallback{background:var(--bg-grid)}
+#app .layout .skeleton-grid>div{background:var(--bg-grid)}
+#app .layout .tile-badge{border-radius:4px;background:#151517b8}
+#app .layout .gallery-empty,#app .layout .archive-gallery .empty,#app .layout .cleanup-panel .empty,#app .layout .queue-empty{color:var(--text-secondary);gap:8px;text-align:center;padding:24px}
+#app .layout .gallery-empty h2,#app .layout .archive-gallery .empty h2,#app .layout .cleanup-panel .empty strong{font-size:17px;font-weight:600}
+#app .layout .empty-icon{background:transparent;border:0;border-radius:0;color:var(--text-tertiary);width:46px;height:46px}
+#app .layout .empty-icon svg,#app .layout .archive-gallery .empty>svg{width:38px;height:38px;color:var(--text-tertiary)}
+/* Collections: photo covers are the visual priority, clear group headings. */
+#app .layout .collections .section-heading{margin:18px 0 8px}
+#app .layout .collections h3{font-size:14px;font-weight:650}
+#app .layout .pinned-grid{gap:10px;grid-template-columns:repeat(auto-fill,minmax(98px,116px))}
+#app .layout .collection-card{border:0;background:transparent;gap:7px;border-radius:8px;padding:7px 4px}
+#app .layout .collection-card:hover:not(:disabled),#app .layout .album-card:hover:not(:disabled){background:var(--hover)}
+#app .layout .pin-art{border:0;box-shadow:none;background:var(--bg-grid);width:76px;height:76px}
+#app .layout .pin-art .collection-icon svg{width:28px;height:28px}
+#app .layout .album-grid{grid-template-columns:repeat(auto-fill,minmax(108px,132px));gap:10px}
+#app .layout .album-card{border-radius:7px;padding:4px 4px 6px}
+#app .layout .album-art{border:0;border-radius:6px;background:var(--bg-grid)}
+#app .layout .date-card{background:var(--bg-secondary);border:0;border-radius:6px;min-height:30px}
+#app .layout .detail-head .filters{border:0;background:transparent;gap:5px;padding:0}
+#app .layout .detail-head .filters input{width:130px}
+/* One width and flat grouped rows across settings, Wi-Fi, queue and repair. */
+#app .layout .persistent-wifi{padding:0}
+#app .layout .storage-settings,#app .layout .wifi-panel,#app .layout .queue-panel,#app .layout .repair{max-width:980px;margin:0;padding:10px var(--ui-page) 24px;border:0;border-radius:0;background:transparent}
+#app .layout .settings-heading,#app .layout .wifi-head,#app .layout .queue-heading{min-height:var(--ui-header);margin:0 0 6px;border-bottom:1px solid var(--border-subtle);padding:0 0 6px;align-items:center}
+#app .layout .settings-grid{display:grid;grid-template-columns:1fr;gap:0}
+#app .layout .storage-card,#app .layout .live-setting{background:transparent;border:0;border-bottom:1px solid var(--border-subtle);border-radius:0;padding:13px 0;margin:0;min-height:62px}
+#app .layout .storage-card h3,#app .layout .live-setting strong{font-size:14px;font-weight:600}
+#app .layout .storage-card p,#app .layout .storage-free,#app .layout .live-setting small{font-size:12px}
+#app .layout .storage-card input{background:var(--bg-secondary);border:1px solid var(--border);font-size:12px;max-width:600px;min-height:30px}
+#app .layout .setting-path-row{max-width:720px}
+#app .layout .storage-card.action-card{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:20px;align-items:center}
+#app .layout .storage-card.action-card h3{grid-column:1;align-self:end}
+#app .layout .storage-card.action-card p{grid-column:1;align-self:start}
+#app .layout .storage-card.action-card .btn{grid-column:2;grid-row:1 / span 2;align-self:center;margin:0}
+#app .layout .wifi-head p,#app .layout .wifi-panel p,#app .layout .wifi-panel label{font-size:13px}
+#app .layout .wifi-panel .hero,#app .layout .receive-progress,#app .layout .pin-box,#app .layout .wifi-panel .advanced{background:transparent;border:0;border-bottom:1px solid var(--border-subtle);border-radius:0;padding:12px 0;margin:0}
+#app .layout .wifi-panel .badge,#app .layout .queue-status{padding:0;border:0;background:transparent;font-size:12px;border-radius:0}
+#app .layout .wifi-panel .badge.active{background:transparent;color:var(--success)}
+#app .layout .wifi-panel .pin-box strong{letter-spacing:5px;font-weight:600}
+#app .layout .queue-card,#app .layout .repair .card,#app .layout .repair .report{background:transparent;border:0;border-bottom:1px solid var(--border-subtle);border-radius:0;padding:12px 0;margin:0 0 6px}
+#app .layout .queue-card .big{font-size:24px;font-weight:600}
+#app .layout .queue-card .big-percent{color:var(--text-primary);font-size:20px}
+#app .layout .job-table{background:transparent;border:0;border-radius:0}
+#app .layout .job-row{min-height:42px;border-color:var(--border-subtle)}
+#app .layout .job-row.table-header{background:var(--bg-secondary);min-height:30px}
+#app .layout .queue-status.paused{background:transparent;color:var(--warning);border:0}
+#app .layout .journal{margin-top:16px}
+#app .layout .cleanup-scroll{padding:8px var(--ui-page) 20px}
+#app .layout .cleanup-grid{gap:8px}
+#app .layout .cleanup-grid .card{background:transparent;border:0;border-radius:4px}
+#app .layout .cleanup-grid .card-info{padding:6px 1px}
+#app .layout .cleanup-filters{padding:7px var(--ui-page);gap:3px;border-bottom:1px solid var(--border-subtle)}
+#app .layout .cleanup-panel .notice,#app .layout .cleanup-panel .status-hint,#app .layout .cleanup-panel .confirm,#app .layout .collections .confirm,#app .layout .rescan-confirm,#app .layout .scan-details{
+ color:var(--text-secondary);background:transparent;border:0;border-bottom:1px solid var(--border-subtle);border-radius:0;box-shadow:none;padding:8px var(--ui-page);font-size:12px;margin:0;flex-wrap:wrap;line-height:1.45
+}
+#app .layout .cleanup-panel .error,#app .layout .collections .error{color:var(--danger)}
+#app .layout .trash-panel{padding:12px var(--ui-page);background:transparent;border:0;flex:1}
+#app .layout .trash-list{gap:0}
+#app .layout .trash-list label{min-height:38px;border-bottom:1px solid var(--border-subtle);padding:6px 0}
+/* Consistent compact dialogs, neutral information plane and explicit actions. */
+dialog.cancel-queue-dialog,dialog.update-dialog,.capability-backdrop .capability-dialog{
+ width:min(430px,calc(100vw - 32px));max-height:calc(100vh - 40px);overflow:auto;
+ padding:20px;border:1px solid var(--border);border-radius:12px;background:var(--glass-solid);color:var(--text-primary);box-shadow:var(--shadow)
+}
+dialog.cancel-queue-dialog h2,dialog.update-dialog h2,.capability-backdrop .capability-dialog h2{font-size:17px;line-height:1.35;font-weight:650;letter-spacing:-.2px;margin:0 0 8px}
+dialog.cancel-queue-dialog p,dialog.update-dialog p,.capability-backdrop .capability-dialog p{font-size:13px;line-height:1.5;margin:6px 0 12px}
+dialog .btn,.capability-dialog .btn{min-height:32px;border-radius:7px;padding:6px 12px;box-shadow:none;font-size:12px}
+dialog .cancel-queue-actions,dialog .update-actions,.capability-dialog .dialog-actions{gap:7px;margin-top:16px}
+dialog .update-versions span{background:transparent;border:0;border-bottom:1px solid var(--border);border-radius:0;padding:7px 0}
+dialog::backdrop,.capability-backdrop{background:#0007}
+.photo-context.photo-context{border-radius:8px;backdrop-filter:none;background:var(--glass-solid);box-shadow:var(--shadow)}
+.photo-context button{min-height:30px;padding:5px 9px;border-radius:5px}
+#app .photo-viewer .viewer-bar{background:var(--glass-solid);border-color:var(--border-subtle);height:var(--ui-header)}
+#app .photo-viewer .icon-button{width:32px;height:32px;border-radius:7px}
+#app .photo-viewer .viewer-delete{color:var(--danger)}
+#app .photo-viewer .viewer-stage{background:var(--media-bg)}
+#app .photo-viewer .viewer-info{background:var(--bg-primary)}
+@media(max-width:1050px){
+ #app .layout .archive-head,#app .layout .detail-head,#app .layout .gallery-head{gap:5px;padding-inline:10px}
+ #app .layout .archive-head .archive-search{max-width:130px;width:110px;min-width:80px}
+ #app .layout .archive-head .filters button,#app .layout .segments button{padding-inline:6px}
+ #app .layout .density input,#app .layout .gallery-density input{width:44px}
+}
+@media(max-width:880px){
+ #app .layout .archive-head,#app .layout .gallery-head,#app .layout .detail-head{align-items:center}
+ #app .layout .archive-head .archive-actions{margin-left:auto;max-width:100%;flex-wrap:wrap;justify-content:flex-end}
+ #app .layout .archive-head .archive-search{margin-left:auto}
+ #app .layout .detail-head .filters{margin-left:auto;flex-wrap:wrap}
+ #app .layout .detail-head .filters input{max-width:130px}
+ #app .layout .storage-card.action-card{column-gap:10px}
+ #app .layout .queue-panel .journal-head{align-items:flex-start}
+ #app .layout .queue-panel .filters{flex-wrap:wrap}
+ #app .photo-viewer .viewer-bar{padding-inline:6px;grid-template-columns:auto minmax(0,1fr) auto}
+ #app .photo-viewer .viewer-actions{gap:0}
+ #app .photo-viewer .icon-button{width:28px}
+}
+@media(prefers-reduced-motion:reduce){#app .layout button{transition:none}}
+@media(forced-colors:active){#app .layout .sidebar-item.active,#app .layout .filters button.active,#app .layout .segments button.active{outline:1px solid Highlight}}
+
+#app .layout .scan-details-close svg,#app .layout .dialog-top button svg{width:18px;height:18px;display:block}

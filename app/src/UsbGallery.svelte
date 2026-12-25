@@ -347,11 +347,11 @@
         {:else if scanning}
             <div class="skeleton-grid" aria-label="Загрузка" role="status">{#each Array(24) as _}<div></div>{/each}</div>
         {:else}
-            <div class="gallery-empty"><div class="empty-icon">▧</div><h2>{phase==='error'?'Сканирование остановилось':'Нет доступных объектов'}</h2><p>{phase==='error'?'Можно обновить подключение и повторить сканирование.':'Измените фильтр или убедитесь, что оригиналы находятся на iPhone.'}</p>{#if error}<button class="btn" on:click={()=>start(false)}>Повторить</button>{/if}</div>
+            <div class="gallery-empty"><div class="empty-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8" cy="9" r="1.5"/><path d="m3 17 6-5 4 4 3-3 5 5"/></svg></div><h2>{phase==='error'?'Сканирование остановилось':'Нет доступных объектов'}</h2><p>{phase==='error'?'Можно обновить подключение и повторить сканирование.':'Измените фильтр или убедитесь, что оригиналы находятся на iPhone.'}</p>{#if error}<button class="btn" on:click={()=>start(false)}>Повторить</button>{/if}</div>
         {/if}
         {#if counts&&showScanDetails}
             <section class="scan-details" aria-label="Подробности чтения iPhone">
-                <div class="scan-details-top"><strong>Подробности чтения iPhone</strong><button type="button" class="scan-details-close" aria-label="Закрыть подробности" on:click={()=>showScanDetails=false}>×</button></div>
+                <div class="scan-details-top"><strong>Подробности чтения iPhone</strong><button type="button" class="scan-details-close" aria-label="Закрыть подробности" on:click={()=>showScanDetails=false}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
                 <dl><div><dt>Доступные файлы камеры</dt><dd>{counts.loaded_resources.toLocaleString('ru-RU')}</dd></div><div><dt>Фото / видео (файлы)</dt><dd>{counts.loaded_photos.toLocaleString('ru-RU')} / {counts.loaded_videos.toLocaleString('ru-RU')}</dd></div>
                 {#if counts.visible_db_rows!=null}<div><dt>Видимых записей Apple в папках камеры</dt><dd>{counts.visible_db_rows.toLocaleString('ru-RU')}</dd></div><div><dt>Сопоставлено с оригиналами</dt><dd>{(counts.loaded_primary_db_rows??counts.loaded_items).toLocaleString('ru-RU')}</dd></div>
                 {#if counts.visible_db_missing!=null}<div><dt>Не сопоставлено с доступными файлами</dt><dd>{counts.visible_db_missing.toLocaleString('ru-RU')}</dd></div>{/if}                {#if counts.visible_db_not_listed!=null}<div><dt>Из них нет в USB-списке папок камеры</dt><dd>{counts.visible_db_not_listed.toLocaleString('ru-RU')}</dd></div>{/if}{#if counts.visible_db_listed_not_importable!=null}<div><dt>Из них в списке есть, но не готовы к импорту</dt><dd>{counts.visible_db_listed_not_importable.toLocaleString('ru-RU')}</dd></div>{/if}
@@ -367,7 +367,7 @@
 {#if active && deleteDialog}
     <div class="capability-backdrop">
         <section class="capability-dialog" role="dialog" aria-modal="true" aria-label="Проверка удаления с iPhone">
-            <div class="dialog-top"><h2>Удаление с iPhone</h2><button class="btn" type="button" aria-label="Закрыть" on:click={closeDelete}>×</button></div>
+            <div class="dialog-top"><h2>Удаление с iPhone</h2><button class="btn" type="button" aria-label="Закрыть" on:click={closeDelete}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
             <p>Выбрано {selected.size.toLocaleString('ru-RU')} файлов. Сейчас проверяем только поддержку удаления драйвером Windows. Никакие фотографии не удаляются.</p>
             {#if deleteBusy}<p role="status"><i class="spin"></i> Проверяем возможности устройства…</p>{:else}<strong>{deleteState}</strong><p>{deleteMessage}</p>{/if}
             <p class="warn">Удаление в медиатеке iPhone может также удалить объекты из iCloud. Даже если драйвер поддерживает удаление, требуется проверить точное соответствие объектов и безопасный тест.</p>

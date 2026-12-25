@@ -355,7 +355,7 @@
 
 <div class="collections" class:detail-mode={!overview}>
     {#if overview}
-        <div class="overview-head collections-top"><h2>Коллекции</h2><button class="icon-button" aria-label="Обновить коллекции" title="Обновить" on:click={()=>reload(null)} disabled={busy||loading}>↻</button></div>
+        <div class="overview-head collections-top"><h2>Коллекции</h2><button class="icon-button" aria-label="Обновить коллекции" title="Обновить" on:click={()=>reload(null)} disabled={busy||loading}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 5v5h-5M20 10a8 8 0 1 0 .1 4"/></svg></button></div>
         {#if error}<p class="error" role="alert">{error}</p>{/if}
         {#if loading}<p class="empty">Загрузка коллекций…</p>{:else}
 
@@ -415,9 +415,9 @@
         {#if albumId!==null&&current&&!appleCollection(current)}
             <div class="actions">
             {#if mode==='view' && !renaming && !confirmDelete}
-                <button class="icon-button accent" aria-label="Добавить снимки" title="Добавить снимки" on:click={()=>startMode('add')} disabled={busy||loading}>+</button>
-                <button class="icon-button" aria-label="Убрать из альбома" title="Убрать из альбома" on:click={()=>startMode('remove')} disabled={busy||loading||!members.length}>−</button>
-                <button class="icon-button" aria-label="Переименовать" title="Переименовать" on:click={()=>{renaming=true;renameName=current?.name??'';}} disabled={busy||loading}>✎</button>
+                <button class="icon-button accent" aria-label="Добавить снимки" title="Добавить снимки" on:click={()=>startMode('add')} disabled={busy||loading}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+                <button class="icon-button" aria-label="Убрать из альбома" title="Убрать из альбома" on:click={()=>startMode('remove')} disabled={busy||loading||!members.length}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+                <button class="icon-button" aria-label="Переименовать" title="Переименовать" on:click={()=>{renaming=true;renameName=current?.name??'';}} disabled={busy||loading}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 16 11-11 3 3L8 19H5zM14 7l3 3"/></svg></button>
                 <button class="icon-button" aria-label="Удалить альбом" title="Удалить альбом" on:click={()=>{confirmDelete=true;}} disabled={busy||loading}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg></button>
             {:else if mode==='add'||mode==='remove'}
                 <button class="accent compact-action" on:click={saveSelection} disabled={busy||loading||!selected.size}>{mode==='add'?'Добавить':'Убрать'}</button>
@@ -435,7 +435,7 @@
                 <option value="newest">Новые</option><option value="oldest">Старые</option>
             </select>
         </div>
-        <button class="icon-button" aria-label="Обновить" title="Обновить" on:click={()=>reload()} disabled={busy||loading}>↻</button>
+        <button class="icon-button" aria-label="Обновить" title="Обновить" on:click={()=>reload()} disabled={busy||loading}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 5v5h-5M20 10a8 8 0 1 0 .1 4"/></svg></button>
     </div>
     {#if recentOnly}<span class="sr-only recent-description">последние 30 дней</span>{/if}
     {#if current&&(current.uuid.startsWith("apple-usb:")||appleCollection(current))}<p class="album-note">Состав получен с iPhone. Порядок отображения выбран на ПК.</p>{/if}

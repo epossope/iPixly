@@ -201,7 +201,8 @@ try{
  assert(collectionRecovered>=2&&collectionRecovered<=3);console.log('COLLECTION_PREVIEW_RETRY',collectionRecovered,'video attempts');
  assert(await ev("document.querySelector('.recent-description')?.textContent.includes('последние 30 дней')"));
  const detail=await ev("(()=>{const h=document.querySelector('.detail-head').getBoundingClientRect(),b=document.querySelector('.back-link').getBoundingClientRect(),v=document.querySelector('.collection-feed').getBoundingClientRect();return {header:h.height,back:b.width,feed:v.height,albumBar:!!document.querySelector('.album-bar'),breadcrumb:document.body.innerText.includes('Локальные виртуальные альбомы')}})()");
- assert(detail.header<=45&&detail.back<=28&&detail.feed>600&&!detail.albumBar&&!detail.breadcrumb);console.log('DETAIL',JSON.stringify(detail));
+ console.log("DETAIL geometry", JSON.stringify(detail));
+ assert(detail.header<=45&&detail.back===30&&detail.feed>600&&!detail.albumBar&&!detail.breadcrumb);console.log('DETAIL',JSON.stringify(detail));
  const detailScreenshot=await screenshot('compact-detail');
  await ev("document.querySelector('.back-link').click()");
  await wait("document.querySelector('.album-card')");
