@@ -1,7 +1,7 @@
 <script lang="ts">
     import { createEventDispatcher, onMount, tick } from 'svelte';
     import PhotoContextMenu from './PhotoContextMenu.svelte';
-    import { layoutPhotos, visibleRows, localDate, type PhotoTile, type PhotoLayout } from './photoLayout';
+    import { layoutPhotos, visibleRows, photoGroupLabel, overviewCell, type PhotoGrouping, type PhotoTile, type PhotoLayout } from './photoLayout';
     export let items:PhotoTile[]=[];
     export let thumbs:Record<string,string|null>={};
     export let selected:Set<string>=new Set();
@@ -11,6 +11,7 @@
     export let selectMode=false;
     export let disabled=false;
     export let density=150;
+    export let grouping:PhotoGrouping='day';
     export let groupNote='';
     export let active=true;
     export let contextActions:(id:string)=>{id:string;label:string;disabled?:boolean}[]=()=>[];
@@ -34,24 +35,25 @@
     let geometry:PhotoLayout=layoutPhotos([],width,density);
     // Keep the visible tile anchored if a later DCIM folder contributes a
     // newer capture date. This prevents scroll jumps as results append.
-    function update(items:PhotoTile[],width:number,density:number){
+    function update(items:PhotoTile[],width:number,height:number,density:number,grouping:PhotoGrouping){
         const old=geometry;
-        const next=layoutPhotos(items,width,density);
+        const next=layoutPhotos(items,width,grouping==='day'?density:overviewCell(width,height,density),grouping);
         const generation=++anchorGeneration,oldTop=top;
         const anchor=visibleRows(old,top,Math.max(1,old.cell+32),0).find(r=>r.tiles?.length);
         const anchorId=anchor?.tiles?.[0]?.id;
         geometry=next;
-        if(viewport&&previousItems&&previousItems!==items&&anchorId&&top>24){
+        if(viewport&&previousItems&&(previousItems!==items||old.cell!==next.cell||old.height!==next.height)&&anchorId&&top>24){
             const row=next.rows.find(r=>r.tiles?.some(t=>t.id===anchorId));
             if(row&&anchor&&row.top!==anchor.top){
-                const target=Math.max(0,row.top+(top-anchor.top));
+                const fraction=Math.max(0,Math.min(1,(top-anchor.top)/Math.max(1,old.cell)));
+                const target=Math.max(0,row.top+fraction*next.cell);
                 if(active){void tick().then(()=>{if(viewport&&active&&generation===anchorGeneration&&Math.abs(top-oldTop)<3){viewport.scrollTop=target;top=viewport.scrollTop}})}
                 else top=target;
             }
         }
         previousItems=items;
     }
-    $: update(items,width,density);
+    $: update(items,width,height,density,grouping);
     $: shown=visibleRows(geometry,top,height,Math.min(320,geometry.cell*1.5));
     function sendRange(rows:typeof shown){
         if(!mounted)return;
@@ -96,7 +98,7 @@
     }
 </script>
 <!-- svelte-ignore a11y-no-noninteractive-tabindex a11y-no-noninteractive-element-interactions: scroll region is intentionally keyboard-scrollable and supports explicit Delete for selection -->
-<div class="photo-scroll" bind:this={viewport} on:scroll={onScroll} on:keydown={regionKey} role="region" aria-label="Лента фотографий" tabindex="0">
+<div class="photo-scroll" class:overview={grouping!=='day'} bind:this={viewport} on:scroll={onScroll} on:keydown={regionKey} role="region" aria-label="Лента фотографий" tabindex="0">
     <div class="photo-canvas" style:height={geometry.height+'px'}>
         {#each shown as row (row.key)}
             {#if row.tiles}
@@ -130,7 +132,7 @@
                     {/each}
                 </div>
             {:else}
-                <h3 class="photo-day" style:top={row.top+'px'}><span>{localDate(row.day??'')} {#if groupNote}<small>{groupNote}</small>{/if}</span><small>{row.count??0}</small></h3>
+                <h3 class="photo-day" style:top={row.top+'px'}><span>{photoGroupLabel(row.day??'',grouping)} {#if groupNote}<small>{groupNote}</small>{/if}</span><small>{row.count??0}</small></h3>
             {/if}
         {/each}
     </div>
@@ -172,4 +174,15 @@
 .local-fav:focus-visible{outline:2px solid white;outline-offset:-1px}
 .local-fav:disabled{cursor:default}
 .photo-check.with-favorite{right:auto;left:6px}
+.overview .photo-tile{border-radius:1px}
+.overview .photo-fallback svg{width:14px;height:14px}
+.overview .photo-fallback small{display:none}
+.overview .tile-badge{font-size:0;left:2px;bottom:2px;padding:2px;border-radius:2px}
+.overview .tile-badge::before{content:'▶';font-size:9px}
+.overview .tile-live::before{content:'◎'}
+.overview .tile-heart,.overview .local-fav{width:17px;height:17px;right:1px;top:1px}
+.overview .tile-heart svg,.overview .local-fav svg{width:12px;height:12px}
+.overview .photo-check{width:17px;height:17px;right:2px;top:2px}
+.overview .photo-check.with-favorite{left:2px;right:auto}
+.overview .photo-check svg{width:12px;height:12px}
 </style>

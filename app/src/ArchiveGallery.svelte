@@ -2,7 +2,7 @@
     import { invoke } from '@tauri-apps/api/core';
     import { onDestroy, createEventDispatcher } from 'svelte';
     import VirtualPhotoGrid from './VirtualPhotoGrid.svelte';
-    import { archiveDay, sortArchiveItems, type PhotoTile } from './photoLayout';
+    import { archiveDay, sortArchiveItems, photoGrouping, type PhotoTile } from './photoLayout';
     export let archivePath:string;
     export let section='library';
     export let items:any[]=[];
@@ -12,7 +12,8 @@
     const dispatch=createEventDispatcher();
     let density=152,filter='all',thumbs:Record<string,string|null>={},wanted:string[]=[],busy=false,closed=false;
     let timer:ReturnType<typeof setTimeout>|undefined;
-    const cache=new Map<string,string|null>();const LIMIT=192;
+    const cache=new Map<string,string|null>();const LIMIT=192, OVERVIEW_LIMIT=640;
+    $: grouping=photoGrouping(density);
     const retry=new Map<string,{attempts:number;at:number}>(),directUsed=new Set<string>();
     let byId=new Map<string,any>();
     let selected=new Set<string>(),selectMode=false; export let selectionBusy=false; export let registerBusy=false; export let deleteDisabled=false; export let deleteRevision=0;
@@ -59,7 +60,7 @@
         timer=setTimeout(()=>void pump(),Math.max(delay,earliest-Date.now()));
     }
     function range(ids:string[]){
-        wanted=ids.slice(0,160);
+        wanted=ids.slice(0,grouping==='day'?160:576);
         for(const id of retry.keys())if(!wanted.includes(id))retry.delete(id);
         schedule(20);
     }
@@ -84,7 +85,7 @@
             if(!closed){
                 const active=new Set(wanted);
                 for(const id of wanted)if(cache.has(id)){const v=cache.get(id)??null;cache.delete(id);cache.set(id,v)}
-                while(cache.size>LIMIT){const old=[...cache.keys()].find(k=>!active.has(k))??cache.keys().next().value;if(!old)break;cache.delete(old);directUsed.delete(old)}
+                while(cache.size>(grouping==='day'?LIMIT:OVERVIEW_LIMIT)){const old=[...cache.keys()].find(k=>!active.has(k))??cache.keys().next().value;if(!old)break;cache.delete(old);directUsed.delete(old)}
                 thumbs=Object.fromEntries(cache);schedule();
             }
         }
@@ -124,14 +125,14 @@
                 <button type="button" class="icon-action" title="Выбрать" aria-label="Выбрать фото и видео" on:click={()=>selectMode=true}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12 3 3 5-6"/></svg></button>
             {/if}
             <div class="filters" role="group" aria-label="Тип медиа">{#each [{id:'all',label:'Все'},{id:'photo',label:'Фото'},{id:'video',label:'Видео'},{id:'live',label:'Live'}] as f}<button type="button" class:active={filter===f.id} aria-pressed={filter===f.id} on:click={()=>selectFilter(f.id)}>{f.label}</button>{/each}</div>
-            <div class="density"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 12h16M12 4v16"/></svg><input type="range" min="92" max="220" step="16" bind:value={density} aria-label="Размер миниатюр"/></div>
+            <div class="density"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 12h16M12 4v16"/></svg><input type="range" min="44" max="224" step="12" bind:value={density} aria-label="Размер миниатюр" title={grouping==='year'?'По годам':grouping==='month'?'По месяцам':'По дням'}/></div>
         </div>
     </header>
     {#if browseStatus&&!browseStatus.done}<p class="browse-status" role="status">Загружаем… {browseStatus.found.toLocaleString('ru-RU')}</p>
     {:else if browseStatus?.limited}<p class="browse-status" role="status">{browseStatus.limit_reason==='resident_rows'?'Показаны первые 100 000 файлов. Остальные пока не отображаются.':browseStatus.limit_reason==='worker_unavailable'?'Не удалось начать чтение папки. Повторите выбор архива.':'Сканирование завершено не полностью.'}</p>{/if}
     {#if browseStatus?.done&&browseStatus.unavailable}<p class="browse-status" role="status">Не удалось прочитать: {browseStatus.unavailable.toLocaleString('ru-RU')} объектов. Доступные файлы показаны.</p>{/if}
     {#if tiles.length}
-        {#key filter}<VirtualPhotoGrid items={tiles} {thumbs} {density}  {selected} {selectMode} selectable={selectMode} allowReadonlySelection={true} deleteEnabled={!deleteDisabled} on:deleteSelection={()=>deleteSelected()} disabled={selectionBusy} on:toggle={e=>toggle(e.detail)} on:range={e=>range(e.detail)} on:broken={e=>brokenThumb(e.detail)} on:open={e=>dispatch('open',{item:byId.has(e.detail)?{...byId.get(e.detail),preview:thumbs[e.detail]??null}:null,siblings:tiles.map(t=>({...byId.get(t.id),preview:thumbs[t.id]??null}))})} {contextActions} on:context={e=>contextAction(e.detail)} on:favorite={e=>{const i=byId.get(e.detail);if(i?.asset_id>0)dispatch('favorite',i)}}/>{/key}
+        {#key filter}<VirtualPhotoGrid items={tiles} {thumbs} {density} {grouping} {selected} {selectMode} selectable={selectMode} allowReadonlySelection={true} deleteEnabled={!deleteDisabled} on:deleteSelection={()=>deleteSelected()} disabled={selectionBusy} on:toggle={e=>toggle(e.detail)} on:range={e=>range(e.detail)} on:broken={e=>brokenThumb(e.detail)} on:open={e=>dispatch('open',{item:byId.has(e.detail)?{...byId.get(e.detail),preview:thumbs[e.detail]??null}:null,siblings:tiles.map(t=>({...byId.get(t.id),preview:thumbs[t.id]??null}))})} {contextActions} on:context={e=>contextAction(e.detail)} on:favorite={e=>{const i=byId.get(e.detail);if(i?.asset_id>0)dispatch('favorite',i)}}/>{/key}
     {:else}
         <div class="empty"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8" cy="9" r="1.5"/><path d="m3 17 6-5 4 4 3-3 5 5"/></svg><h2>{browseStatus&&!browseStatus.done?"Загружаем медиатеку…":query||filter!=='all'?"Ничего не найдено":section==='favorites'?"Нет избранных фото":section==='hidden'?"Нет скрытых фото":"Медиатека пуста"}</h2>{#if !browseStatus||browseStatus.done}<p>{query||filter!=='all'?"Попробуйте другой запрос или фильтр.":section==='favorites'?"Отметьте понравившиеся фото сердечком.":section==='hidden'?"Здесь появятся скрытые фото и видео.":"Импортируйте фото и видео или выберите другую папку."}</p>{/if}</div>
     {/if}

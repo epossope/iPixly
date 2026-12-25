@@ -764,7 +764,7 @@
     {#if sidebarCollapsed}
         <button type="button" class="brand-rail-toggle" aria-label="Развернуть панель" title="Развернуть панель" aria-expanded="false" aria-controls="ifoto-navigation" on:click={toggleSidebar}><span class="sidebar-logo"><AppMark/></span></button>
     {:else}
-        <button type="button" class="sidebar-brand brand-name-toggle" aria-label="Свернуть панель" title="Свернуть панель" aria-expanded="true" aria-controls="ifoto-navigation" on:click={toggleSidebar}><span class="brand-wordmark"><img class="wordmark-light" src={logoLight} alt="iPixly"/><img class="wordmark-dark" src={logoDark} alt="iPixly"/></span></button>
+        <button type="button" class="sidebar-brand brand-name-toggle" aria-label="Свернуть панель" title="Свернуть панель" aria-expanded="true" aria-controls="ifoto-navigation" on:click={toggleSidebar}><span class="sidebar-logo"><AppMark/></span><span class="brand-wordmark"><img class="wordmark-light" src={logoLight} alt="iPixly"/><img class="wordmark-dark" src={logoDark} alt="iPixly"/></span></button>
     {/if}
 </div>
 {#if queueVisible}<QueuePanel compact summary={queueSummary} runtime={progress} {preparation} rate={queueRate} toggleAction={queueAction} toggleBusy={resumeBusy} toggleDisabled={queueSyncPending||!config?.archive||!!preparation?.active} controlError={queueControlError} {cancelAvailable} {cancelDisabled} {cancelBusy} {cancelReason} on:cancel={requestCancelQueue} on:toggle={e=>togglePause(e.detail)} on:open={()=>{section='queue';void pollImport()}}/>{/if}

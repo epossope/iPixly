@@ -4,17 +4,39 @@ export type PhotoTile = {
 };
 export type PhotoRow = { key:string; top:number; height:number; day?:string; count?:number; tiles?:PhotoTile[] };
 export type PhotoLayout = { rows:PhotoRow[]; height:number; columns:number; cell:number; gap:number };
-export function layoutPhotos(items:PhotoTile[],width:number,preferred:number):PhotoLayout {
-    const gap=5;
+export type PhotoGrouping='day'|'month'|'year';
+export function photoGrouping(density:number):PhotoGrouping{return density<=68?'year':density<=104?'month':'day'}
+function groupKey(day:string,grouping:PhotoGrouping):string{
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(day))return '';
+    return grouping==='year'?day.slice(0,4):grouping==='month'?day.slice(0,7):day;
+}
+export function photoGroupLabel(key:string,grouping:PhotoGrouping):string{
+    if(grouping==='year')return /^\d{4}$/.test(key)?key:'Дата неизвестна';
+    if(grouping==='month'){
+        if(!/^\d{4}-\d{2}$/.test(key))return 'Дата неизвестна';
+        const d=new Date(key+'-01T12:00:00');
+        if(!Number.isFinite(d.getTime()))return 'Дата неизвестна';
+        const label=d.toLocaleDateString('ru-RU',{month:'long',year:'numeric'});
+        return label.charAt(0).toUpperCase()+label.slice(1);
+    }
+    return localDate(key);
+}
+/** Keep large overview viewports bounded while leaving the normal grid unchanged. */
+export function overviewCell(width:number,height:number,preferred:number):number{
+    return Math.max(preferred,Math.ceil(Math.sqrt(Math.max(100,width)*(Math.max(100,height)+200)/450)));
+}
+export function layoutPhotos(items:PhotoTile[],width:number,preferred:number,grouping:PhotoGrouping='day'):PhotoLayout {
+    const compact=grouping!=='day';
+    const gap=compact?2:5;
     const usable=Math.max(100,width);
-    const columns=Math.max(1,Math.floor((usable+gap)/(Math.max(80,preferred)+gap)));
-    const cell=Math.max(50,(usable-gap*(columns-1))/columns);
+    const columns=Math.max(1,Math.floor((usable+gap)/(Math.max(compact?44:80,preferred)+gap)));
+    const cell=Math.max(compact?44:50,(usable-gap*(columns-1))/columns);
     const rows:PhotoRow[]=[];
     let top=0;
     for(let i=0;i<items.length;) {
-        const day=items[i].day;
+        const day=groupKey(items[i].day,grouping);
         let end=i+1;
-        while(end<items.length&&items[end].day===day) end++;
+        while(end<items.length&&groupKey(items[end].day,grouping)===day) end++;
         rows.push({key:'h:'+day+':'+items[i].id,day,count:end-i,top,height:32});
         top+=32;
         for(let j=i;j<end;j+=columns) {
@@ -22,7 +44,7 @@ export function layoutPhotos(items:PhotoTile[],width:number,preferred:number):Ph
             rows.push({key:'r:'+tiles[0].id,tiles,top,height:cell+gap});
             top+=cell+gap;
         }
-        top+=8;
+        top+=compact?5:8;
         i=end;
     }
     return {rows,height:top,columns,cell,gap};
