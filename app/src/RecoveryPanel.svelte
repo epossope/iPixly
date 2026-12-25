@@ -34,22 +34,22 @@
     <h2>Обновление медиатеки</h2>
     <div class="card">
         <h3>Обновить список файлов</h3>
-        <p>Показать всё в выбранной папке. Без копирования и проверки SHA-256.</p>
+        <p>Обновить список фото и видео в выбранной папке.</p>
         <button type="button" class="repair-button" on:click={browse} disabled={!!scanning}>
             {scanning==='browse'?'Обновляем…':'Обновить медиатеку'}
         </button>
     </div>
     <div class="card">
         <h3>Восстановить каталог</h3>
-        <p>Нужно только после потери каталога. Знакомые файлы сравниваются по пути и размеру; SHA-256 вычисляется для новых оригиналов из папки imported. Файлы не перемещаются и не удаляются.</p>
+        <p>Если каталог повреждён или потерян. Оригиналы останутся на месте.</p>
         <button type="button" class="btn" on:click={()=>recover(false)} disabled={!!scanning}>
             {scanning==='recover'?'Восстанавливаем каталог…':'Быстрое восстановление…'}
         </button>
         <details>
             <summary>Расширенная проверка</summary>
-            <p>Полная сверка SHA-256 всех импортированных оригиналов. Может занять много времени; для обычного просмотра не нужна. Не восстанавливает утраченные альбомы и избранное.</p>
+            <p>Проверка целостности всех импортированных оригиналов (SHA-256). Может занять много времени. Утраченные альбомы и избранное не восстановятся.</p>
             <button type="button" class="btn" on:click={()=>recover(true)} disabled={!!scanning}>
-                {scanning==='full'?'Проверяем оригиналы…':'Полная проверка SHA-256…'}
+                {scanning==='full'?'Проверяем оригиналы…':'Проверить оригиналы…'}
             </button>
         </details>
     </div>
@@ -61,7 +61,8 @@
         <div class="report" role="status">
             <strong>{report.imported_missing ? "Импортированных оригиналов нет" : "Каталог обработан"}</strong>
             {#if report.imported_missing}<p>Обычные фото из выбранной папки всё равно видны в медиатеке.</p>{:else}
-                <dl>
+                <p>Найдено: {report.scanned} · добавлено: {report.indexed}</p>
+                <details><summary>Подробности проверки</summary><dl>
                     <dt>Найдено медиафайлов</dt><dd>{report.scanned}</dd>
                     {#if !report.full_verify}<dt>Совпали по пути и размеру (без SHA)</dt><dd>{report.quick_matched}</dd>{/if}
                     <dt>Обработано с SHA-256</dt><dd>{report.hashed}</dd>
@@ -71,7 +72,7 @@
                     <dt>Конфликты каталога</dt><dd>{report.conflicts}</dd>
                     <dt>Небезопасные пути пропущены</dt><dd>{report.skipped_unsafe}</dd>
                     <dt>Недоступные файлы</dt><dd>{report.unreadable}</dd>
-                </dl>
+                </dl></details>
                 {#if report.conflicts || report.unreadable || report.skipped_unsafe}<p>Не все файлы удалось обработать. Оригиналы и существующие записи не изменялись.</p>{/if}
             {/if}
         </div>

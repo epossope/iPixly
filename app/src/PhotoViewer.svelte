@@ -286,7 +286,7 @@
                 <NativeVideoPane registerStop={registerNativeStop} media={nativeMedia} on:stop={e=>stopNative(e.detail)}/>
             {/key}
         {:else if nativeSuspended}
-            <div class="viewer-empty"><button class="resume-native compact-play" on:click={resumeNative}>▶ Продолжить</button></div>
+            <div class="viewer-empty"><button class="resume-native compact-play" on:click={resumeNative}>Продолжить</button></div>
         {:else if autoLiveFailed}
             {#if poster||image}{#key photoIdentity}<div class="photo-canvas" style:width={canvasWidth+'px'} style:height={canvasHeight+'px'}><img src={poster??image??''} alt={name} draggable="false" on:load={loadedPhoto} style:width={photoWidth?photoWidth*photoScale+'px':undefined} style:height={photoHeight?photoHeight*photoScale+'px':undefined} style:transform={'translate(-50%, -50%) rotate('+rotation+'deg)'}/></div>{/key}{:else}<div class="viewer-empty"><p>Видео недоступно. Оригинал сохранён.</p></div>{/if}
         {:else if nativeMedia&&nativeAvailable===null&&!autoLiveTrial}
@@ -301,7 +301,7 @@
             <div class="viewer-empty"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m3 17 6-5 4 3-3 5"/></svg><p>{busy?'Загружаем файл…':'Предпросмотр недоступен'}</p></div>
         {/if}
         {#if !busy&&!video&&!nativeMode&&image&&/\.(heic|heif|avif)$/i.test(name)&&quality==='Предпросмотр'}
-            <div class="viewer-quality">Предпросмотр HEIF · исходное разрешение не гарантируется. Оригинал не изменён.</div>
+            <div class="viewer-quality">Предпросмотр · оригинал сохранён</div>
         {/if}
         {#if busy&&!nativeMode&&!autoLiveFailed}<div class="viewer-loading" role="status"><i></i> Подготовка…</div>{/if}
     </main>
@@ -324,17 +324,17 @@
             {#if nativeMedia&&decoderBootstrap==='downloading'}<span role="status" class="viewer-message">Подготавливаем воспроизведение видео…</span>{/if}
             {#if retryImage}<button type="button" class="compact-play" on:click={()=>dispatch('retry')}>Повторить</button>{/if}
             {#if autoLiveFailed&&autoFallbackPending}<span class="viewer-message" role="status">Готовим воспроизведение Live Photo…</span>{/if}
-            {#if autoLiveFailed&&nativeMedia&&nativeAvailable===true&&!nativeSuspended&&!autoFallbackPending}<button type="button" class="embedded-play compact-play" on:click={resumeNative}>▶ Воспроизвести</button>{/if}
-            {#if autoLiveFailed&&nativeAvailable===false&&!busy}<button type="button" class="compact-play" on:click={()=>{autoLiveFailed=false;autoLiveTrial=false;dispatch('mediaerror')}}>Воспроизвести совместимое видео</button>{/if}
-            {#if externalPlayback&&nativeAvailable===true}<button type="button" class="compact-play" on:click={resumeNative}>Повторить встроенное воспроизведение</button>{/if}
-            {#if externalPlayback}<button type="button" class="compact-play" on:click={()=>dispatch('external')}>Открыть во внешнем плеере</button>{/if}
+            {#if autoLiveFailed&&nativeMedia&&nativeAvailable===true&&!nativeSuspended&&!autoFallbackPending}<button type="button" class="embedded-play compact-play" on:click={resumeNative}>Воспроизвести</button>{/if}
+            {#if autoLiveFailed&&nativeAvailable===false&&!busy}<button type="button" class="compact-play" on:click={()=>{autoLiveFailed=false;autoLiveTrial=false;dispatch('mediaerror')}}>Воспроизвести</button>{/if}
+            {#if externalPlayback&&nativeAvailable===true}<button type="button" class="compact-play" on:click={resumeNative}>Повторить</button>{/if}
+            {#if externalPlayback}<button type="button" class="compact-play" on:click={()=>dispatch('external')}>Другой плеер</button>{/if}
             {#if nativeMedia&&decoderMissingConfirmed&&nativeAvailable===false&&!decoderPreparing}
                 <div class="decoder-install" aria-label="Необязательный видеодекодер">
-                    <button type="button" class="compact-play decoder-action" disabled={decoderBusy} aria-busy={decoderBusy} on:click={()=>provisionDecoder(false)}>{decoderBusy?'Установка…':'Установить видеодекодер'}</button>
+                    <button type="button" class="compact-play decoder-action" disabled={decoderBusy} aria-busy={decoderBusy} on:click={()=>provisionDecoder(false)}>{decoderBusy?'Установка…':'Настроить видео'}</button>
                     <button type="button" class="decoder-manual" disabled={decoderBusy} aria-expanded={decoderManual} on:click={()=>decoderManual=!decoderManual}>Из ZIP</button>
                     {#if decoderNotice}<span class="viewer-message" role="status">{decoderNotice}</span>{/if}
                     {#if decoderManual}
-                        <div class="decoder-zip"><small>Скачайте официальный ZIP libmpv в браузере и выберите архив:</small>
+                        <div class="decoder-zip"><small>Скачайте официальный ZIP и выберите архив:</small>
                             <input type="text" aria-label="Официальная ссылка на ZIP декодера" value={decoderZipUrl} readonly on:focus={e=>e.currentTarget.select()}/>
                             <button type="button" class="compact-play" disabled={decoderBusy} on:click={()=>provisionDecoder(true)}>Выбрать ZIP…</button>
                         </div>

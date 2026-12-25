@@ -113,7 +113,7 @@
 <div class="archive-gallery">
     <header class="archive-head">
         <div class="archive-title"><h1>{section==='favorites'?'Избранное':section==='hidden'?'Скрытые':'Медиатека'}</h1><span class="archive-count">{selectMode?selected.size+' выбрано':tiles.length.toLocaleString('ru-RU')}</span></div>
-        <input class="archive-search search-input" type="search" placeholder="Имя, дата, тип" aria-label="Поиск по имени, дате и типу файла" bind:value={query} on:input={()=>dispatch('search')}/>
+        <input class="archive-search search-input" type="search" placeholder="Поиск" aria-label="Поиск по имени, дате и типу файла" bind:value={query} on:input={()=>dispatch('search')}/>
         {#if section==='library'}<button type="button" class="cleanup-action" title="Очистка медиатеки" aria-label="Очистка медиатеки" on:click={()=>dispatch('cleanup')}><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h16M9 8V5h6v3M6 8l1 12h10l1-12M10 12v5M14 12v5"/></svg>Очистка</button>{/if}
         <div class="archive-actions">
             {#if selectMode}
@@ -127,11 +127,11 @@
             <div class="density"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 12h16M12 4v16"/></svg><input type="range" min="92" max="220" step="16" bind:value={density} aria-label="Размер миниатюр"/></div>
         </div>
     </header>
-    {#if browseStatus&&!browseStatus.done}<p class="browse-status" role="status">Читаем папку… {browseStatus.found.toLocaleString('ru-RU')} найдено</p>{:else if browseStatus?.limited}<p class="browse-status">Показана найденная часть папки. Для более подробного просмотра выберите вложенную папку.</p>{/if}
+    {#if browseStatus&&!browseStatus.done}<p class="browse-status" role="status">Загружаем… {browseStatus.found.toLocaleString('ru-RU')}</p>{:else if browseStatus?.limited}<p class="browse-status">Показана часть файлов. Откройте более узкую папку.</p>{/if}
     {#if tiles.length}
         {#key filter}<VirtualPhotoGrid items={tiles} {thumbs} {density}  {selected} {selectMode} selectable={selectMode} allowReadonlySelection={true} deleteEnabled={!deleteDisabled} on:deleteSelection={()=>deleteSelected()} disabled={selectionBusy} on:toggle={e=>toggle(e.detail)} on:range={e=>range(e.detail)} on:broken={e=>brokenThumb(e.detail)} on:open={e=>dispatch('open',{item:byId.has(e.detail)?{...byId.get(e.detail),preview:thumbs[e.detail]??null}:null,siblings:tiles.map(t=>({...byId.get(t.id),preview:thumbs[t.id]??null}))})} {contextActions} on:context={e=>contextAction(e.detail)} on:favorite={e=>{const i=byId.get(e.detail);if(i?.asset_id>0)dispatch('favorite',i)}}/>{/key}
     {:else}
-        <div class="empty"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8" cy="9" r="1.5"/><path d="m3 17 6-5 4 4 3-3 5 5"/></svg><h2>{browseStatus&&!browseStatus.done?"Ищем фото и видео…":"Пока нет объектов"}</h2><p>Выберите другой фильтр или импортируйте фото и видео в архив.</p></div>
+        <div class="empty"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8" cy="9" r="1.5"/><path d="m3 17 6-5 4 4 3-3 5 5"/></svg><h2>{browseStatus&&!browseStatus.done?"Загружаем медиатеку…":query||filter!=='all'?"Ничего не найдено":section==='favorites'?"Нет избранных фото":section==='hidden'?"Нет скрытых фото":"Медиатека пуста"}</h2>{#if !browseStatus||browseStatus.done}<p>{query||filter!=='all'?"Попробуйте другой запрос или фильтр.":section==='favorites'?"Отметьте понравившиеся фото сердечком.":section==='hidden'?"Здесь появятся скрытые фото и видео.":"Импортируйте фото и видео или выберите другую папку."}</p>{/if}</div>
     {/if}
 </div>
 <style>

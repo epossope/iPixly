@@ -174,7 +174,7 @@ try{
  await wait("[...document.querySelectorAll('.album-card')].some(x=>x.innerText.includes('Поездка'))");
  await ev("[...document.querySelectorAll('.album-card')].find(x=>x.innerText.includes('Поездка')).click()");
  await wait("document.querySelector('.collection-feed .photo-open')");
- assert(await ev("document.body.innerText.includes('Порядок отображения выбран на ПК')"));
+ assert(await ev("document.body.innerText.includes('С iPhone · сортировка на ПК')"));
  await ev("document.querySelector('.back-link').click()");
  await wait("[...document.querySelectorAll('.album-card')].some(x=>x.innerText.includes('Поездка'))");
  await ev("[...document.querySelectorAll('button')].find(x=>x.innerText.includes('Назад по папкам')).click()");
@@ -210,7 +210,7 @@ try{
  await wait("document.querySelector('[aria-label=\"Добавить снимки\"]')");
  assert(await ev("document.querySelector('[aria-label=\"Удалить альбом\"]')&&document.querySelector('[aria-label=\"Переименовать\"]')"));
  await ev("document.querySelector('[aria-label=\"Удалить альбом\"]').click()");
- await wait("document.querySelector('.confirm')?.innerText.includes('Снимки останутся')");
+ await wait("document.querySelector('.confirm')?.innerText.includes('Фото и видео останутся')");
  await ev("[...document.querySelectorAll('.confirm button')].find(x=>x.innerText==='Отмена').click()");
  await wait("!document.querySelector('.confirm')");
  await ev("[...document.querySelectorAll('.sidebar-item')].find(x=>x.innerText.trim()==='Медиатека').click()");

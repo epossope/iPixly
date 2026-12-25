@@ -173,14 +173,14 @@
         </div>
         {#if details}<div class="notice">Проверено хэшей: {number(progress.hashed)} · качество оценено: {number(progress.decoded)} · файлы недоступны: {number(progress.skipped)} · качество не оценено: {number(progress.decode_skipped)}{#if progress.low_texture!==undefined} · однотонные/без оценки: {number(progress.low_texture)}{/if}{#if progress.not_examined!==undefined} · не проверено: {number(progress.not_examined)}{/if}{#if progress.dimensions_unknown!==undefined} · разрешение неизвестно: {number(progress.dimensions_unknown)}{/if}. {#if progress.limited||progress.cancelled}Результаты частичные.{/if} Отсутствие кандидата не гарантирует качество снимка.</div>{/if}
     {/if}
-    {#if importActive||progress&&(progress.limited||progress.cancelled||progress.skipped>0||progress.decode_skipped>0||(progress.low_texture??0)>0||(progress.not_examined??0)>0)}<div class="status-hint">{#if progress&&(progress.limited||progress.cancelled||progress.skipped>0||progress.decode_skipped>0||(progress.low_texture??0)>0||(progress.not_examined??0)>0)}Частичный анализ. {/if}{#if importActive}Перемещение и восстановление доступны после завершения очереди и приёма Wi-Fi.{:else if progress?.cancelled}Найденные файлы доступны для проверки и выбора.{/if}</div>{/if}
+    {#if importActive||progress&&(progress.limited||progress.cancelled||progress.skipped>0||progress.decode_skipped>0||(progress.low_texture??0)>0||(progress.not_examined??0)>0)}<div class="status-hint">{#if progress&&(progress.limited||progress.cancelled||progress.skipped>0||progress.decode_skipped>0||(progress.low_texture??0)>0||(progress.not_examined??0)>0)}Частичный анализ. {/if}{#if importActive}Завершите импорт или приём по Wi-Fi, чтобы удалить или восстановить файлы.{:else if progress?.cancelled}Найденные фото можно выбрать.{/if}</div>{/if}
     {#if removalNotice}<div class="notice" role="status">{removalNotice}</div>{/if}
     {#if error}<div class="notice error" role="alert">{error}</div>{/if}
-    {#if confirming}<div class="notice confirm" role="alert">Переместить выбранные {selected.size} файлов в корзину iPixly? Можно восстановить. Место на диске пока не освобождается. <button class="subtle" type="button" on:click={()=>confirming=false}>Отмена</button><button type="button" class="danger-action" disabled={!canRemove} on:click={removeSelected}>Подтвердить</button></div>{/if}
+    {#if confirming}<div class="notice confirm" role="alert">Переместить {selected.size} файлов в корзину? Их можно восстановить. <button class="subtle" type="button" on:click={()=>confirming=false}>Отмена</button><button type="button" class="danger-action" disabled={!canRemove} on:click={removeSelected}>Подтвердить</button></div>{/if}
     {/if}
     {#if trashOpen}
         <div class="trash-panel">
-            <div class="trash-head"><span>Файлы остаются на диске до окончательного удаления.</span>{#if importActive||busy}<span>Для восстановления завершите очередь и анализ.</span>{/if}</div>
+            <div class="trash-head"><span>Освободите место окончательным удалением.</span>{#if importActive||busy}<span>Для восстановления завершите очередь и анализ.</span>{/if}</div>
             {#if removalNotice}<div class="notice">{removalNotice}</div>{/if}
             {#if error}<div class="notice error" role="alert">{error}</div>{/if}
             {#if trashConfirm}<div class="notice confirm">Вернуть {trashSelection.size} файлов на прежние места? <button type="button" class="subtle" on:click={()=>trashConfirm=false}>Отмена</button><button type="button" class="primary" disabled={importActive||busy||trashBusy} on:click={restoreSelected}>Подтвердить</button></div>{/if}
@@ -210,13 +210,13 @@
                             {:else}<div class="placeholder"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="m4 17 5-5 4 4 3-3 4 4"/></svg><small>{thumbs[identity(r)]===null?((thumbRetry.get(identity(r))?.attempts??0)>=4?'Нет превью':'Загрузка…'):''}</small></div>{/if}
                         </button>
                         <button class="check" type="button" aria-label={'Выбрать '+r.rel_path.split('/').pop()} aria-pressed={selected.has(identity(r))} disabled={!reviewable||deleting} on:click={()=>toggle(r)}>{selected.has(identity(r))?'✓':''}</button>
-                        <div class="card-info"><strong title={r.rel_path}>{r.rel_path.split('/').pop()}</strong><small title={reasonText(r)}>{labels[r.reason]} · {size(r.size)}</small>{#if r.group&&r.reason==='duplicate'}<small title={r.group}>Группа {r.group.slice(0,8)}</small>{/if}</div>
+                        <div class="card-info"><strong title={r.rel_path}>{r.rel_path.split('/').pop()}</strong><small title={reasonText(r)}>{labels[r.reason]} · {size(r.size)}</small></div>
                     </article>
                 {/each}
             </div>
             {#if displayed.length<visible.length}<button class="more" on:click={()=>page++}>Показать ещё ({number(visible.length-displayed.length)})</button>{/if}
         {:else}
-            <div class="empty"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M4 8h16M9 8V5h6v3M6 8l1 12h10l1-12M10 12v5M14 12v5"/></svg><strong>{progress?.done?'В этой категории ничего не найдено':'Проверка медиатеки'}</strong><span>{progress?.done?'Выберите другую категорию или повторите анализ.':'Найдите точные копии и возможные неудачные снимки.'}</span><small>Ничего не удаляется автоматически.</small></div>
+            <div class="empty"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M4 8h16M9 8V5h6v3M6 8l1 12h10l1-12M10 12v5M14 12v5"/></svg><strong>{progress?.done?'В этой категории ничего не найдено':'Проверка медиатеки'}</strong><span>{progress?.done?'Выберите другую категорию или повторите анализ.':'Найдите дубликаты и неудачные снимки.'}</span><small>Ничего не удаляется автоматически.</small></div>
         {/if}
         {#if selected.size>0&&selectedBytes>512*1024*1024}<div class="notice">Уменьшите выбор до 512 МБ.</div>{/if}
     {#if selected.size&&!deletionEnabled}<div class="notice">Выбор доступен для просмотра. Удаление в этой версии пока не подключено.</div>{/if}

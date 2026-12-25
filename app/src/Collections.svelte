@@ -388,10 +388,10 @@
                 {/each}</div>
             {/each}
             {#if locationCount>0}
-                <h3 class="section-heading source-group-heading">Места <small>Координаты iPhone</small></h3>
+                <h3 class="section-heading source-group-heading">Места </h3>
                 <div class="album-grid source-group">
                     <button class="album-card" aria-label={"Фото с координатами iPhone · "+locationCount} title="Координаты сохранённых фото, без определения названий мест" on:click={()=>openCategory('locations','Места · координаты iPhone')}>
-                        <div class="album-art" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M19 10c0 5-7 10-7 10S5 15 5 10a7 7 0 1 1 14 0Z"/><circle cx="12" cy="10" r="2.2"/></svg></div><strong>С координатами</strong><small class="album-origin">{locationCount} объектов</small>
+                        <div class="album-art" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M19 10c0 5-7 10-7 10S5 15 5 10a7 7 0 1 1 14 0Z"/><circle cx="12" cy="10" r="2.2"/></svg></div><strong>Фото с геометками</strong><small class="album-origin">{locationCount} объектов</small>
                     </button>
                 </div>
             {/if}
@@ -438,10 +438,10 @@
         <button class="icon-button" aria-label="Обновить" title="Обновить" on:click={()=>reload()} disabled={busy||loading}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 5v5h-5M20 10a8 8 0 1 0 .1 4"/></svg></button>
     </div>
     {#if recentOnly}<span class="sr-only recent-description">последние 30 дней</span>{/if}
-    {#if current&&(current.uuid.startsWith("apple-usb:")||appleCollection(current))}<p class="album-note">Состав получен с iPhone. Порядок отображения выбран на ПК.</p>{/if}
-    {#if sourceMediaFilter}<p class="album-note">Тип фотографии или видео сохранён в метаданных iPhone. Порядок отображения выбран на ПК.</p>{/if}
-    {#if locationOnly}<p class="album-note">Координаты из метаданных iPhone. Названия мест и подборки Apple не определяются. Наведите на снимок, чтобы увидеть широту и долготу.</p>{/if}
-    {#if typeFilter==="raw"}<p>RAW — исходные файлы камеры. Их можно хранить без преобразования.</p>{/if}
+    {#if current&&(current.uuid.startsWith("apple-usb:")||appleCollection(current))}<p class="album-note">С iPhone · сортировка на ПК</p>{/if}
+    {#if sourceMediaFilter}<p class="album-note">С iPhone · сортировка на ПК</p>{/if}
+    {#if locationOnly}<p class="album-note">Фото с геометками · без названий мест</p>{/if}
+
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     {#if notice}<p class="success" role="status">{notice}</p>{/if}
     {#if renaming}
@@ -453,14 +453,14 @@
     {/if}
     {#if confirmDelete}
         <div class="confirm">
-            <p>Удалить только альбом «{current?.name}» и его связи? Снимки останутся в медиатеке и на диске.</p>
-            <button on:click={removeAlbum} disabled={busy}>Удалить альбом, не файлы</button>
+            <p>Удалить альбом «{current?.name}»? Фото и видео останутся в медиатеке.</p>
+            <button on:click={removeAlbum} disabled={busy}>Удалить альбом</button>
             <button on:click={()=>confirmDelete=false} disabled={busy}>Отмена</button>
         </div>
     {/if}
     {#if loading}<p class="empty">Загрузка коллекций…</p>
     {:else if filtered.length===0}
-        <p class="empty">{mode==='add'?'Нет доступных снимков для добавления.':albumId!==null?'В альбоме нет снимков по выбранным фильтрам.':'Нет снимков по выбранным фильтрам.'}</p>
+        <p class="empty">{mode==='add'?'Нет доступных снимков для добавления.':albumId!==null?'Нет подходящих снимков.':'Нет подходящих снимков.'}</p>
     {:else}
         <div class="collection-feed">
             <VirtualPhotoGrid items={tiles} {thumbs} selected={selectedIds} selectable={mode!=='view'} selectMode={mode!=='view'} allowReadonlySelection={mode==='delete'} deleteEnabled={!deleteDisabled&&(mode==='view'||mode==='delete')} {contextActions} on:context={e=>contextAction(e.detail)} on:deleteSelection={()=>deleteSelected()} disabled={busy} groupNote={recentOnly?"добавлено":""} on:range={e=>range(e.detail)} on:broken={e=>{thumbRetry.delete(e.detail);thumbCache.set(e.detail,null);thumbs=Object.fromEntries(thumbCache)}} on:open={e=>selectTile(e.detail)} on:toggle={e=>selectTile(e.detail)} on:favorite={e=>favoriteTile(e.detail)}/>
