@@ -9,6 +9,10 @@ const OPEN:&str="ipixly.tray.open";
 const TOGGLE:&str="ipixly.tray.toggle";
 const CLOSE:&str="ipixly.tray.close";
 static ACTION:AtomicBool=AtomicBool::new(false);
+static READY:AtomicBool=AtomicBool::new(false);
+pub(crate) fn can_hide(app:&AppHandle)->bool{
+    READY.load(Ordering::Acquire)&&app.tray_by_id("ipixly-tray").is_some()
+}
 struct Action;
 impl Action {fn enter()->Option<Self>{ACTION.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).ok().map(|_|Self)}}
 impl Drop for Action {fn drop(&mut self){ACTION.store(false,Ordering::Release)}}
@@ -43,7 +47,7 @@ fn snapshot(app:&AppHandle)->Option<Display>{
         Some(display(Some(&summary),paused,w.resetting.load(Ordering::Acquire),wifi))
     }else{Some(display(None,false,false,wifi))}
 }
-fn open(app:&AppHandle){if let Some(w)=app.get_webview_window("main"){let _=w.unminimize();let _=w.show();let _=w.set_focus();}}
+pub(crate) fn open(app:&AppHandle){if let Some(w)=app.get_webview_window("main"){let _=w.unminimize();let _=w.show();let _=w.set_focus();}}
 fn inform(app:&AppHandle,message:impl Into<String>){open(app);app.dialog().message(message.into()).title("iPixly").show(|_|{});}
 fn toggle(app:&AppHandle)->Result<(),String>{
     // Re-read the current worker on the actual menu action, never trust text.
@@ -64,6 +68,25 @@ fn toggle(app:&AppHandle)->Result<(),String>{
         }
     }else{crate::commands::pause_queue(state)?;}
     Ok(())
+}
+// Explicit exit bypasses CloseRequested (which is deliberately hide-to-tray).
+// Only call after the existing durable queue and Apple autoimport gates settle.
+// Stop the native child HWND on the UI thread, not the blocking queue worker.
+fn request_exit(app:&AppHandle)->Result<(),String>{
+    app.state::<crate::apple_auto::AutoState>().stop();
+    let exit_app=app.clone();
+    app.run_on_main_thread(move||{
+        crate::native_player_commands::stop_all_on_main();
+        exit_app.exit(0);
+    }).map_err(|_|"Не удалось завершить iPixly; очередь сохранена.".into())
+}
+pub(crate) fn request_close(app:&AppHandle){
+    let Some(action)=Action::enter() else{return};
+    let app=app.clone();
+    tauri::async_runtime::spawn_blocking(move||{
+        let _action=action;
+        if let Err(e)=close_safely(&app){inform(&app,e);}
+    });
 }
 fn close_safely(app:&AppHandle)->Result<(),String>{
     let auto=app.state::<crate::apple_auto::AutoState>();let _auto=auto.inhibit_close()?;
@@ -94,14 +117,12 @@ fn close_safely(app:&AppHandle)->Result<(),String>{
                         // A concurrent resume from the visible UI cannot start
                         // a new lease after this final archive/gate check.
                         w.pause();if a.jobs.folder_pending().map_err(|_|"Очередь недоступна")?>0{a.jobs.park_folder().map_err(|_|"Очередь недоступна")?;}
-                        app.get_webview_window("main").ok_or("Окно недоступно")?.close().map_err(|_|"Не удалось закрыть окно")?;
                         w.stop.store(true,Ordering::Release);w.wake();
-                        return Ok(())
+                        return request_exit(app)
                     }
                 }
             }else{
-                app.get_webview_window("main").ok_or("Окно недоступно")?.close().map_err(|_|"Не удалось закрыть окно")?;
-                return Ok(())
+                return request_exit(app)
             }
         }
         if Instant::now()>=deadline{return Err("Очередь поставлена на паузу. Дождитесь завершения текущего файла и закройте приложение ещё раз.".into())}
@@ -109,6 +130,7 @@ fn close_safely(app:&AppHandle)->Result<(),String>{
     }
 }
 pub fn setup(app:&AppHandle)->tauri::Result<()>{
+    READY.store(false,Ordering::Release);
     let Some(tray)=app.tray_by_id("ipixly-tray") else{return Ok(())};
     let item_open=MenuItem::with_id(app,OPEN,"Развернуть",true,None::<&str>)?;
     let item_toggle=MenuItem::with_id(app,TOGGLE,"Пауза",false,None::<&str>)?;
@@ -119,15 +141,17 @@ pub fn setup(app:&AppHandle)->tauri::Result<()>{
     tray.on_menu_event(|app,event|{
         let id=event.id().as_ref();
         if id==OPEN{open(app);return}
-        if id!=TOGGLE&&id!=CLOSE{return}
+        if id==CLOSE{request_close(app);return}
+        if id!=TOGGLE{return}
         let Some(action)=Action::enter() else{return};
-        let close=id==CLOSE;let app=app.clone();
+        let app=app.clone();
         tauri::async_runtime::spawn_blocking(move||{
             let _action=action;
-            let result=if close{close_safely(&app)}else{toggle(&app)};
+            let result=toggle(&app);
             if let Err(e)=result{inform(&app,e);}
         });
     });
+    READY.store(true,Ordering::Release);
     let app=app.clone();
     std::thread::spawn(move||{
         let mut last:Option<Display>=None;

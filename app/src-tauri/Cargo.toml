@@ -1,7 +1,7 @@
 [package]
 name = "ifoto-app"
 default-run = "ipixly"
-version = "0.3.3"
+version = "0.3.4"
 description = "iPixly Tauri app — Windows media archive for iPhone"
 edition = "2024"
 license = "MIT"

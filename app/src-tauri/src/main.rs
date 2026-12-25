@@ -104,14 +104,29 @@ fn main() {
         })
 
         .on_window_event(|window,event| {
-            if window.label()=="main"&&matches!(event,tauri::WindowEvent::Destroyed){window.state::<apple_auto::AutoState>().stop();}
-            if window.label()=="main" && (matches!(event,tauri::WindowEvent::CloseRequested{..}|tauri::WindowEvent::Destroyed) || window.is_minimized().unwrap_or(false)) {
+            if window.label()!="main"{return}
+            if let tauri::WindowEvent::CloseRequested{api,..}=event {
+                // X / Alt+F4 / custom titlebar close all retain the current
+                // archive worker and autoimport. Never hide without a usable
+                // tray; on setup failure, request the same guarded full exit.
+                api.prevent_close();
+                native_player_commands::stop_all_on_main();
+                let app=window.app_handle();
+                if tray_queue::can_hide(app){
+                    if window.hide().is_err(){let _=window.show();}
+                }else{tray_queue::request_close(app);}
+                return;
+            }
+            if matches!(event,tauri::WindowEvent::Destroyed){window.state::<apple_auto::AutoState>().stop();}
+            if matches!(event,tauri::WindowEvent::Destroyed)||window.is_minimized().unwrap_or(false){
                 native_player_commands::stop_all_on_main();
             }
         })
         .on_tray_icon_event(|app,event| {
             use tauri::tray::{TrayIconEvent,MouseButton,MouseButtonState};
-            if matches!(event,TrayIconEvent::Click{button:MouseButton::Left,button_state:MouseButtonState::Up,..}){if let Some(w)=app.get_webview_window("main"){let _=w.unminimize();let _=w.show();let _=w.set_focus();}}
+            if matches!(event,TrayIconEvent::Click{button:MouseButton::Left,button_state:MouseButtonState::Up,..}){
+                tray_queue::open(app);
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_config,
