@@ -116,14 +116,14 @@
                                 {#if tile.live}<span class="tile-badge tile-live">◎ LIVE</span>
                                 {:else if tile.kind==='video'}<span class="tile-badge">▶ Видео</span>{/if}
                                 {#if tile.favorite && (tile.readonly || selectable)}
-                                    <span class="tile-heart" aria-label="Избранное"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.25 4.6 13a5 5 0 0 1 7.4-6.7A5 5 0 0 1 19.4 13Z"/></svg></span>
+                                    <span class="tile-heart" aria-label="Избранное"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20c-1.6-1.2-7.9-5.8-8.3-9.6C3.2 7.1 5.3 5.2 8 5.2c1.7 0 3.1.9 4 2.3.9-1.4 2.3-2.3 4-2.3 2.7 0 4.8 1.9 4.3 5.2C19.9 14.2 13.6 18.8 12 20Z"/></svg></span>
                                 {/if}
                             </button>
                             {#if selectable&&(!tile.readonly||allowReadonlySelection)}
                                 <button type="button" class="photo-check" class:with-favorite={!!tile.favorite} class:checked={selected.has(tile.id)} aria-pressed={selected.has(tile.id)} aria-label={'Выбрать '+tile.name} disabled={disabled} on:click={()=>dispatch('toggle',tile.id)}>{#if selected.has(tile.id)}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 12 4 4 8-8"/></svg>{/if}</button>
                             {:else if !tile.readonly&&!selectable}
                                 <button type="button" class="local-fav" class:checked={!!tile.favorite} aria-pressed={!!tile.favorite} aria-label={(tile.favorite?'Убрать из избранного ':'Добавить в избранное ')+tile.name} title={tile.favorite?'Убрать из избранного':'Добавить в избранное'} {disabled} on:click={()=>dispatch('favorite',tile.id)}>
-                                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.25 4.6 13a5 5 0 0 1 7.4-6.7A5 5 0 0 1 19.4 13Z"/></svg>
+                                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20c-1.6-1.2-7.9-5.8-8.3-9.6C3.2 7.1 5.3 5.2 8 5.2c1.7 0 3.1.9 4 2.3.9-1.4 2.3-2.3 4-2.3 2.7 0 4.8 1.9 4.3 5.2C19.9 14.2 13.6 18.8 12 20Z"/></svg>
                                  </button>
                             {/if}
                         </article>
@@ -166,8 +166,8 @@
 .tile-heart,.local-fav{position:absolute;right:5px;top:5px;width:30px;height:30px;display:grid;place-items:center;padding:0;border:0;border-radius:4px;background:none;color:white;filter:drop-shadow(0 1px 2px #000b)}
 .tile-heart{pointer-events:none}
 .local-fav{cursor:pointer;opacity:0}
-.local-fav svg,.tile-heart svg{width:24px;height:24px;fill:#18181840;stroke:currentColor;stroke-width:1.75;stroke-linejoin:round}
-.local-fav.checked svg,.tile-heart svg{fill:#ff304f;stroke:#fff;stroke-width:1.05}
+.local-fav svg,.tile-heart svg{width:20px;height:20px;fill:#18181840;stroke:currentColor;stroke-width:1.75;stroke-linejoin:round}
+.local-fav.checked svg,.tile-heart svg{fill:#d96b7d;stroke:#fff9;stroke-width:.8}
 .photo-tile:hover .local-fav,.photo-tile:focus-within .local-fav,.local-fav.checked{opacity:1}
 .local-fav:focus-visible{outline:2px solid white;outline-offset:-1px}
 .local-fav:disabled{cursor:default}

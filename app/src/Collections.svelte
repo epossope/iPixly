@@ -1,4 +1,5 @@
 <script lang="ts">
+    import FriendlyError from './FriendlyError.svelte';
     import { onMount, onDestroy, createEventDispatcher } from 'svelte';
     import { invoke } from '@tauri-apps/api/core';
     import VirtualPhotoGrid from './VirtualPhotoGrid.svelte';
@@ -356,7 +357,7 @@
 <div class="collections" class:detail-mode={!overview}>
     {#if overview}
         <div class="overview-head collections-top"><h2>Коллекции</h2><button class="icon-button" aria-label="Обновить коллекции" title="Обновить" on:click={()=>reload(null)} disabled={busy||loading}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 5v5h-5M20 10a8 8 0 1 0 .1 4"/></svg></button></div>
-        {#if error}<p class="error" role="alert">{error}</p>{/if}
+        {#if error}<FriendlyError message={error} fallback="Не удалось открыть коллекцию."/>{/if}
         {#if loading}<p class="empty">Загрузка коллекций…</p>{:else}
 
             <div class="pinned-grid">{#each pinned as card(card.id)}
@@ -442,7 +443,7 @@
     {#if sourceMediaFilter}<p class="album-note">С iPhone · сортировка на ПК</p>{/if}
     {#if locationOnly}<p class="album-note">Фото с геометками · без названий мест</p>{/if}
 
-    {#if error}<p class="error" role="alert">{error}</p>{/if}
+    {#if error}<FriendlyError message={error} fallback="Не удалось открыть коллекцию."/>{/if}
     {#if notice}<p class="success" role="status">{notice}</p>{/if}
     {#if renaming}
         <form class="actions confirm" on:submit|preventDefault={rename}>

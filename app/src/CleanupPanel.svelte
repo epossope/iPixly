@@ -1,4 +1,5 @@
 <script lang="ts">
+    import FriendlyError from './FriendlyError.svelte';
     import {createEventDispatcher,onDestroy} from 'svelte';
     import {invoke} from '@tauri-apps/api/core';
     export let archive:string|null=null;
@@ -175,14 +176,14 @@
     {/if}
     {#if importActive||progress&&(progress.limited||progress.cancelled||progress.skipped>0||progress.decode_skipped>0||(progress.low_texture??0)>0||(progress.not_examined??0)>0)}<div class="status-hint">{#if progress&&(progress.limited||progress.cancelled||progress.skipped>0||progress.decode_skipped>0||(progress.low_texture??0)>0||(progress.not_examined??0)>0)}Частичный анализ. {/if}{#if importActive}Завершите импорт или приём по Wi-Fi, чтобы удалить или восстановить файлы.{:else if progress?.cancelled}Найденные фото можно выбрать.{/if}</div>{/if}
     {#if removalNotice}<div class="notice" role="status">{removalNotice}</div>{/if}
-    {#if error}<div class="notice error" role="alert">{error}</div>{/if}
+    {#if error}<div class="notice"><FriendlyError message={error} fallback="Не удалось завершить действие."/></div>{/if}
     {#if confirming}<div class="notice confirm" role="alert">Переместить {selected.size} файлов в корзину? Их можно восстановить. <button class="subtle" type="button" on:click={()=>confirming=false}>Отмена</button><button type="button" class="danger-action" disabled={!canRemove} on:click={removeSelected}>Подтвердить</button></div>{/if}
     {/if}
     {#if trashOpen}
         <div class="trash-panel">
             <div class="trash-head"><span>Освободите место окончательным удалением.</span>{#if importActive||busy}<span>Для восстановления завершите очередь и анализ.</span>{/if}</div>
             {#if removalNotice}<div class="notice">{removalNotice}</div>{/if}
-            {#if error}<div class="notice error" role="alert">{error}</div>{/if}
+            {#if error}<div class="notice"><FriendlyError message={error} fallback="Не удалось завершить действие."/></div>{/if}
             {#if trashConfirm}<div class="notice confirm">Вернуть {trashSelection.size} файлов на прежние места? <button type="button" class="subtle" on:click={()=>trashConfirm=false}>Отмена</button><button type="button" class="primary" disabled={importActive||busy||trashBusy} on:click={restoreSelected}>Подтвердить</button></div>{/if}
             <div class="trash-head">
                 <button type="button" disabled={trashBusy||!trashItems.length||trashItems.length>128} on:click={()=>{trashSelection=new Set(trashItems.map(x=>x.operation_id));purgePlan=null;trashConfirm=false}}>Выбрать всё</button>

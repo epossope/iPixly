@@ -1,4 +1,5 @@
 <script lang="ts">
+    import FriendlyError from './FriendlyError.svelte';
     import { invoke } from '@tauri-apps/api/core';
     import { createEventDispatcher } from 'svelte';
     export let archivePath: string;
@@ -56,7 +57,7 @@
     {#if scanning==='recover'||scanning==='full'}
         <p role="status">Оригиналы остаются на месте. Медиатеку можно просматривать в процессе проверки.</p>
     {/if}
-    {#if error}<p class="error" role="alert">{error}</p>{/if}
+    {#if error}<FriendlyError message={error} fallback="Не удалось обновить медиатеку."/>{/if}
     {#if report}
         <div class="report" role="status">
             <strong>{report.imported_missing ? "Импортированных оригиналов нет" : "Каталог обработан"}</strong>

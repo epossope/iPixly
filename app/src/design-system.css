@@ -26,7 +26,8 @@
 body{font-size:13px;font-weight:400;font-variant-numeric:tabular-nums}
 .window-titlebar.window-titlebar,.collections .detail-head{backdrop-filter:none;background:var(--glass-solid)}
 .sidebar,.frame-brand{border-color:var(--border-subtle)}
-.sidebar-navigation .sidebar-item.active{box-shadow:none;background:var(--selection)}
+#app .layout .sidebar-navigation .sidebar-item.active{box-shadow:none;background:var(--selection);color:var(--selection-text)}
+#app .layout .sidebar-navigation .sidebar-item.active:hover{background:var(--selection);color:var(--selection-text)}
 .sidebar-navigation .sidebar-item{font-size:13px;border-radius:var(--ui-radius);height:34px}
 .sidebar-navigation .sidebar-item.active .nav-icon{color:var(--accent)}
 .sidebar-navigation .sidebar-item:hover{background:var(--hover)}

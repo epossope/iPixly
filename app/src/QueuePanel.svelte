@@ -1,4 +1,5 @@
 <script lang="ts">
+    import FriendlyError from './FriendlyError.svelte';
     import {createEventDispatcher,onDestroy} from 'svelte';
     import {invoke} from '@tauri-apps/api/core';
     import QueueToggle from './QueueToggle.svelte';
@@ -91,7 +92,7 @@
 {:else}
 <div class="queue-panel">
     <header class="queue-heading"><h1>Очередь импорта</h1><div class="queue-heading-actions"><span class="queue-status" class:paused={state==='На паузе'}>{state}</span>{#if cancelAvailable||cancelBusy}<button type="button" class="queue-cancel" aria-label="Отменить очередь" title={cancelReason} disabled={cancelDisabled||cancelBusy} on:click={()=>dispatch("cancel")}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg></button>{/if}</div></header>
-    {#if controlError}<p class="job-error" role="alert">{controlError}</p>{/if}
+    {#if controlError}<FriendlyError message={controlError} fallback="Не удалось изменить очередь."/>{/if}
     {#if preparation?.active}
         <section class="queue-card preparation" role="status"><div class="card-title"><strong>Подготовка файлов</strong><span>{n(preparation.prepared)} / {n(preparation.total)}</span></div><progress aria-label="Подготовка" max={Math.max(preparation.total,1)} value={preparation.prepared}></progress><p>{preparation.committed?'Записи сохранены.':'Файлы ещё не копируются.'}</p></section>
     {/if}
@@ -126,7 +127,7 @@
                 {/each}
             </div>
         </div>
-        {#if pageError}<p role="alert">{pageError}</p>{/if}
+        {#if pageError}<FriendlyError message={pageError} fallback="Не удалось загрузить список файлов."/>{/if}
         {#if visibleJobs.length}
             <div class="job-table">
                 <div class="job-row table-header"><span>Файл</span><span>Источник</span><span>Статус</span><span>Размер</span><span></span></div>

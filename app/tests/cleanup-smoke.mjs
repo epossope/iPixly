@@ -72,7 +72,7 @@ try{
  assert.equal(await ev("document.querySelectorAll('.cleanup-grid .card.selected').length"),0);
  assert.equal(await ev("window.__mock.calls.cleanup_remove||0"),0);
  await ev("window.__mock.cleanupImport=true");
- await wait("document.querySelector('.status-hint')?.innerText.includes('Перемещение и восстановление доступны')");
+ await wait("document.querySelector('.status-hint')?.innerText.includes('Завершите импорт или приём по Wi-Fi')");
  assert(await ev("!document.querySelector('.cleanup-grid .check').disabled"));
  await ev("document.querySelector('.cleanup-grid .check').click()");
  await wait("document.querySelector('.cleanup-head .danger-action')?.disabled===true");

@@ -1,4 +1,5 @@
 <script lang="ts">
+    import FriendlyError from './FriendlyError.svelte';
     import { onDestroy, createEventDispatcher } from 'svelte';
     import { invoke, convertFileSrc } from '@tauri-apps/api/core';
     import { listen } from '@tauri-apps/api/event';
@@ -327,7 +328,7 @@
             <div class="gallery-info" class:warn={!!error||raw}>
                 {#if scanning}<i class="spin"></i> {phase==='metadata'?'Загружаем альбомы…':'Найдено '+files.length.toLocaleString('ru-RU')+' файлов'}{/if}
                 {#if raw}<span>Все файлы · скрытые и удалённые могут отображаться</span>{/if}
-                {#if error}<span role="alert">{error}</span>{/if}
+                {#if error}<FriendlyError message={error} fallback="Не удалось прочитать фото с iPhone."/>{/if}
             </div>
         {/if}
         {#if selectMode||selected.size}
