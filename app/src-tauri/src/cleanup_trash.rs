@@ -62,7 +62,10 @@ pub(crate) fn purge_handle(f:&File,expected:&Path)->std::io::Result<()>{
  if unsafe{SetFileInformationByHandle(f.as_raw_handle(),4,(&delete as *const u8).cast(),1)}==0{return Err(std::io::Error::last_os_error())}Ok(())
 }
 pub(crate) fn hash(f:&mut File)->std::io::Result<(u64,String)>{hash_bounded(f,MAX_BYTES)}
-pub(crate) fn hash_bounded(f:&mut File,max:u64)->std::io::Result<(u64,String)>{use std::io::{Seek,SeekFrom};f.seek(SeekFrom::Start(0))?;let m=f.metadata()?;if m.len()>max{return Err(bad())}let mut h=Sha256::new();let mut n=0u64;let mut buf=[0;64*1024];loop{let size=f.read(&mut buf)?;if size==0{break}n+=size as u64;if n>m.len(){return Err(bad())}h.update(&buf[..size]);}if n!=m.len()||m.modified()?!=f.metadata()?.modified()?{return Err(bad())}Ok((n,h.finalize().iter().map(|b|format!("{b:02x}")).collect()))}
+pub(crate) fn hash_bounded(f:&mut File,max:u64)->std::io::Result<(u64,String)>{hash_with_buffer(f,max,&mut [0;64*1024])}
+/// Large bounded sequential reads for explicit trash purge only; still hashes every byte.
+pub(crate) fn hash_bounded_large(f:&mut File,max:u64)->std::io::Result<(u64,String)>{hash_with_buffer(f,max,&mut vec![0;1024*1024])}
+fn hash_with_buffer(f:&mut File,max:u64,buf:&mut [u8])->std::io::Result<(u64,String)>{use std::io::{Seek,SeekFrom};f.seek(SeekFrom::Start(0))?;let m=f.metadata()?;if m.len()>max{return Err(bad())}let mut h=Sha256::new();let mut n=0u64;loop{let size=f.read(buf)?;if size==0{break}n+=size as u64;if n>m.len(){return Err(bad())}h.update(&buf[..size]);}if n!=m.len()||m.modified()?!=f.metadata()?.modified()?{return Err(bad())}Ok((n,h.finalize().iter().map(|b|format!("{b:02x}")).collect()))}
 #[cfg(test)]
 #[derive(Serialize,Deserialize,Debug,PartialEq)]
 struct Intent {source_name:String,quarantine_name:String,size:u64,sha256:String,volume:u32,file_index:[u32;2]}

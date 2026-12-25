@@ -322,7 +322,7 @@ pub(crate) fn commit(app:&AppHandle,archive_path:&str,token:u64)->Result<Library
     Ok(result)
 }
 pub(super) fn restore_group(root:&Path,trash:&Path,id:&str)->Result<(),String>{
-    let op=trash.join(id);let held_op=ordinary_dir(&op)?;if purge::marked(&op){return Err("Permanent deletion started; restoration unavailable.".into())}
+    let op=trash.join(id);let held_op=ordinary_dir(&op)?;if purge::marked(&op){return Err("Окончательное удаление уже начато. Восстановление недоступно.".into())}
     let intent=read_group(&op,id)?;
     let mut held=Vec::<(Held,bool)>::new();
     for p in &intent.parts{

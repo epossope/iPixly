@@ -21,14 +21,14 @@ fn manifest(op:&Path,id:&str)->Result<Manifest,String>{
     };
     Ok(Manifest{version:1,id:id.into(),parts})
 }
-fn encoded(m:&Manifest)->Result<Vec<u8>,String>{serde_json::to_vec(m).map_err(|e|e.to_string())}
+fn encoded(m:&Manifest)->Result<Vec<u8>,String>{serde_json::to_vec(m).map_err(|_|"Не удалось подготовить журнал окончательного удаления.".into())}
 fn valid_marker(op:&Path,m:&Manifest)->Result<bool,String>{
     let path=op.join(MARKER);
     if is_absent(&path){return Ok(false)}
     let mut f=checked_handle(&path,false).map_err(io_error)?;
     let expect=encoded(m)?;
     let mut bytes=Vec::new();(&mut f).take(MAX_JOURNAL as u64+1).read_to_end(&mut bytes).map_err(io_error)?;
-    if bytes!=expect{return Err("Invalid purge journal; no deletion permitted.".into())}
+    if bytes!=expect{return Err("Повреждён журнал окончательного удаления. Удаление запрещено.".into())}
     Ok(true)
 }
 pub(super) fn marked(op:&Path)->bool{!is_absent(&op.join(MARKER))}
@@ -37,20 +37,20 @@ fn remaining(op:&Path,m:&Manifest)->Result<Vec<usize>,String>{
     let mut out=Vec::new();
     for (n,p) in m.parts.iter().enumerate(){
         let path=op.join(&p.name);
-        if is_absent(&path){if !started{return Err("Incomplete trash item; restore it first.".into())}continue}
+        if is_absent(&path){if !started{return Err("В корзине не все файлы объекта. Сначала восстановите его.".into())}continue}
         let f=crate::cleanup_trash::open_rename_source(&path).map_err(io_error)?;
-        if cleanup_file_identity(&f)!=Some(p.identity)||f.metadata().map_err(io_error)?.len()!=p.size{return Err("Trash file changed.".into())}
+        if cleanup_file_identity(&f)!=Some(p.identity)||f.metadata().map_err(io_error)?.len()!=p.size{return Err("Файл корзины изменился. Обновите список.".into())}
         out.push(n);
     }
     Ok(out)
 }
 fn select(root:&Path,ids:&[String])->Result<Vec<Selection>,String>{
-    let (trash,_root,_trash)=hold_trash(root,false)?.ok_or("Trash is empty.")?;
+    let (trash,_root,_trash)=hold_trash(root,false)?.ok_or("Корзина пуста.")?;
     ids.iter().map(|id|{
-        if !valid_id(id)&&!manual::group_id(id){return Err("Invalid trash operation.".into())}
+        if !valid_id(id)&&!manual::group_id(id){return Err("Недопустимая запись корзины.".into())}
         let op=trash.join(id);let _hold=ordinary_dir(&op)?;
         let m=manifest(&op,id)?;let r=remaining(&op,&m)?;
-        if r.is_empty(){return Err("Trash item is already empty.".into())}
+        if r.is_empty(){return Err("Объект уже удалён из корзины.".into())}
         Ok(Selection{manifest:m,remaining:r})
     }).collect()
 }
@@ -64,20 +64,20 @@ fn write_marker(op:&Path,m:&Manifest)->Result<(),String>{
     let dest=ordinary_dir(op)?;
     rename_no_replace(&src,&dest,MARKER).map_err(io_error)?;
     drop(src);
-    if !valid_marker(op,m)?{return Err("Purge journal not persisted.".into())}
+    if !valid_marker(op,m)?{return Err("Не удалось сохранить журнал окончательного удаления.".into())}
     Ok(())
 }
 fn purge_one(trash:&Path,s:&Selection,limit:usize)->Result<(u64,bool),String>{
     let op=trash.join(&s.manifest.id);let _dir=ordinary_dir(&op)?;
     let _intent=checked_handle(&op.join("intent.json"),false).map_err(io_error)?;
-    if manifest(&op,&s.manifest.id)?!=s.manifest||remaining(&op,&s.manifest)?!=s.remaining{return Err("Trash selection changed. Confirm again.".into())}
+    if manifest(&op,&s.manifest.id)?!=s.manifest||remaining(&op,&s.manifest)?!=s.remaining{return Err("Выбранные записи корзины изменились. Подтвердите удаление заново.".into())}
     // All remaining group handles and content verified before first delete.
     let mut files=Vec::new();
     for n in &s.remaining{
         let p=&s.manifest.parts[*n];let path=op.join(&p.name);
         let mut f=open_rename_source(&path).map_err(io_error)?;
-        if cleanup_file_identity(&f)!=Some(p.identity)||crate::cleanup_trash::hash_bounded(&mut f,MAX_FILE).map_err(io_error)?!=(p.size,p.sha.clone()){
-            return Err("Trash content changed. Nothing deleted.".into())
+        if cleanup_file_identity(&f)!=Some(p.identity)||crate::cleanup_trash::hash_bounded_large(&mut f,MAX_FILE).map_err(io_error)?!=(p.size,p.sha.clone()){
+            return Err("Содержимое объекта в корзине изменилось. Файлы этого объекта не удалены.".into())
         }
         files.push((p,path,f));
     }
@@ -95,13 +95,13 @@ fn purge_one(trash:&Path,s:&Selection,limit:usize)->Result<(u64,bool),String>{
     Ok((bytes,complete))
 }
 pub(crate) fn prepare(app:&AppHandle,path:&str,ids:&[String])->Result<PurgePreview,String>{
-    let s=app.state::<Mutex<AppState>>();let g=s.lock().map_err(|_|"Archive unavailable")?;
-    let ps=app.state::<TrashPurgeState>();let mut plan=ps.plan.lock().map_err(|_|"Selection unavailable")?;*plan=None;
-    if crate::localsend_ui::archive_switch_blocked(app){return Err("Stop Wi-Fi reception first.".into())}
-    let worker=g.importer.as_ref().ok_or("Importer unavailable")?;let _gate=worker.gate.try_lock().map_err(|_|"Wait for import")?;
-    let a=g.archive.as_ref().filter(|a|a.root.to_string_lossy()==path).ok_or("Archive changed")?;
+    let s=app.state::<Mutex<AppState>>();let g=s.lock().map_err(|_|"Архив недоступен.")?;
+    let ps=app.state::<TrashPurgeState>();let mut plan=ps.plan.lock().map_err(|_|"Выбор недоступен.")?;*plan=None;
+    if crate::localsend_ui::archive_switch_blocked(app){return Err("Сначала завершите приём по Wi-Fi.".into())}
+    let worker=g.importer.as_ref().ok_or("Импортёр недоступен.")?;let _gate=worker.gate.try_lock().map_err(|_|"Дождитесь завершения импорта.")?;
+    let a=g.archive.as_ref().filter(|a|a.root.to_string_lossy()==path).ok_or("Выбран другой архив. Обновите список корзины.")?;
     queue_idle(a,worker)?;
-    if !cleanup_idle(&app.state::<CleanupState>(),a)||!a.browse.status().done{return Err("Wait for scan.".into())}
+    if !cleanup_idle(&app.state::<CleanupState>(),a)||!a.browse.status().done{return Err("Дождитесь завершения сканирования.".into())}
     let selection=select(&a.root,ids)?;
     let token=NEXT.fetch_add(1,Ordering::Relaxed);
     let files=selection.iter().map(|s|s.remaining.len()).sum();
@@ -110,19 +110,19 @@ pub(crate) fn prepare(app:&AppHandle,path:&str,ids:&[String])->Result<PurgePrevi
     Ok(PurgePreview{token,count:ids.len(),files,bytes})
 }
 pub(crate) fn commit(app:&AppHandle,path:&str,token:u64)->Result<Purged,String>{
-    let s=app.state::<Mutex<AppState>>();let g=s.lock().map_err(|_|"Archive unavailable")?;
-    let ps=app.state::<TrashPurgeState>();let p=ps.plan.lock().map_err(|_|"Selection unavailable")?.take().ok_or("Confirmation expired")?;
-    if crate::localsend_ui::archive_switch_blocked(app){return Err("Stop Wi-Fi reception first.".into())}
-    let worker=g.importer.as_ref().ok_or("Importer unavailable")?;let _gate=worker.gate.try_lock().map_err(|_|"Wait for import")?;
-    let a=g.archive.as_ref().filter(|a|a.root.to_string_lossy()==path&&a.root==p.root&&a.browse.session==p.session&&p.token==token&&p.at.elapsed()<=Duration::from_secs(300)).ok_or("Confirmation expired")?;
+    let s=app.state::<Mutex<AppState>>();let g=s.lock().map_err(|_|"Архив недоступен.")?;
+    let ps=app.state::<TrashPurgeState>();let p=ps.plan.lock().map_err(|_|"Выбор недоступен.")?.take().ok_or("Срок подтверждения истёк или архив изменился. Подтвердите удаление заново.")?;
+    if crate::localsend_ui::archive_switch_blocked(app){return Err("Сначала завершите приём по Wi-Fi.".into())}
+    let worker=g.importer.as_ref().ok_or("Импортёр недоступен.")?;let _gate=worker.gate.try_lock().map_err(|_|"Дождитесь завершения импорта.")?;
+    let a=g.archive.as_ref().filter(|a|a.root.to_string_lossy()==path&&a.root==p.root&&a.browse.session==p.session&&p.token==token&&p.at.elapsed()<=Duration::from_secs(300)).ok_or("Срок подтверждения истёк или архив изменился. Подтвердите удаление заново.")?;
     queue_idle(a,worker)?;
-    if !cleanup_idle(&app.state::<CleanupState>(),a)||!a.browse.status().done{return Err("Wait for scan.".into())}
-    let (trash,_root,_trash)=hold_trash(&a.root,false)?.ok_or("Trash empty")?;
+    if !cleanup_idle(&app.state::<CleanupState>(),a)||!a.browse.status().done{return Err("Дождитесь завершения сканирования.".into())}
+    let (trash,_root,_trash)=hold_trash(&a.root,false)?.ok_or("Корзина пуста.")?;
     let mut result=Purged{purged:vec![],failed:vec![],bytes:0};
     for item in &p.selection{
         let id=item.manifest.id.clone();
         match purge_one(&trash,item,usize::MAX){
-            Ok((bytes,complete))=>{result.bytes+=bytes;if complete{result.purged.push(id)}else{result.failed.push(RestoreFailure{operation_id:id,error:"Partial purge; repeat with a new confirmation.".into()})}}
+            Ok((bytes,complete))=>{result.bytes+=bytes;if complete{result.purged.push(id)}else{result.failed.push(RestoreFailure{operation_id:id,error:"Объект удалён не полностью. Повторите операцию с новым подтверждением.".into()})}}
             Err(error)=>result.failed.push(RestoreFailure{operation_id:id,error}),
         }
     }

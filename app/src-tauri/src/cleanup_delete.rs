@@ -46,15 +46,15 @@ pub struct PurgePreview {token:u64,count:usize,files:usize,bytes:u64}
 pub struct Purged {purged:Vec<String>,failed:Vec<RestoreFailure>,bytes:u64}
 #[tauri::command]
 pub async fn cleanup_purge_prepare(window:WebviewWindow,app:AppHandle,archive_path:String,operation_ids:Vec<String>)->Result<PurgePreview,String>{
- if window.label()!="main"||operation_ids.is_empty()||operation_ids.len()>MAX_SELECTION||operation_ids.iter().collect::<HashSet<_>>().len()!=operation_ids.len(){return Err("Select 1–128 distinct entries.".into())}
- #[cfg(windows)]{tauri::async_runtime::spawn_blocking(move||windows_impl::purge::prepare(&app,&archive_path,&operation_ids)).await.map_err(|_|"Preparation interrupted")?}
- #[cfg(not(windows))]{let _=(app,archive_path,operation_ids);Err("Windows NTFS required.".into())}
+ if window.label()!="main"||operation_ids.is_empty()||operation_ids.len()>MAX_SELECTION||operation_ids.iter().collect::<HashSet<_>>().len()!=operation_ids.len(){return Err("Выберите от 1 до 128 разных объектов корзины.".into())}
+ #[cfg(windows)]{tauri::async_runtime::spawn_blocking(move||windows_impl::purge::prepare(&app,&archive_path,&operation_ids)).await.map_err(|_|"Подготовка удаления прервана.")?}
+ #[cfg(not(windows))]{let _=(app,archive_path,operation_ids);Err("Окончательное удаление поддерживается на локальном диске NTFS в Windows.".into())}
 }
 #[tauri::command]
 pub async fn cleanup_purge_commit(window:WebviewWindow,app:AppHandle,archive_path:String,token:u64,confirm:bool)->Result<Purged,String>{
- if window.label()!="main"||!confirm{return Err("Explicit confirmation required.".into())}
- #[cfg(windows)]{tauri::async_runtime::spawn_blocking(move||windows_impl::purge::commit(&app,&archive_path,token)).await.map_err(|_|"Purge interrupted; reopen Trash.")?}
- #[cfg(not(windows))]{let _=(app,archive_path,token);Err("Windows NTFS required.".into())}
+ if window.label()!="main"||!confirm{return Err("Подтвердите окончательное удаление файлов.".into())}
+ #[cfg(windows)]{tauri::async_runtime::spawn_blocking(move||windows_impl::purge::commit(&app,&archive_path,token)).await.map_err(|_|"Удаление прервано. Откройте корзину и проверьте оставшиеся файлы.")?}
+ #[cfg(not(windows))]{let _=(app,archive_path,token);Err("Окончательное удаление поддерживается на локальном диске NTFS в Windows.".into())}
 }
 #[tauri::command]
 pub async fn library_delete_prepare(window:WebviewWindow,app:AppHandle,archive_path:String,entries:Vec<LibraryDeleteRef>)->Result<LibraryDeletePreview,String>{
@@ -354,7 +354,7 @@ mod windows_impl {
     fn restore_one(root:&Path,trash:&Path,id:&str)->Result<(),String>{
         if manual::group_id(id){return manual::restore_group(root,trash,id)}
         if !valid_id(id){return Err("Неверная запись".into())}
-        let operation=trash.join(id);let _op=ordinary_dir(&operation)?;if purge::marked(&operation){return Err("Permanent deletion started; restoration unavailable.".into())}let intent=read_intent(&operation,id)?;
+        let operation=trash.join(id);let _op=ordinary_dir(&operation)?;if purge::marked(&operation){return Err("Окончательное удаление уже начато. Восстановление недоступно.".into())}let intent=read_intent(&operation,id)?;
         let mut f=open_rename_source(&operation.join(&intent.payload)).map_err(io_error)?;
         if !payload_matches(&f,&intent){return Err("Файл корзины изменён.".into())}
         let (size,sha)=hash(&mut f).map_err(io_error)?;
