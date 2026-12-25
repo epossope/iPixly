@@ -17,3 +17,5 @@ pub mod store;
 pub mod apple_metadata;
 
 pub mod metadata;
+
+pub mod apple_archive_bindings;

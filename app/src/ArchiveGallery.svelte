@@ -12,11 +12,11 @@
     const dispatch=createEventDispatcher();
     let density=152,filter='all',thumbs:Record<string,string|null>={},wanted:string[]=[],busy=false,closed=false;
     let timer:ReturnType<typeof setTimeout>|undefined;
-    const cache=new Map<string,string|null>();const LIMIT=192, OVERVIEW_LIMIT=640;
+    const cache=new Map<string,string|null>();const LIMIT=192, OVERVIEW_LIMIT=1088;
     $: grouping=photoGrouping(density);
     const retry=new Map<string,{attempts:number;at:number}>(),directUsed=new Set<string>();
     let byId=new Map<string,any>();
-    let selected=new Set<string>(),selectMode=false; export let selectionBusy=false; export let registerBusy=false; export let deleteDisabled=false; export let deleteRevision=0;
+    let selected=new Set<string>(),selectMode=false; export let selectionBusy=false; export let deleteDisabled=false; export let deleteRevision=0;
     let lastDeleteRevision=deleteRevision;
     $: if(deleteRevision!==lastDeleteRevision){lastDeleteRevision=deleteRevision;clearSelection()}
     function toggle(id:string){if(!byId.has(id))return;const next=new Set(selected);if(next.has(id))next.delete(id);else next.add(id);selected=next}
@@ -60,7 +60,7 @@
         timer=setTimeout(()=>void pump(),Math.max(delay,earliest-Date.now()));
     }
     function range(ids:string[]){
-        wanted=ids.slice(0,grouping==='day'?160:576);
+        wanted=ids.slice(0,grouping==='day'?160:1024);
         for(const id of retry.keys())if(!wanted.includes(id))retry.delete(id);
         schedule(20);
     }
@@ -93,14 +93,12 @@
     function deleteSelected(id?:string){if(deleteDisabled)return;const ids=id&&!selected.has(id)?[id]:[...selected];const chosen=ids.map(k=>byId.get(k)).filter(Boolean);if(chosen.length)dispatch('delete',chosen)}
     function contextActions(id:string){
         const i=byId.get(id);if(!i)return [];const actions=[{id:'open',label:'Открыть'},{id:'select',label:selected.has(id)?'Снять выбор':'Выбрать'}];
-        if(i.asset_id<0){if(i.localsend_recoverable)actions.push({id:'register',label:'Добавить в медиатеку',disabled:registerBusy})}
-        else actions.push({id:'favorite',label:i.favorite?'Убрать из избранного':'Добавить в избранное'},{id:'hide',label:i.hidden?'Показать в медиатеке':'Скрыть в медиатеке'});
+        if(i.asset_id>0)actions.push({id:'favorite',label:i.favorite?'Убрать из избранного':'Добавить в избранное'},{id:'hide',label:i.hidden?'Показать в медиатеке':'Скрыть в медиатеке'});
         actions.push({id:'delete',label:'Удалить',disabled:deleteDisabled});return actions;
     }
     function contextAction({id,action}:{id:string;action:string}){
         const i=byId.get(id);if(!i)return;
         if(action==='open')dispatch('open',{item:{...i,preview:thumbs[id]??null},siblings:tiles.map(t=>({...byId.get(t.id),preview:thumbs[t.id]??null}))});
-        else if(i.asset_id<0&&i.localsend_recoverable&&action==='register'&&!registerBusy)dispatch('register',i);
         else if(action==='select'){selectMode=true;toggle(id)}
         else if(action==='delete')deleteSelected(id)
         else if(i.asset_id>0&&(action==='favorite'||action==='hide'))dispatch(action,i);
@@ -125,7 +123,7 @@
                 <button type="button" class="icon-action" title="Выбрать" aria-label="Выбрать фото и видео" on:click={()=>selectMode=true}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12 3 3 5-6"/></svg></button>
             {/if}
             <div class="filters" role="group" aria-label="Тип медиа">{#each [{id:'all',label:'Все'},{id:'photo',label:'Фото'},{id:'video',label:'Видео'},{id:'live',label:'Live'}] as f}<button type="button" class:active={filter===f.id} aria-pressed={filter===f.id} on:click={()=>selectFilter(f.id)}>{f.label}</button>{/each}</div>
-            <div class="density"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 12h16M12 4v16"/></svg><input type="range" min="44" max="224" step="12" bind:value={density} aria-label="Размер миниатюр" title={grouping==='year'?'По годам':grouping==='month'?'По месяцам':'По дням'}/></div>
+            <div class="density"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 12h16M12 4v16"/></svg><input type="range" min="32" max="224" step="12" bind:value={density} aria-label="Размер миниатюр" title={grouping==='year'?'По годам':grouping==='month'?'По месяцам':'По дням'}/></div>
         </div>
     </header>
     {#if browseStatus&&!browseStatus.done}<p class="browse-status" role="status">Загружаем… {browseStatus.found.toLocaleString('ru-RU')}</p>

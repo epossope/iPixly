@@ -23,14 +23,14 @@ export function photoGroupLabel(key:string,grouping:PhotoGrouping):string{
 }
 /** Keep large overview viewports bounded while leaving the normal grid unchanged. */
 export function overviewCell(width:number,height:number,preferred:number):number{
-    return Math.max(preferred,Math.ceil(Math.sqrt(Math.max(100,width)*(Math.max(100,height)+200)/450)));
+    return Math.max(preferred,Math.ceil(Math.sqrt(Math.max(100,width)*(Math.max(100,height)+200)/900)));
 }
 export function layoutPhotos(items:PhotoTile[],width:number,preferred:number,grouping:PhotoGrouping='day'):PhotoLayout {
     const compact=grouping!=='day';
     const gap=compact?2:5;
     const usable=Math.max(100,width);
-    const columns=Math.max(1,Math.floor((usable+gap)/(Math.max(compact?44:80,preferred)+gap)));
-    const cell=Math.max(compact?44:50,(usable-gap*(columns-1))/columns);
+    const columns=Math.max(1,Math.floor((usable+gap)/(Math.max(compact?32:80,preferred)+gap)));
+    const cell=Math.max(compact?32:50,(usable-gap*(columns-1))/columns);
     const rows:PhotoRow[]=[];
     let top=0;
     for(let i=0;i<items.length;) {

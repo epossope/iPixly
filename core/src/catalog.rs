@@ -218,6 +218,11 @@ impl Catalog {
         Ok(Self { db })
     }
 
+    /// A pre-existing archive of another Apple device must never be opted in
+    /// for automatic import. Manual browsing and imports remain unchanged.
+    pub fn has_foreign_apple_device(&self, device_id: &str) -> Result<bool, CatalogError> {
+        self.db.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE source IN ('apple_usb','apple_wifi') AND source_device_id<>?1)",params![device_id],|r|r.get(0)).map_err(CatalogError::from)
+    }
     /// Register or find a source device. `source` is the transport
     /// (`apple_usb`, `apple_wifi`, `localsend`, `safari`); `source_device_id`
     /// is the stable device identity on that transport. LocalSend devices
@@ -400,6 +405,12 @@ impl Catalog {
     }
     /// Find a resource by hash — an exact duplicate, only meaningful within
     /// the allowed library (ТЗ §5.1).
+    /// Corroborate a legacy completed USB job with exact known Apple capture
+    /// time, never file-modified or guessed dates from a folder import.
+    pub fn matches_verified_apple_capture(&self,device:&str,sha:&str,size:u64,captured:&str)->Result<bool,CatalogError>{
+        if size>i64::MAX as u64||captured.is_empty(){return Ok(false)}
+        self.db.query_row("SELECT EXISTS(SELECT 1 FROM resources r JOIN assets a ON a.id=r.asset_id JOIN devices d ON d.id=a.device_id WHERE r.sha256=?1 AND r.size=?2 AND d.source IN ('apple_usb','apple_wifi') AND d.source_device_id=?3 AND a.date_source='apple_capture' AND a.taken_at_utc=?4)",params![sha,size as i64,device,captured],|row|row.get(0)).map_err(CatalogError::from)
+    }
     pub fn find_resource_by_hash(&self, sha256: &str) -> Result<Option<Resource>, CatalogError> {
         self.db
             .query_row(

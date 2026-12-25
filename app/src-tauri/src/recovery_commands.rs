@@ -240,12 +240,17 @@ fn walk(
             }
         };
         if m.is_dir() {
+            // Directory scope test uses a synthetic final name only; no new file
+            // is opened or created. Prevent nested archive enumeration/hash.
+            let scoped=relative_path(root,&p).ok().is_some_and(|rel|crate::folder_browse::within_archive_scope(root,&format!("{rel}/placeholder.jpg")));
+            if !scoped{report.skipped_unsafe+=1;continue}
             walk(root, &p, depth + 1, stop, report, rows, known)?;
         } else if ordinary(&p, false) {
             if !is_media(&p) {
                 report.skipped_non_media += 1;
                 continue;
             }
+            if !relative_path(root,&p).ok().is_some_and(|rel|crate::folder_browse::within_archive_scope(root,&rel)){report.skipped_unsafe+=1;continue}
             report.scanned += 1;
             // Quick recovery compares registered paths/sizes without claiming
             // byte integrity. Unknown originals still require SHA-256.
@@ -444,6 +449,16 @@ mod tests {
             (0, 2, 1)
         );
         assert_eq!(c.library().unwrap(), items);
+    }
+    #[test]
+    fn recovery_does_not_hash_or_register_another_archive(){
+        let (_d,r,mut c)=root();
+        for p in ["imported/old-child/imported","imported/imported","Other iPhone/imported"]{std::fs::create_dir_all(r.join(p)).unwrap();}
+        for p in ["imported/2020-01/own.jpg","imported/old-child/imported/foreign.jpg","imported/imported/foreign.jpg","Other iPhone/imported/foreign.jpg","outside.jpg"]{std::fs::write(r.join(p),p.as_bytes()).unwrap();}
+        let report=repair_mode(&r,&mut c,&AtomicBool::new(false),true).unwrap();
+        assert_eq!((report.scanned,report.hashed,report.indexed),(1,1,1));
+        assert_eq!(c.library().unwrap()[0].rel_path,"imported/2020-01/own.jpg");
+        assert_eq!(std::fs::read(r.join("imported/imported/foreign.jpg")).unwrap(),b"imported/imported/foreign.jpg");
     }
     #[test]
     fn quick_recovery_hashes_only_new_files_and_keeps_full_check_explicit() {

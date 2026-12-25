@@ -97,7 +97,6 @@ fn purge_one(trash:&Path,s:&Selection,limit:usize)->Result<(u64,bool),String>{
 pub(crate) fn prepare(app:&AppHandle,path:&str,ids:&[String])->Result<PurgePreview,String>{
     let s=app.state::<Mutex<AppState>>();let g=s.lock().map_err(|_|"Архив недоступен.")?;
     let ps=app.state::<TrashPurgeState>();let mut plan=ps.plan.lock().map_err(|_|"Выбор недоступен.")?;*plan=None;
-    if crate::localsend_ui::archive_switch_blocked(app){return Err("Сначала завершите приём по Wi-Fi.".into())}
     let worker=g.importer.as_ref().ok_or("Импортёр недоступен.")?;let _gate=worker.gate.try_lock().map_err(|_|"Дождитесь завершения импорта.")?;
     let a=g.archive.as_ref().filter(|a|a.root.to_string_lossy()==path).ok_or("Выбран другой архив. Обновите список корзины.")?;
     queue_idle(a,worker)?;
@@ -112,7 +111,6 @@ pub(crate) fn prepare(app:&AppHandle,path:&str,ids:&[String])->Result<PurgePrevi
 pub(crate) fn commit(app:&AppHandle,path:&str,token:u64)->Result<Purged,String>{
     let s=app.state::<Mutex<AppState>>();let g=s.lock().map_err(|_|"Архив недоступен.")?;
     let ps=app.state::<TrashPurgeState>();let p=ps.plan.lock().map_err(|_|"Выбор недоступен.")?.take().ok_or("Срок подтверждения истёк или архив изменился. Подтвердите удаление заново.")?;
-    if crate::localsend_ui::archive_switch_blocked(app){return Err("Сначала завершите приём по Wi-Fi.".into())}
     let worker=g.importer.as_ref().ok_or("Импортёр недоступен.")?;let _gate=worker.gate.try_lock().map_err(|_|"Дождитесь завершения импорта.")?;
     let a=g.archive.as_ref().filter(|a|a.root.to_string_lossy()==path&&a.root==p.root&&a.browse.session==p.session&&p.token==token&&p.at.elapsed()<=Duration::from_secs(300)).ok_or("Срок подтверждения истёк или архив изменился. Подтвердите удаление заново.")?;
     queue_idle(a,worker)?;

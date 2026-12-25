@@ -214,6 +214,74 @@ fn checked_metadata(meta: &Path, identity: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Recognize an existing archive strictly from its installation/profile marker
+/// or complete legacy layout, without opening any database, writing any marker,
+/// or hashing media. A stale/incomplete matching layout is an error, not proof
+/// that a child folder should be treated as a new independent archive.
+/// Resolve an already-created, installation-owned catalog for a previously
+/// authorized autoimport archive. Never migrate or create metadata here.
+pub fn existing_install_metadata(root:&Path,install_data:&Path)->Result<PathBuf,String>{
+    let root=root.canonicalize().map_err(|e|e.to_string())?;
+    let identity=root.to_str().ok_or("Invalid archive path")?;
+    let key:String=Sha256::digest(identity.as_bytes()).iter().map(|b|format!("{b:02x}")).collect();
+    let data=install_data.canonicalize().map_err(|e|e.to_string())?;
+    let parent=data.join("archives");
+    if !validate(&parent,true)?{return Err("Archive metadata unavailable".into())}
+    let meta=parent.join(key);
+    checked_metadata(&meta,identity)?;
+    Ok(meta)
+}
+pub fn existing_archive(root:&Path, install_data:&Path, previous_profile:&Path)->Result<bool,String>{
+    let root=root.canonicalize().map_err(|e|e.to_string())?;
+    let identity=root.to_str().ok_or("Invalid archive path")?;
+    let key:String=Sha256::digest(identity.as_bytes()).iter().map(|b|format!("{b:02x}")).collect();
+    for location in [install_data,previous_profile]{
+        match fs::symlink_metadata(location){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>continue,Err(e)=>return Err(e.to_string()),Ok(m) if m.is_dir()&&!m.file_type().is_symlink()=>{},Ok(_)=>return Err("Unsafe metadata location".into())}
+        let location=location.canonicalize().map_err(|e|e.to_string())?;
+        let parent=location.join("archives");
+        if !validate(&parent,true)?{continue}
+        let meta=parent.join(&key);
+        if validate(&meta,true)?{
+            checked_metadata(&meta,identity)?;
+            return Ok(true)
+        }
+    }
+    let legacy=root.join(".ifoto");
+    if !validate(&legacy,true)?{return Ok(false)}
+    let catalog=validate(&legacy.join("catalog.db"),false)?;
+    let queue=validate(&legacy.join("queue.db"),false)?;
+    if catalog!=queue{return Err("Incomplete legacy archive metadata; original files retained".into())}
+    Ok(catalog&&queue)
+}
+
+/// Imported is the reserved originals directory of a demonstrably existing
+/// archive, not a second library. An accidentally-created child catalog is
+/// retained. If the child demonstrably has its own managed Imported tree and
+/// existing catalog, it is a separate archive and remains explicitly accessible.
+pub fn normalize_archive_selection(selected:&Path,install_data:&Path,previous_profile:&Path)->Result<PathBuf,String>{
+    let selected=selected.canonicalize().map_err(|e|e.to_string())?;
+    if !selected.is_dir(){return Err("Archive is not a directory".into())}
+    if selected.file_name().and_then(|p|p.to_str()).is_some_and(|p|p.eq_ignore_ascii_case("imported")){
+        if let Some(parent)=selected.parent(){
+            if existing_archive(parent,install_data,previous_profile)?{
+                let own=selected.join("imported");
+                // Only a distinct child layout + its own exact metadata is
+                // evidence of a genuinely independent archive. A mere empty
+                // catalog created by the old bug is not enough to override parent.
+                if let Ok(m)=fs::symlink_metadata(&own){
+                    let ordinary=m.is_dir()&&!m.file_type().is_symlink()&&own.canonicalize().ok().is_some_and(|p|p.parent()==Some(selected.as_path())&&p.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.eq_ignore_ascii_case("imported")));
+                    #[cfg(windows)]
+                    let ordinary={use std::os::windows::fs::MetadataExt;ordinary&&m.file_attributes()&0x400==0};
+                    if ordinary&&existing_archive(&selected,install_data,previous_profile)?{return Ok(selected)}
+                }
+                return Ok(parent.to_path_buf())
+            }
+        }
+    }
+    Ok(selected)
+}
+
 pub struct PreparedMetadata {
     pub path: PathBuf,
     /// Keep authoritative previous-profile layout/worker guards as long as the new archive
@@ -395,6 +463,39 @@ fn prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn imported_alias_reuses_demonstrably_existing_parent_without_touching_child_catalog(){
+        let dirs=tempfile::tempdir().unwrap();
+        let root=dirs.path().join("archive");let imported=root.join("imported");let local=dirs.path().join("data");let previous=dirs.path().join("old");
+        fs::create_dir_all(&imported).unwrap();
+        assert_eq!(normalize_archive_selection(&imported,&local,&previous).unwrap(),imported.canonicalize().unwrap());
+        let parent_meta=prepare_local_metadata(&root,&local).unwrap();
+        let child_meta=prepare_local_metadata(&imported,&local).unwrap();
+        let child_marker=fs::read(child_meta.join(MARKER)).unwrap();
+        let catalog=crate::catalog::Catalog::open(&child_meta.join(DBS[0])).unwrap();
+        let device=catalog.device("safari","synthetic",None).unwrap();
+        let photo=catalog.upsert_asset(device,"child-kept","photo",None,None,true,false,false).unwrap();
+        drop(catalog);
+        assert_eq!(normalize_archive_selection(&imported,&local,&previous).unwrap(),root.canonicalize().unwrap());
+        assert_eq!(prepare_local_metadata(&root,&local).unwrap(),parent_meta);
+        assert_eq!(fs::read(child_meta.join(MARKER)).unwrap(),child_marker);
+        assert_eq!(crate::catalog::Catalog::open(&child_meta.join(DBS[0])).unwrap().asset_id_by_uuid(device,"child-kept").unwrap(),Some(photo));
+        // A real second archive created inside Imported has a separate media
+        // subtree and remains openable across restart; no double normalization.
+        let nested=imported.join("imported");fs::create_dir_all(&nested).unwrap();fs::write(nested.join("kept.jpg"),b"synthetic").unwrap();
+        assert_eq!(normalize_archive_selection(&imported,&local,&previous).unwrap(),imported.canonicalize().unwrap());
+        assert_eq!(normalize_archive_selection(&nested,&local,&previous).unwrap(),imported.canonicalize().unwrap());
+        assert_eq!(fs::read(nested.join("kept.jpg")).unwrap(),b"synthetic");
+    }
+    #[test]
+    fn legacy_parent_is_recognized_without_creating_install_metadata(){
+        let dirs=tempfile::tempdir().unwrap();let root=dirs.path().join("archive");let imported=root.join("imported");
+        fs::create_dir_all(&imported).unwrap();let legacy=root.join(".ifoto");
+        drop(crate::catalog::Catalog::open(&legacy.join(DBS[0])).unwrap());drop(crate::jobs::JobManager::open(&legacy.join(DBS[1])).unwrap());
+        let data=dirs.path().join("new");let old=dirs.path().join("old");
+        assert_eq!(normalize_archive_selection(&imported,&data,&old).unwrap(),root.canonicalize().unwrap());
+        assert!(!data.exists()&&!old.exists());
+    }
     #[test]
     fn fresh_metadata_is_outside_archive_and_reopens() {
         let root = tempfile::tempdir().unwrap();

@@ -1,6 +1,7 @@
 <script lang="ts">
     import FriendlyError from './FriendlyError.svelte';
     import {createEventDispatcher,onDestroy} from 'svelte';
+    import {dragSelect} from './dragSelect';
     import {invoke} from '@tauri-apps/api/core';
     export let archive:string|null=null;
     export let importActive=false;
@@ -89,7 +90,9 @@
         }catch{if(mounted&&run===generation){const next={...thumbs};batch.forEach(r=>failedThumb(identity(r),next));thumbs=next}}
         finally{thumbBusy=false;if(mounted)scheduleThumbs(displayed,archive,generation,trashOpen)}
     }
-    function toggle(r:Candidate){if(!reviewable||deleting)return;const next=new Map(selected);const id=identity(r);if(next.has(id))next.delete(id);else if(next.size<128&&selectedBytes+r.size<=512*1024*1024)next.set(id,ref(r));else{removalNotice="За один раз — не более 128 файлов и 512 МБ.";return}selected=next;confirming=false}
+    function addDragged(id:string){const r=displayed.find(r=>identity(r)===id);if(r&&!selected.has(id))toggle(r)}
+    function addTrashDragged(id:string){if(trashItems.some(r=>r.operation_id===id)&&!trashSelection.has(id))toggleTrash(id)}
+    function toggle(r:Candidate){if(!reviewable||deleting)return;const next=new Map(selected);const id=identity(r);if(next.has(id))next.delete(id);else if(next.size<128&&unique(results).filter(x=>next.has(identity(x))).reduce((n,x)=>n+x.size,0)+r.size<=512*1024*1024)next.set(id,ref(r));else{removalNotice="За один раз — не более 128 файлов и 512 МБ.";return}selected=next;confirming=false}
     function setFilter(value:string){filter=value;page=1;confirming=false}
     async function removeSelected(){
         if(!confirming||!canRemove||token===null||!archive)return;
@@ -180,7 +183,7 @@
     {#if confirming}<div class="notice confirm" role="alert">Переместить {selected.size} файлов в корзину? Их можно восстановить. <button class="subtle" type="button" on:click={()=>confirming=false}>Отмена</button><button type="button" class="danger-action" disabled={!canRemove} on:click={removeSelected}>Подтвердить</button></div>{/if}
     {/if}
     {#if trashOpen}
-        <div class="trash-panel">
+        <div class="trash-panel" use:dragSelect={{enabled:!trashBusy&&!importActive&&!busy,add:addTrashDragged}}>
             <div class="trash-head"><span>Освободите место окончательным удалением.</span>{#if importActive||busy}<span>Для восстановления завершите очередь и анализ.</span>{/if}</div>
             {#if removalNotice}<div class="notice">{removalNotice}</div>{/if}
             {#if error}<div class="notice"><FriendlyError message={error} fallback="Не удалось завершить действие."/></div>{/if}
@@ -194,18 +197,18 @@
                 <button type="button" class="danger-action" disabled={trashBusy||busy||importActive} on:click={purgeSelected}>Удалить безвозвратно</button>
             </div>{/if}
             {#if trashItems.length}<div class="trash-list">{#each trashItems as item (item.operation_id)}
-                <label><input type="checkbox" checked={trashSelection.has(item.operation_id)} disabled={trashBusy} on:change={()=>toggleTrash(item.operation_id)}/><span title={item.rel_path}>{item.rel_path.split('/').pop()}</span><small>{item.purge_started?"Удаление начато · ":""}{size(item.size)}</small></label>
+                <label data-drag-select={item.operation_id}><input type="checkbox" checked={trashSelection.has(item.operation_id)} disabled={trashBusy} on:change={()=>toggleTrash(item.operation_id)}/><span title={item.rel_path}>{item.rel_path.split('/').pop()}</span><small>{item.purge_started?"Удаление начато · ":""}{size(item.size)}</small></label>
             {/each}</div>{:else}<span class="trash-empty">{trashBusy?'Загрузка…':'Корзина пуста.'}</span>{/if}
         </div>
     {:else}
     <nav class="cleanup-filters" aria-label="Категории">
         {#each categories as value}<button type="button" class:active={filter===value} aria-pressed={filter===value} on:click={()=>setFilter(value)}>{filterLabels[value]} <span>{number(unique(results.filter(r=>matches(r,value))).length)}</span></button>{/each}
     <button type="button" class="subtle" on:click={retryMissing} title="Обновить недоступные превью">↻ Превью</button></nav>
-    <div class="cleanup-scroll">
+    <div class="cleanup-scroll" use:dragSelect={{enabled:reviewable&&!deleting&&!importActive,add:addDragged}}>
         {#if displayed.length}
             <div class="cleanup-grid">
                 {#each displayed as r (key(r))}
-                    <article class="card" class:selected={selected.has(identity(r))}>
+                    <article class="card" data-drag-select={identity(r)} class:selected={selected.has(identity(r))}>
                         <button class="photo" type="button" aria-label={'Открыть '+r.rel_path.split('/').pop()} on:click={()=>dispatch('open',ref(r))}>
                             {#if thumbs[identity(r)]}<img src={thumbs[identity(r)]??''} alt={r.rel_path.split('/').pop()} loading="lazy" decoding="async" draggable="false" on:error={()=>brokenThumb(identity(r))}/>
                             {:else}<div class="placeholder"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="m4 17 5-5 4 4 3-3 4 4"/></svg><small>{thumbs[identity(r)]===null?((thumbRetry.get(identity(r))?.attempts??0)>=4?'Нет превью':'Загрузка…'):''}</small></div>{/if}

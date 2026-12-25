@@ -9,7 +9,8 @@
         asset_id: number; asset_uuid: string; kind: string; favorite: boolean; hidden: boolean;
         taken_at_utc: string | null; date_source?:'apple_capture'|'file_modified'|null;tz_offset_minutes?:number|null;imported_at?:string|null; live_companion_asset_id?:number|null;live_companion_rel_path?:string|null;live_is_motion?:boolean; resource_kind: string; rel_path: string; abs_path: string; size: number; sha256: string; verified_import?:boolean;available?:boolean;browse_session?:number|null;
     };
-    type Album = { id: number; uuid: string; name: string; visible_members: number };
+    type Album = { id: number; uuid: string; name: string; visible_members: number; unverified_person?:boolean };
+    let showUnverified=false,reviewLimit=80;
     const appleKinds=[{id:'person',title:'Люди'},{id:'place',title:'Места'},{id:'memory',title:'Воспоминания'}] as const;
     function appleKind(album:Album){
         return appleKinds.find(k=>album.uuid.startsWith('apple-collection:'+k.id+':'))?.id??null;
@@ -55,7 +56,7 @@
         }
     }
     async function loadAlbumCovers(list:Album[],seq:number){
-        const visible=list.filter(a=>a.visible_members>0);
+        const visible=list.filter(a=>a.visible_members>0&&!a.unverified_person);
         // Reserve a cover for each real source grouping and normal albums; at most six total.
         const first=[visible.find(normalAlbum),...appleKinds.map(k=>visible.find(a=>appleKind(a)===k.id))].filter((a):a is Album=>!!a);
         const candidates=[...first,...visible.filter(a=>!first.some(f=>f.id===a.id))].slice(0,6);
@@ -179,7 +180,8 @@
     $: current = albums.find(a=>a.id===albumId);
     $: ordinaryAlbums=albums.filter(normalAlbum);
     $: folderListing=folderView(ordinaryAlbums,hierarchy,folderSelection);
-    $: importedGroups=appleKinds.map(k=>({...k,albums:albums.filter(a=>a.visible_members>0&&appleKind(a)===k.id)})).filter(k=>k.albums.length>0);
+    $: importedGroups=appleKinds.map(k=>({...k,albums:albums.filter(a=>a.visible_members>0&&appleKind(a)===k.id&&!a.unverified_person)})).filter(k=>k.albums.length>0);
+    $: unverifiedPeople=albums.filter(a=>a.visible_members>0&&appleKind(a)==='person'&&a.unverified_person);
     $: memberIds = new Set(members.map(i=>i.asset_id));
     $: base = mode==='add' ? distinct(all).filter(i=>i.asset_id>0&&!memberIds.has(i.asset_id)) : albumId===null ? distinct(all) : distinct(members);
     function logical(list:Item[]):Item[]{
@@ -388,6 +390,15 @@
                     </button>
                 {/each}</div>
             {/each}
+            {#if unverifiedPeople.length}
+                <details class="people-review" bind:open={showUnverified}>
+                    <summary title="Сохранённые группы: отображение в разделе «Люди» на iPhone не подтверждено">Другие группы людей · {unverifiedPeople.length}</summary>
+                    {#if showUnverified}<div class="album-grid">{#each unverifiedPeople.slice(0,reviewLimit) as album(album.uuid)}
+                        <button class="album-card" aria-label={album.name+" · "+album.visible_members} title="Сохранённая группа; наличие в разделе Люди на iPhone не подтверждено" on:click={()=>choose(album.id)}>
+                            <div class="album-art" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="8" r="3"/><path d="M5 20v-2c0-3 3-5 7-5s7 2 7 5v2"/></svg></div><strong>{album.name}</strong><small class="album-origin">{album.visible_members} объектов</small>
+                        </button>{/each}</div>{#if unverifiedPeople.length>reviewLimit}<button class="btn" on:click={()=>reviewLimit+=80}>Показать ещё</button>{/if}{/if}
+                </details>
+            {/if}
             {#if locationCount>0}
                 <h3 class="section-heading source-group-heading">Места </h3>
                 <div class="album-grid source-group">
@@ -516,4 +527,5 @@ p{font-size:12px;margin:3px 0;color:var(--text-secondary)}.error{color:var(--dan
 .date-card.year-open{border-color:var(--accent);background:var(--bg-grid)}.year-all{font-size:11px}
 @supports(backdrop-filter:blur(10px)){.detail-head{background:var(--glass);backdrop-filter:blur(10px)}}
 @media(prefers-reduced-transparency:reduce),(forced-colors:active){.detail-head{background:var(--glass-solid);backdrop-filter:none}}
+    .people-review{margin:8px 0;color:var(--text-secondary);font-size:12px}.people-review summary{cursor:pointer;width:max-content;max-width:100%;padding:7px 0}.people-review .album-grid{margin-top:7px}.people-review .btn{margin-top:7px}
 </style>

@@ -90,6 +90,42 @@ fn ordinary(meta:&fs::Metadata,dir:bool)->bool{
     }
     true
 }
+
+/// A folder that contains its own Imported tree is a managed archive boundary.
+/// The existence check is metadata-only. Unsafe/reparse/denied Imported paths
+/// fail closed, rather than accidentally expanding a managed archive to a drive.
+fn managed_layout(root:&Path)->bool{
+    match fs::symlink_metadata(root.join("imported")){
+        Ok(m)=>m.is_dir()||m.file_type().is_symlink(),
+        Err(e)=>e.kind()!=std::io::ErrorKind::NotFound,
+    }
+}
+fn nested_archive(dir:&Path)->bool{
+    managed_layout(dir)||match fs::symlink_metadata(dir.join(".ifoto")){
+        Ok(m)=>m.is_dir()||m.file_type().is_symlink(),
+        Err(e)=>e.kind()!=std::io::ErrorKind::NotFound,
+    }
+}
+/// The managed root owns only its direct Imported tree. Plain explicit folder
+/// browsing remains recursive, but never enters another archive layout or
+/// service directory. The immediate Imported directory is special even if an
+/// earlier version accidentally created a separate catalog for that directory.
+pub(crate) fn within_archive_scope(root:&Path,rel:&str)->bool{
+    let parts=rel.split('/').collect::<Vec<_>>();
+    if parts.is_empty()||parts.len()>MAX_DEPTH+1||parts.iter().enumerate().any(|(i,p)|!allowed_name(p,i+1<parts.len())){return false}
+    let managed=managed_layout(root);
+    if managed&&(parts.len()<2||!parts[0].eq_ignore_ascii_case("imported")){return false}
+    let mut path=root.to_path_buf();
+    for (i,part) in parts.iter().take(parts.len()-1).enumerate(){
+        path.push(part);
+        match fs::symlink_metadata(&path){Ok(m) if ordinary(&m,true)=>{},Ok(_)=>return false,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>break,Err(_)=>return false}
+        if managed&&i==0{continue}
+        if part.eq_ignore_ascii_case("imported") {return false}
+        if nested_archive(&path){return false}
+    }
+    true
+}
+
 fn relative(root:&Path,path:&Path)->Option<String>{
     let rel=path.strip_prefix(root).ok()?;
     let parts=rel.iter().map(|x|x.to_str()).collect::<Option<Vec<_>>>()?;
@@ -99,8 +135,8 @@ fn relative(root:&Path,path:&Path)->Option<String>{
 /// Hold every ancestor without share-delete and validate the final ordinary
 /// handle. The returned file is never read or hashed by the browse index.
 pub(crate) fn checked_browse_path(root:&Path,rel:&str)->Option<(PathBuf,Vec<fs::File>)>{
+    if !within_archive_scope(root,rel){return None}
     let parts=rel.split('/').collect::<Vec<_>>();
-    if parts.is_empty()||parts.len()>MAX_DEPTH+1||parts.iter().enumerate().any(|(i,p)|!allowed_name(p,i+1<parts.len())){return None}
     let mut path=root.to_path_buf();let mut holds=Vec::new();
     holds.push(crate::recovery_commands::checked_handle(root,true).ok()?);
     for (i,part) in parts.iter().enumerate(){
@@ -171,6 +207,7 @@ impl Walk<'_>{
             let Ok(meta)=entry.metadata() else{self.unavailable();continue};
             let is_dir=meta.is_dir();
             if !allowed_name(&name,is_dir)||!ordinary(&meta,is_dir){self.excluded();continue}
+            if is_dir&&(name.eq_ignore_ascii_case("imported")||nested_archive(&path)){self.excluded();continue}
             if !is_dir&&!crate::state::is_media(&path){continue}
             let modified=meta.modified().ok();
             let date=(if is_dir{folder_date_hint(&name)}else{None})
@@ -214,7 +251,18 @@ fn scan_prioritized(root:&Path,snapshot:&Mutex<Snapshot>,stop:&AtomicBool,priori
 }
 fn scan_with_limits(root:&Path,snapshot:&Mutex<Snapshot>,stop:&AtomicBool,priority:&[String],limits:WalkLimits){
     let mut walk=Walk{root,snapshot,stop,limits,last_flush:Instant::now(),status:BrowseStatus::default(),batch:Vec::with_capacity(64),seen:HashSet::new()};
-    walk.priority(priority);walk.walk(root,0);walk.status.done=true;walk.flush();
+    walk.priority(priority);
+    if managed_layout(root){
+        let candidate=root.join("imported");
+        match fs::symlink_metadata(&candidate){
+            Ok(m) if ordinary(&m,true)=>match candidate.canonicalize(){
+                Ok(path) if path.parent()==Some(root)&&path.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.eq_ignore_ascii_case("imported"))=>{
+                    if let Ok(_root_hold)=crate::recovery_commands::checked_handle(root,true){walk.walk(&path,1)}else{walk.unavailable()}
+                },_=>walk.excluded()
+            },_=>walk.excluded()
+        }
+    }else{walk.walk(root,0)}
+    walk.status.done=true;walk.flush();
 }
 #[cfg(test)]
 fn scan(root:&Path,snapshot:&Mutex<Snapshot>,stop:&AtomicBool){scan_prioritized(root,snapshot,stop,&[])}
@@ -231,6 +279,26 @@ mod tests{
         assert!(g.rows.iter().any(|r|r.rel=="direct.jpg"&&r.id<0));assert!(g.rows.iter().any(|r|r.rel=="camera/a.mov"&&r.is_video));
         assert!(checked_browse_path(&root,"direct.jpg").is_some());assert!(checked_browse_path(&root,".ifoto/secret.jpg").is_none());assert!(checked_browse_path(&root,"../direct.jpg").is_none());
         assert!(!root.join("catalog.db").exists());assert_eq!(fs::read(root.join("direct.jpg")).unwrap(),b"synthetic");
+    }
+    #[test]fn managed_drive_isolated_from_siblings_and_nested_archives(){
+        let dir=tempfile::tempdir().unwrap();let root=dir.path().canonicalize().unwrap();
+        for p in ["imported/2026-12","Data iPhone/imported","Games/screenshots","imported/imported","imported/nested/imported","imported/.ifoto-trash","imported/private/.ifoto"]{fs::create_dir_all(root.join(p)).unwrap();}
+        for p in ["imported/2026-12/own.jpg","Data iPhone/imported/second.jpg","Games/screenshots/game.jpg","imported/imported/accidental.jpg","imported/nested/imported/nested.jpg","imported/.ifoto-trash/removed.jpg","imported/private/x.jpg","direct.jpg"]{fs::write(root.join(p),b"synthetic").unwrap()}
+        let snap=Mutex::new(Snapshot::default());
+        scan_prioritized(&root,&snap,&AtomicBool::new(false),&["Data iPhone/imported/second.jpg".into(),"Games/screenshots/game.jpg".into(),"imported/imported/accidental.jpg".into()]);
+        let g=snap.lock().unwrap();assert!(g.status.done);assert_eq!(g.rows.iter().map(|r|r.rel.as_str()).collect::<Vec<_>>(),vec!["imported/2026-12/own.jpg"]);drop(g);
+        assert!(checked_browse_path(&root,"imported/2026-12/own.jpg").is_some());
+        for p in ["Data iPhone/imported/second.jpg","Games/screenshots/game.jpg","direct.jpg","imported/imported/accidental.jpg","imported/nested/imported/nested.jpg","imported/.ifoto-trash/removed.jpg","imported/private/x.jpg"]{assert!(checked_browse_path(&root,p).is_none(),"{p}")}
+        let second=root.join("Data iPhone").canonicalize().unwrap();let s=Mutex::new(Snapshot::default());scan(&second,&s,&AtomicBool::new(false));assert_eq!(s.lock().unwrap().rows[0].rel,"imported/second.jpg");
+        assert_eq!(fs::read(root.join("Games/screenshots/game.jpg")).unwrap(),b"synthetic");
+    }
+    #[test]fn plain_folder_browse_skips_nested_managed_trees_but_keeps_loose_media(){
+        let dir=tempfile::tempdir().unwrap();let root=dir.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join("photo-folder")).unwrap();fs::create_dir_all(root.join("different archive/imported")).unwrap();
+        fs::write(root.join("photo-folder/own.jpg"),b"x").unwrap();fs::write(root.join("different archive/imported/other.jpg"),b"x").unwrap();
+        let snap=Mutex::new(Snapshot::default());scan(&root,&snap,&AtomicBool::new(false));
+        assert_eq!(snap.lock().unwrap().rows.iter().map(|r|r.rel.as_str()).collect::<Vec<_>>(),vec!["photo-folder/own.jpg"]);
+        assert!(checked_browse_path(&root,"different archive/imported/other.jpg").is_none());
     }
     #[test]fn flat_scan_emits_newest_before_oldest_and_priority_does_not_duplicate(){
         let dir=tempfile::tempdir().unwrap();let root=dir.path().canonicalize().unwrap();

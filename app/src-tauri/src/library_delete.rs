@@ -166,7 +166,6 @@ pub(crate) fn prepare(app:&AppHandle,archive_path:&str,entries:&[LibraryDeleteRe
     let state=app.state::<Mutex<AppState>>();let guard=state.lock().map_err(|_|"Архив недоступен")?;
     let plan_state=app.state::<LibraryDeleteState>();
     *plan_state.plan.lock().map_err(|_|"Выбор недоступен")?=None;
-    if crate::localsend_ui::archive_switch_blocked(app){return Err("Остановите приём по Wi-Fi.".into())}
     let worker=guard.importer.clone().ok_or("Импортёр недоступен")?;
     let _gate=worker.gate.try_lock().map_err(|_|"Дождитесь окончания импорта.")?;
     let a=guard.archive.as_ref().filter(|a|a.root.to_string_lossy()==archive_path).ok_or("Активный архив изменён.")?;
@@ -295,7 +294,6 @@ fn move_group(root:&Path,logical:&Logical,trash:&Path)->Result<(),String>{
 }
 pub(crate) fn commit(app:&AppHandle,archive_path:&str,token:u64)->Result<LibraryRemoved,String>{
     let state=app.state::<Mutex<AppState>>();let mut guard=state.lock().map_err(|_|"Архив недоступен")?;
-    if crate::localsend_ui::archive_switch_blocked(app){return Err("Остановите приём по Wi-Fi.".into())}
     let worker=guard.importer.clone().ok_or("Импортёр недоступен")?;
     let _gate=worker.gate.try_lock().map_err(|_|"Дождитесь окончания импорта.")?;
     let a=guard.archive.as_mut().filter(|a|a.root.to_string_lossy()==archive_path).ok_or("Активный архив изменён.")?;
@@ -371,7 +369,18 @@ mod tests{
         let dir=tempfile::tempdir().unwrap();let root=dir.path().canonicalize().unwrap();
         fs::create_dir_all(root.join("imported")).unwrap();let a=Archive::open(root).unwrap();wait(&a);(dir,a)
     }
+    fn unmanaged_fixture()->(tempfile::TempDir,Archive){
+        let dir=tempfile::tempdir().unwrap();let root=dir.path().canonicalize().unwrap();
+        let a=Archive::open(root).unwrap();wait(&a);(dir,a)
+    }
     fn r(id:i64)->LibraryDeleteRef{LibraryDeleteRef{asset_id:id,browse_session:None}}
+    #[test]fn managed_archive_refuses_stale_catalog_id_from_nested_archive(){
+        let (_dir,a)=fixture();let dev=a.catalog.device("local","fixture",None).unwrap();
+        fs::create_dir_all(a.root.join("imported/imported")).unwrap();
+        let id=make(&a,dev,"other","imported/imported/other.jpg","photo",b"other archive",false);
+        assert!(select(&a,&[r(id)]).is_err());
+        assert_eq!(fs::read(a.root.join("imported/imported/other.jpg")).unwrap(),b"other archive");
+    }
     #[test]fn manual_favorite_video_and_still_preserve_catalog_and_restore(){
         let (_d,a)=fixture();let dev=a.catalog.device("local","fixture",None).unwrap();
         let still=make(&a,dev,"still","imported/favorite.jpg","photo",b"photo fixture",true);
@@ -426,7 +435,7 @@ mod tests{
         assert_eq!(rows.iter().map(|r|r.asset_id).collect::<HashSet<_>>(),HashSet::from([s,v]));
     }
     #[test]fn unmanaged_exact_browse_identity_moves_and_restores_without_catalog_creation(){
-        let (_d,mut a)=fixture();let original=a.root.join("direct.webp");fs::write(&original,b"direct photo").unwrap();
+        let (_d,mut a)=unmanaged_fixture();let original=a.root.join("direct.webp");fs::write(&original,b"direct photo").unwrap();
         a.browse=crate::folder_browse::FolderBrowse::start(a.root.clone());wait(&a);
         let row=a.browse.rows().into_iter().find(|r|r.rel=="direct.webp").unwrap();
         let selection=select(&a,&[LibraryDeleteRef{asset_id:row.id,browse_session:Some(a.browse.session)}]).unwrap();
@@ -439,7 +448,7 @@ mod tests{
         assert_eq!(fs::read(&original).unwrap(),b"direct photo");assert!(a.catalog.library().unwrap().is_empty());
     }
     #[test]fn stale_unmanaged_identity_ambiguous_live_and_stale_plan_refused(){
-        let (d,mut a)=fixture();let path=a.root.join("direct.jpg");fs::write(&path,b"fixture").unwrap();
+        let (d,mut a)=unmanaged_fixture();let path=a.root.join("direct.jpg");fs::write(&path,b"fixture").unwrap();
         a.browse=crate::folder_browse::FolderBrowse::start(a.root.clone());wait(&a);
         let row=a.browse.rows().into_iter().find(|r|r.rel=="direct.jpg").unwrap();
         let entry=LibraryDeleteRef{asset_id:row.id,browse_session:Some(a.browse.session)};

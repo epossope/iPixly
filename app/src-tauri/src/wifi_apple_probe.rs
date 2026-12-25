@@ -1,5 +1,8 @@
 //! Candidate only; no caller/IPC is registered. Apple's daemon loopback only.
 //! Bounded wire subset, deliberately avoids idevice 0.1.68 unchecked TLS and raw plist debug logs.
+#[path = "wifi_apple_lan.rs"]
+pub(crate) mod lan;
+
 use crate::wifi_apple_daemon_guard::{self, DaemonIdentity};
 use plist::{Dictionary, Value};
 use rustls::{
@@ -266,6 +269,15 @@ fn network_row<'a>(rows: &'a [Row], udid: &str) -> Result<&'a Row> {
 /// No Deserialize; never construct from arbitrary user IP, frontend UDID, or generic RPC.
 pub(crate) struct ApprovedDevice {
     udid: String,
+}
+/// USB-only enrollment, after native user consent. No choice based on name or
+/// IP, and no selection when several physical USB Apple devices are present.
+pub(crate) async fn unique_approved_usb()->Result<ApprovedDevice>{
+    let daemon=daemon_identity().await?;let current=roster(&daemon).await?;
+    let mut rows=current.iter().filter(|r|!r.network);
+    let one=rows.next().ok_or("Connect iPhone using USB")?;
+    if rows.next().is_some(){return Err("Select one USB iPhone")}
+    ApprovedDevice::from_existing_trusted_usb_selection(&one.udid,true)
 }
 impl ApprovedDevice {
     pub(crate) fn from_existing_trusted_usb_selection(

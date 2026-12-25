@@ -1,5 +1,6 @@
 <script lang="ts">
     import { createEventDispatcher, onMount, tick } from 'svelte';
+    import {dragSelect} from './dragSelect';
     import PhotoContextMenu from './PhotoContextMenu.svelte';
     import { layoutPhotos, visibleRows, photoGroupLabel, overviewCell, type PhotoGrouping, type PhotoTile, type PhotoLayout } from './photoLayout';
     export let items:PhotoTile[]=[];
@@ -91,6 +92,7 @@
         void tick().then(()=>{if(mounted){lastRange='';sendRange(shown)}});
         return()=>{mounted=false;observer.disconnect();if(frame)cancelAnimationFrame(frame)};
     });
+    function addDragged(id:string){const tile=items.find(t=>t.id===id);if(active&&selectMode&&selectable&&!disabled&&tile&&(!tile.readonly||allowReadonlySelection)&&!selected.has(id))dispatch('toggle',id)}
     function activate(tile:PhotoTile){
         if(disabled)return;
         if(selectMode&&selectable&&(!tile.readonly||allowReadonlySelection))dispatch('toggle',tile.id);
@@ -98,13 +100,13 @@
     }
 </script>
 <!-- svelte-ignore a11y-no-noninteractive-tabindex a11y-no-noninteractive-element-interactions: scroll region is intentionally keyboard-scrollable and supports explicit Delete for selection -->
-<div class="photo-scroll" class:overview={grouping!=='day'} bind:this={viewport} on:scroll={onScroll} on:keydown={regionKey} role="region" aria-label="Лента фотографий" tabindex="0">
+<div class="photo-scroll" class:overview={grouping!=='day'} bind:this={viewport} use:dragSelect={{enabled:active&&selectMode&&selectable&&!disabled,add:addDragged}} on:scroll={onScroll} on:keydown={regionKey} role="region" aria-label="Лента фотографий" tabindex="0">
     <div class="photo-canvas" style:height={geometry.height+'px'}>
         {#each shown as row (row.key)}
             {#if row.tiles}
                 <div class="photo-row" style:top={row.top+'px'} style:height={geometry.cell+'px'} style:grid-template-columns={'repeat('+geometry.columns+', minmax(0,1fr))'} style:gap={geometry.gap+'px'}>
                     {#each row.tiles as tile (tile.id)}
-                        <article class="photo-tile" class:selecting={selectMode} class:chosen={selected.has(tile.id)}>
+                        <article class="photo-tile" data-drag-select={selectMode&&selectable&&(!tile.readonly||allowReadonlySelection)?tile.id:undefined} class:selecting={selectMode} class:chosen={selected.has(tile.id)}>
                             <button type="button" class="photo-open" on:click={()=>activate(tile)} on:contextmenu={e=>showMenu(tile,e)} on:keydown={e=>menuKey(tile,e)} aria-haspopup="menu" aria-label={(selectMode?'Выбрать ':'Открыть ')+tile.name} title={tile.name} {disabled}>
                                 {#if tile.preview || thumbs[tile.id]}
                                     <img src={tile.preview??thumbs[tile.id]??''} alt={tile.name} loading="lazy" decoding="async" draggable="false" on:error={()=>dispatch('broken',tile.id)}/>

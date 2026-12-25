@@ -22,7 +22,28 @@ impl AppleCollectionKind {
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub struct AppleCollectionTag {pub kind:AppleCollectionKind,pub uuid:String,pub title:String}
 fn valid_uuid(uuid:&str)->bool{uuid.len()==36&&uuid.bytes().enumerate().all(|(i,b)|if [8,13,18,23].contains(&i){b==b'-'}else{b.is_ascii_hexdigit()})}
+/// Reserved label emitted by our source adapter for a key-face-backed group
+/// whose Apple display name is absent. A stored cluster is not evidence of
+/// native People-screen visibility. Legacy catalogs preserve only this label.
+pub const UNVERIFIED_PERSON_LABEL:&str="Группа без имени";
+fn collection_collision_name(name:&str,uuid:&str)->String{
+    use sha2::{Digest,Sha256};
+    let digest=Sha256::digest(uuid.as_bytes()).iter().map(|b|format!("{b:02x}")).collect::<String>();
+    let suffix=format!(" · iPhone {}",&digest[..12]);
+    let prefix:String=name.chars().take(100-suffix.chars().count()).collect();
+    format!("{prefix}{suffix}")
+}
+fn unverified_person_name(uuid:&str,name:&str)->bool{
+    name==UNVERIFIED_PERSON_LABEL||name==collection_collision_name(UNVERIFIED_PERSON_LABEL,uuid)
+}
 impl Album {
+    /// Default People view excludes unverified source clusters, but the album
+    /// and exact membership remain available separately for review. An older
+    /// catalog has no separate provenance column; a literal name equal to the
+    /// reserved placeholder is indistinguishable and remains reviewable.
+    pub fn unverified_apple_person(&self)->bool{
+        self.apple_collection_kind()==Some(AppleCollectionKind::Person)&&unverified_person_name(&self.uuid,&self.name)
+    }
     /// Typed collections are stored using a reserved namespace in the existing
     /// album UUID column. Local user albums and ordinary Apple albums remain
     /// unchanged. The title is never used as identity or category inference.
@@ -117,15 +138,19 @@ impl Catalog {
         for tag in tags{
             let name=name_checked(&tag.title)?;
             let uuid=format!("apple-collection:{}:{device_hash}:{}",tag.kind.as_str(),tag.uuid.to_ascii_lowercase());
-            let existing:Option<i64>=tx.query_row("SELECT id FROM albums WHERE uuid=?1",[&uuid],|r|r.get(0)).optional()?;
-            let album=match existing{Some(id)=>id,None=>{
+            let existing:Option<(i64,String)>=tx.query_row("SELECT id,name FROM albums WHERE uuid=?1",[&uuid],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+            let album=match existing{Some((id,old_name))=>{
+                // The same verified source UUID now has a real name: promote a
+                // previous placeholder, without dropping/recreating members or
+                // overriding any already named/locally renamed collection.
+                if tag.kind==AppleCollectionKind::Person&&unverified_person_name(&uuid,&old_name)&&name!=UNVERIFIED_PERSON_LABEL{
+                    let name_exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM albums WHERE name=?1 COLLATE NOCASE AND id<>?2)",params![name,id],|r|r.get(0))?;
+                    let chosen=if name_exists{collection_collision_name(name,&uuid)}else{name.to_owned()};
+                    tx.execute("UPDATE albums SET name=?1 WHERE id=?2",params![chosen,id])?;
+                }id
+            },None=>{
                 let name_exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM albums WHERE name=?1 COLLATE NOCASE)",[name],|r|r.get(0))?;
-                let chosen=if name_exists{
-                    let digest=Sha256::digest(uuid.as_bytes()).iter().map(|b|format!("{b:02x}")).collect::<String>();
-                    let suffix=format!(" · iPhone {}",&digest[..12]);
-                    let prefix:String=name.chars().take(100-suffix.chars().count()).collect();
-                    format!("{prefix}{suffix}")
-                }else{name.to_owned()};
+                let chosen=if name_exists{collection_collision_name(name,&uuid)}else{name.to_owned()};
                 tx.query_row("INSERT INTO albums(uuid,name) VALUES(?1,?2) RETURNING id",params![uuid,chosen],|r|r.get(0))?
             }};
             added+=tx.execute("INSERT INTO album_members(album_id,asset_id) VALUES(?1,?2) ON CONFLICT(album_id,asset_id) DO NOTHING",params![album,asset])?;
@@ -386,6 +411,20 @@ mod tests {
         cat.set_hidden(a,true).unwrap();assert!(cat.album_items(person).unwrap().is_empty());assert_eq!(cat.link_apple_collections("phone-3",&sha,42,&tags).unwrap(),0);
         drop(cat);let cat=Catalog::open(&path).unwrap();assert_eq!(cat.albums().unwrap().len(),5);assert_eq!(cat.all_resources().unwrap().len(),1);
         cat.set_hidden(a,false).unwrap();assert_eq!(cat.album_items(person).unwrap()[0].asset_id,a);
+    }
+    #[test]
+    fn unnamed_person_placeholders_are_review_only_and_can_gain_a_verified_name(){
+        let dir=tempfile::tempdir().unwrap();let cat=Catalog::open(&dir.path().join("catalog.db")).unwrap();
+        let d=cat.device("apple_usb","synthetic",None).unwrap();let a=cat.upsert_asset(d,"source","photo",None,None,true,false,false).unwrap();let sha="a".repeat(64);cat.record_resource(a,ResourceKind::Original,"imported/source.jpg",42,&sha).unwrap();
+        let local=cat.create_album(UNVERIFIED_PERSON_LABEL).unwrap();
+        let mut tags=[AppleCollectionTag{kind:AppleCollectionKind::Person,uuid:"11111111-1111-1111-1111-111111111111".into(),title:UNVERIFIED_PERSON_LABEL.into()},AppleCollectionTag{kind:AppleCollectionKind::Person,uuid:"22222222-2222-2222-2222-222222222222".into(),title:"Группа без имени (настоящее название)".into()}];
+        assert_eq!(cat.link_apple_collections("phone",&sha,42,&tags).unwrap(),2);let albums=cat.albums().unwrap();let review=albums.iter().find(|x|x.unverified_apple_person()).unwrap();let review_id=review.id;
+        assert!(review.name.contains(" · iPhone "));assert_eq!(albums.iter().filter(|x|x.unverified_apple_person()).count(),1);assert!(!albums.iter().find(|x|x.id==local).unwrap().unverified_apple_person());assert!(cat.album_items(review_id).unwrap()[0].favorite);
+        tags[0].title="Synthetic named".into();assert_eq!(cat.link_apple_collections("phone",&sha,42,&tags).unwrap(),0);
+        let renamed=cat.albums().unwrap().into_iter().find(|x|x.id==review_id).unwrap();assert_eq!(renamed.name,"Synthetic named");assert!(!renamed.unverified_apple_person());assert_eq!(cat.album_items(review_id).unwrap()[0].asset_id,a);
+        tags[0].title=UNVERIFIED_PERSON_LABEL.into();cat.link_apple_collections("phone",&sha,42,&tags).unwrap();assert_eq!(cat.albums().unwrap().into_iter().find(|x|x.id==review_id).unwrap().name,"Synthetic named");
+        // A plain placeholder with no name collision is also review-only.
+        let plain=Album{id:99,uuid:renamed.uuid.clone(),name:UNVERIFIED_PERSON_LABEL.into(),visible_members:1};assert!(plain.unverified_apple_person());
     }
     #[test]
     fn apple_album_folder_snapshot_is_virtual_scoped_and_preserves_flags(){

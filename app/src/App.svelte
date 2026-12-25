@@ -35,7 +35,7 @@
         abs_path: string;
         size: number;
         sha256: string;
-        preview?:string|null;verified_import?:boolean;available?:boolean;browse_session?:number|null;localsend_recoverable?:boolean;
+        preview?:string|null;verified_import?:boolean;available?:boolean;browse_session?:number|null;
         live_companion_asset_id?:number|null;
         live_companion_rel_path?:string|null;
         live_is_motion?:boolean;
@@ -53,8 +53,8 @@
     let retryingIds:number[]=[];
     let cancelBusy=false,cancelRevision=0,cancelDialog:HTMLDialogElement,cancelKeep:HTMLButtonElement,cancelArchivePath:string|null=null;
     $: cancelAvailable=queueCanCancel(queueSummary,progress);
-    $: cancelDisabled=resumeBusy||queueSyncPending||!!preparation?.active||!config?.archive||wifiAttention.active||wifiAttention.starting;
-    $: cancelReason=wifiAttention.active||wifiAttention.starting?"Сначала остановите приём по Wi-Fi":"Отменить оставшиеся задания очереди";
+    $: cancelDisabled=resumeBusy||queueSyncPending||!!preparation?.active||!config?.archive;
+    $: cancelReason="Отменить оставшиеся задания очереди";
     $: queueAction=queueActionFor(queueSummary,progress,config?.paused??false,preparation);
     $: queueVisible=queueChromeVisible(queueSummary,progress,preparation,resumeBusy||queueSyncPending,queueControlError);
     let importing = false;
@@ -231,7 +231,7 @@
     type DeletePlan={token:number;count:number;file_count:number;bytes:number;live_count:number};
     type DeleteResult={removed:DeleteRef[];failed:(DeleteRef&{error:string})[];quarantine_path:string};
     let deleteDialog:HTMLDialogElement,deleteKeep:HTMLButtonElement,deletePlan:DeletePlan|null=null,deleteArchive='',deleteError='',deleteCount=0,deleteGeneration=0,deleteRevision=0,deletePreparing=false,deleteCommitting=false;
-    $: deleteUnsafe=archiveSwitching||usbImporting||importing||registerBusy||liveReindexRunning||favoriteBatchBusy||wifiAttention.active||wifiAttention.starting||resumeBusy||cancelBusy||!!preparation?.active||!!progress?.running||queuePending>0||!!queueSummary&&(queueSummary.copying+queueSummary.verifying>0);
+    $: deleteUnsafe=archiveSwitching||usbImporting||importing||liveReindexRunning||favoriteBatchBusy||resumeBusy||cancelBusy||!!preparation?.active||!!progress?.running||queuePending>0||!!queueSummary&&(queueSummary.copying+queueSummary.verifying>0);
     $: deleteDisabled=deleteUnsafe||deletePreparing||deleteCommitting;
     function closeDelete(){if(deleteCommitting)return;deleteDialog?.close();onDeleteClosed()}
     function onDeleteClosed(){deleteGeneration++;deletePreparing=false;deletePlan=null;deleteError='';deleteArchive=''}
@@ -269,7 +269,6 @@
     let discoveryGraceTimer:ReturnType<typeof setTimeout>|undefined;
     let usbDisposed=false;
     let usbImporting=false;
-    let wifiAttention={active:false,starting:false,offer:false};
     let initialReady=false;
     async function discoverUsb(){
         if(deviceSearchBusy||usbDisposed)return;
@@ -387,7 +386,7 @@
         finally{browsePolling=false}
     }
     async function chooseArchive():Promise<void>{
-        if(archiveSwitching||usbImporting||importing||resumeBusy||wifiAttention.active||wifiAttention.starting||deletePreparing||deleteCommitting)return;
+        if(archiveSwitching||usbImporting||importing||resumeBusy||deletePreparing||deleteCommitting)return;
         try{
             const path=await invoke<string|null>('pick_folder');if(!path)return;
             archiveSwitching=true;libraryToken++;queuePollToken++;polling=false;closeViewer();
@@ -596,17 +595,6 @@
             :i.asset_id===item.asset_id&&i.resource_kind==='live_video'));
     }
     $: localCompanion=findLocalCompanion(viewerItem,items);
-    let registerBusy=false;
-    async function registerLegacy(i:Item){
-        const archivePath=config?.archive;
-        if(registerBusy||archiveSwitching||!archivePath||i.asset_id>=0||!i.localsend_recoverable||i.browse_session==null)return;
-        registerBusy=true;try{
-            const id=await invoke<number>('localsend_register_browse_item',{archivePath,browseSession:i.browse_session,assetId:i.asset_id,relPath:i.rel_path});
-            if(config?.archive!==archivePath||archiveSwitching)return;
-            if(id<=0)throw new Error('Не удалось подтвердить запись');
-            await refreshLibrary();toast='Фото добавлено в медиатеку. Теперь доступны действия.';setTimeout(()=>toast='',6000);
-        }catch(e){if(config?.archive===archivePath)error=String(e)}finally{registerBusy=false}
-    }
     function openCleanup(){query='';section='cleanup';void refreshLibrary()}
     async function openCleanupItem(ref:{asset_id:number;rel_path:string;browse_session:number|null}){
         const archivePath=config?.archive;if(!archivePath||archiveSwitching||section!=='cleanup')return;
@@ -664,7 +652,17 @@
                 if(attempt<2)await new Promise(resolve=>setTimeout(resolve,attempt===0?400:1000));
             }
             if(!current())return;
-            localMessage=localImage?'Показана миниатюра: полноразмерный предпросмотр недоступен.':/\.(heic|heif|avif)$/i.test(i.rel_path)?'Не удалось получить корректно ориентированный предпросмотр HEIF. Оригинал сохранён; проверьте поддержку формата Windows.':'Не удалось открыть изображение. Проверьте доступ к файлу и повторите.';
+            // In a dense grid an unopened tile may not yet have its own thumbnail.
+            // Request the verified small preview explicitly before reporting failure.
+            if(!localImage){
+                try{
+                    const small=await invoke<(string|null)[]>('archive_thumbnails',{archivePath,entries:[thumbEntry(i)],size:256});
+                    if(!current())return;
+                    if(small[0]){localImage=small[0];localQuality='Миниатюра'}
+                }catch{/* Preserve the original; show a clear retryable error below. */}
+            }
+            if(!current())return;
+            localMessage=localImage?'Показана миниатюра: полноразмерный предпросмотр недоступен.':/\.(heic|heif|avif)$/i.test(i.rel_path)?'Не удалось открыть фото HEIF. Оригинал сохранён.':'Не удалось открыть изображение. Проверьте доступ к файлу и повторите.';
         }finally{if(current())localBusy=false}
     }
     async function prepareNativeVideo(_item:Item,ticket:number){
@@ -783,7 +781,7 @@
             </button>
             <button type="button" class="sidebar-item import-parent" class:parent-current={importCurrent} aria-label="Импорт" aria-expanded={importExpanded} aria-controls="import-navigation" title="Импорт" data-tip="Импорт" on:click={toggleImport}>
                 <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="10" height="18" rx="2.5"/><path d="M6 5h4M6 18h4M16 7h5m-2-2 2 2-2 2M21 15h-5m2-2-2 2 2 2"/></svg><span class="nav-label">Импорт</span>
-                {#if !importExpanded&&(usbDevices.length||wifiAttention.offer||queuePending)}<span class="nav-dot online" aria-hidden="true"></span>{/if}
+                {#if !importExpanded&&(usbDevices.length||queuePending)}<span class="nav-dot online" aria-hidden="true"></span>{/if}
                 <svg class="nav-chevron" class:expanded={importExpanded} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
             </button>
             <div id="import-navigation" class="import-submenu" hidden={!importExpanded}>
@@ -791,7 +789,7 @@
                     <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M10 4h4M10 19h4"/></svg><span class="nav-label">iPhone по USB</span>{#if usbDevices.length>1}<span class="nav-badge" title={usbDevices.length+" устройств"}>{usbDevices.length}</span>{:else if usbDevices.length===1}<span class="nav-dot online" title="Подключён" aria-label="Подключён"></span>{/if}
                 </button>
                 <button type="button" class="sidebar-item sub-item" class:active={section==='wifi'} aria-label="Приём по Wi-Fi" aria-current={section==='wifi'?'page':undefined} title="Приём по Wi-Fi" data-tip="Приём по Wi-Fi" on:click={()=>section='wifi'}>
-                    <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M3 9a14 14 0 0 1 18 0M6 12.5a9 9 0 0 1 12 0M9 16a4.5 4.5 0 0 1 6 0"/><circle cx="12" cy="19" r="1" fill="currentColor" stroke="none"/></svg><span class="nav-label">Приём по Wi‑Fi</span>{#if wifiAttention.offer}<span class="nav-badge offer-badge" aria-label="Новые файлы">!</span>{:else if wifiAttention.active||wifiAttention.starting}<span class="nav-dot online" aria-hidden="true"></span>{/if}
+                    <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M3 9a14 14 0 0 1 18 0M6 12.5a9 9 0 0 1 12 0M9 16a4.5 4.5 0 0 1 6 0"/><circle cx="12" cy="19" r="1" fill="currentColor" stroke="none"/></svg><span class="nav-label">Приём по Wi‑Fi</span>
                 </button>
                 <button type="button" class="sidebar-item sub-item" class:active={section==='queue'} aria-label="Очередь" aria-current={section==='queue'?'page':undefined} title="Очередь" data-tip="Очередь" on:click={()=>section='queue'}>
                     <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M5 6h14M5 11h14M5 16h8"/><path d="m16 16 2 2 4-4"/></svg><span class="nav-label">Очередь</span>{#if queuePending}<span class="nav-badge" title={String(queuePending)+' в очереди'}>{queuePending>999?'999+':queuePending}</span>{/if}
@@ -837,7 +835,7 @@
                 {/key}
             {/if}
             <section class="persistent-wifi" hidden={section!=='wifi'} aria-hidden={section!=='wifi'}>
-                <WifiPanel archive={config?.archive ?? null} on:refresh={refresh} on:attention={e=>wifiAttention=e.detail} />
+                <WifiPanel archive={config?.archive ?? null} />
             </section>
             {#if section === 'wifi'}
                 <!-- Persistent Wi-Fi panel above. -->
@@ -849,13 +847,8 @@
                     <div class="storage-card">
                         <h3>Папка архива</h3>
                         <p>Здесь хранятся оригиналы фотографий и видео.</p>
-                        <div class="setting-path-row"><input aria-label="Путь к архиву" readonly value={readablePath(config?.archive,'Архив не выбран')} title={readablePath(config?.archive,'Архив не выбран')}/><button class="btn" on:click={chooseArchive} disabled={archiveSwitching||usbImporting||importing||liveReindexRunning||favoriteBatchBusy||wifiAttention.active||wifiAttention.starting}>Изменить…</button></div>
+                        <div class="setting-path-row"><input aria-label="Путь к архиву" readonly value={readablePath(config?.archive,'Архив не выбран')} title={readablePath(config?.archive,'Архив не выбран')}/><button class="btn" on:click={chooseArchive} disabled={archiveSwitching||usbImporting||importing||liveReindexRunning||favoriteBatchBusy}>Изменить…</button></div>
                         {#if config?.archive}<small class="storage-free">{fmtBytes(config.free_bytes)} свободно</small>{/if}
-                    </div>
-                    <div class="storage-card">
-                        <h3>Папка программы</h3>
-                        <p>Расположение установленного iPixly.</p>
-                        <input aria-label="Путь установки iPixly" readonly value={readablePath(config?.install_path,'Путь пока недоступен')} title={readablePath(config?.install_path,'Путь пока недоступен')}/>
                     </div>
                     <div class="storage-card action-card">
                         <h3>Добавить с компьютера</h3>
@@ -886,7 +879,7 @@
             {:else if section === 'recovery'}
                 {#key config.archive}<RecoveryPanel archivePath={config.archive} on:done={refresh} on:browse={()=>{section='library';void refreshLibrary()}}/>{/key}
             {:else if section === 'cleanup'}
-                {#key config.archive}<CleanupPanel archive={config.archive} deletionEnabled={true} importActive={wifiAttention.active||wifiAttention.starting||!!preparation?.active||queuePending>0||!!queueSummary&&(queueSummary.copying+queueSummary.verifying>0)} on:open={e=>openCleanupItem(e.detail)} on:back={()=>{section='library';void refreshLibrary()}} on:changed={()=>void refreshLibrary()}/>{/key}
+                {#key config.archive}<CleanupPanel archive={config.archive} deletionEnabled={true} importActive={!!preparation?.active||queuePending>0||!!queueSummary&&(queueSummary.copying+queueSummary.verifying>0)} on:open={e=>openCleanupItem(e.detail)} on:back={()=>{section='library';void refreshLibrary()}} on:changed={()=>void refreshLibrary()}/>{/key}
             {:else if section === 'collections'}
                 {#key config.archive+":"+browseSession}<Collections archivePath={config.archive} browseRevision={browseChange} {deleteRevision} {deleteDisabled} on:delete={e=>requestDelete(e.detail)} onOpen={openViewer}/>{/key}
             {:else if section === 'usb'}
@@ -894,7 +887,7 @@
             {:else if section === 'queue'}
                 <QueuePanel summary={queueSummary} runtime={progress} {preparation} rate={queueRate} {jobs} {retryingIds} refreshKey={cancelRevision} {cancelAvailable} {cancelDisabled} {cancelBusy} {cancelReason} controlError={queueControlError} on:cancel={requestCancelQueue} on:retry={e=>retryJob(e.detail)} on:changed={()=>pollImport()}/>
             {:else}
-                {#key config.archive+section+":"+browseSession}<ArchiveGallery archivePath={config.archive} section={section} items={visibleItems} {browseStatus} {decoderBootstrap} bind:query on:search={onSearch} on:open={e=>openViewer(e.detail.item,e.detail.siblings)} on:favorite={e=>toggleFav(e.detail)} on:hide={e=>toggleHide(e.detail)} selectionBusy={favoriteBatchBusy} {registerBusy} {deleteRevision} {deleteDisabled} on:delete={e=>requestDelete(e.detail)} on:register={e=>registerLegacy(e.detail)} on:cleanup={openCleanup} on:favoritebatch={e=>favoriteBatch(e.detail)}/>{/key}
+                {#key config.archive+section+":"+browseSession}<ArchiveGallery archivePath={config.archive} section={section} items={visibleItems} {browseStatus} {decoderBootstrap} bind:query on:search={onSearch} on:open={e=>openViewer(e.detail.item,e.detail.siblings)} on:favorite={e=>toggleFav(e.detail)} on:hide={e=>toggleHide(e.detail)} selectionBusy={favoriteBatchBusy} {deleteRevision} {deleteDisabled} on:delete={e=>requestDelete(e.detail)} on:cleanup={openCleanup} on:favoritebatch={e=>favoriteBatch(e.detail)}/>{/key}
             {/if}
         </div>
     </main>

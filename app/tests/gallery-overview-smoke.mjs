@@ -6,9 +6,10 @@ import http from 'node:http';
 import {spawn} from 'node:child_process';
 import assert from 'node:assert/strict';
 const root=path.dirname(fileURLToPath(import.meta.url));
-const dist=path.join(root,'../dist'),mock=fs.readFileSync(path.join(root,'mock-native-video.js'),'utf8')+"\nfor(let i=0;i<1600;i++)rows.push(row(100+i,'DEMO_'+i+'.JPG',{taken_at_utc:new Date(Date.UTC(2026,11,25-Math.floor(i/3))).toISOString(),favorite:i%13===0,available:true}));\nconst colors=['#cdbda1','#63747d','#a9bda2','#c59286','#8193a6','#bba9ba'];const originalInvoke=window.__TAURI_INTERNALS__.invoke;window.__TAURI_INTERNALS__.invoke=async(cmd,args={})=>cmd==='archive_thumbnails'?args.entries.map(e=>'data:image/svg+xml,'+encodeURIComponent('<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\"><rect width=\"100\" height=\"100\" fill=\"'+colors[Math.abs(e.asset_id)%colors.length]+'\"/><path d=\"M0 95L40 35 65 75 100 25V100H0Z\" fill=\"#fff\" opacity=\".25\"/></svg>')):originalInvoke(cmd,args);\n";
+const dist=path.join(root,'../dist');let mock=fs.readFileSync(path.join(root,'mock-native-video.js'),'utf8')+"\nfor(let i=0;i<1600;i++)rows.push(row(100+i,'DEMO_'+i+'.JPG',{taken_at_utc:new Date(Date.UTC(2026,11,25-Math.floor(i/3))).toISOString(),favorite:i%13===0,available:true}));\nconst colors=['#cdbda1','#63747d','#a9bda2','#c59286','#8193a6','#bba9ba'];const originalInvoke=window.__TAURI_INTERNALS__.invoke;window.__TAURI_INTERNALS__.invoke=async(cmd,args={})=>cmd==='archive_thumbnails'?args.entries.map(e=>'data:image/svg+xml,'+encodeURIComponent('<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\"><rect width=\"100\" height=\"100\" fill=\"'+colors[Math.abs(e.asset_id)%colors.length]+'\"/><path d=\"M0 95L40 35 65 75 100 25V100H0Z\" fill=\"#fff\" opacity=\".25\"/></svg>')):originalInvoke(cmd,args);\n";
+mock+=`\nif(location.search==='?fallback=1'){rows.push(row(99,'SYNTH_HEIF.HEIC',{taken_at_utc:'2027-01-01T12:00:00Z',available:true}));const orig=window.__TAURI_INTERNALS__.invoke;window.__mock.fullHEIF=0;window.__mock.smallHEIF=0;window.__TAURI_INTERNALS__.invoke=async(cmd,args={})=>{if(cmd!=='archive_thumbnails'||!args.entries.some(x=>x.asset_id===99))return orig(cmd,args);if(args.size===1600){window.__mock.fullHEIF++;return args.entries.map(()=>null)};const r=await orig(cmd,args);return r.map((v,i)=>{if(args.entries[i].asset_id!==99)return v;if(window.__mock.fullHEIF<3)return null;window.__mock.smallHEIF++;return v})}}\n`;
 const server=http.createServer((req,res)=>{
- let name=req.url==='/'?'index.html':req.url.replace(/^\//,'');
+ const cleanUrl=req.url.split("?")[0];let name=cleanUrl==='/'?'index.html':cleanUrl.replace(/^\//,'');
  if(name.includes('..'))return res.writeHead(404).end();
  let p=path.join(dist,name);
  if(!fs.existsSync(p))return res.writeHead(404).end();
@@ -45,9 +46,12 @@ try{
  await wait("!document.querySelector('.sidebar.rail')");
  const density=async v=>{await ev(`(()=>{const r=document.querySelector('.archive-gallery input[type=range]');r.value=${v};r.dispatchEvent(new Event('input',{bubbles:true}));})()`);};
  await density(44);
+ await wait("document.querySelectorAll('.photo-tile').length>=180");
+ const previousDense=await ev("document.querySelectorAll('.photo-tile').length");
+ await density(32);
  await wait("document.querySelector('.photo-scroll.overview')&&document.querySelector('.photo-day span').textContent.trim()==='2026'");
  await wait("document.querySelectorAll('.photo-tile img').length>=250");
- const dense=await ev("document.querySelectorAll('.photo-tile').length");assert(dense>180&&dense<640);
+ const dense=await ev("document.querySelectorAll('.photo-tile').length");assert(dense>previousDense&&dense<1088);
  const shot=await screenshot('year-overview');
  await ev("document.querySelector('.photo-scroll').scrollTop=1e9");
  await wait("document.querySelector('.photo-day span')?.textContent.trim()==='2025'||[...document.querySelectorAll('.photo-day span')].some(x=>x.textContent.trim()==='2025')||document.querySelectorAll('.photo-tile').length>0&&document.querySelector('.photo-scroll').scrollTop>1000");
@@ -58,5 +62,12 @@ try{
  assert(await ev("document.querySelectorAll('.photo-tile').length<"+dense));
  await ev("document.querySelector('.photo-open').click()");
  await wait("document.querySelector('.viewer')||document.querySelector('.photo-viewer')");
- assert.equal(errors.length,0);console.log('PASS compact brand, same icon size, dense archive, grouping and photo opens',shot);
+ await ev("document.querySelector('.viewer-back').click()");
+ await call('Page.navigate',{url:'http://127.0.0.1:'+server.address().port+'/?fallback=1'});
+ await wait("document.querySelector('.photo-open[title=\"SYNTH_HEIF.HEIC\"]')");
+ assert(await ev("!document.querySelector('.photo-open[title=\"SYNTH_HEIF.HEIC\"] img')"));
+ await ev("document.querySelector('.photo-open[title=\"SYNTH_HEIF.HEIC\"]').click()");
+ await wait("window.__mock.fullHEIF===3&&window.__mock.smallHEIF>=1&&document.querySelector('.viewer-stage img')");
+ assert(await ev("document.querySelector('.photo-viewer').innerText.includes('Показана миниатюра')"));
+ assert.equal(errors.length,0);console.log('PASS compact brand, same icon size, denser archive, grouping, photo opens and verified thumbnail fallback',shot);
 }finally{if(ws)ws.close();chrome.kill();server.close()}

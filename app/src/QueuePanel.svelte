@@ -144,8 +144,8 @@
                             <span class="detail-path" title={j.rel_path}>{j.rel_path}</span>
                             <span>Попыток: {n(j.attempts)}{#if j.updated_at} · {fmtDate(j.updated_at)}{/if}{#if j.state==='done'} · проверено{/if}</span>
                             {#if j.last_error}<p class="job-error">{friendlyError(j.last_error)}</p><details><summary>Техническая причина</summary><small>{j.last_error}</small></details>{/if}
-                            {#if ['error','source_unavailable'].includes(j.state)&&j.source==='localsend'}<p>Повторно отправьте этот файл с телефона через LocalSend. Старая запись сохранена.</p>
-                            {:else if j.id>0&&filter!=='history'&&['error','source_unavailable'].includes(j.state)&&['apple_usb','folder'].includes(j.source??'')}<button type="button" class="retry-button" disabled={retryingIds.includes(j.id)||localRetrying.includes(j.id)} on:click={()=>retry(j.id)}>{retryingIds.includes(j.id)||localRetrying.includes(j.id)?'Проверяем…':'Повторить'}</button>
+                            {#if ['error','source_unavailable'].includes(j.state)&&j.source==='localsend'}<p>Старый способ импорта недоступен. Оригинал можно импортировать заново с iPhone.</p>
+                            {:else if ['error','source_unavailable'].includes(j.state)&&j.transport==='apple_wifi'}<p>Продолжим при следующей синхронизации iPhone. Проверить сейчас можно в разделе Wi-Fi.</p>{:else if j.id>0&&filter!=='history'&&['error','source_unavailable'].includes(j.state)&&['apple_usb','folder'].includes(j.source??'')}<button type="button" class="retry-button" disabled={retryingIds.includes(j.id)||localRetrying.includes(j.id)} on:click={()=>retry(j.id)}>{retryingIds.includes(j.id)||localRetrying.includes(j.id)?'Проверяем…':'Повторить'}</button>
                             {:else if j.state==='source_unavailable'}<p>Подключите устройство и продолжите импорт.</p>{/if}
                         </div>
                     {/if}

@@ -356,6 +356,15 @@ impl Store {
         })
     }
 
+    /// Fast metadata-only confirmation for a previous verified catalog row.
+    /// Not a new integrity proof; real checksum verification stays explicit.
+    pub fn present_with_size(&self,rel:&str,size:u64)->Result<bool,StoreError>{
+        let abs=self.resolve(rel,false)?;
+        match std::fs::symlink_metadata(&abs){
+            Ok(m)=>Ok(m.file_type().is_file()&&!m.file_type().is_symlink()&&m.len()==size),
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(false),Err(e)=>Err(e.into())
+        }
+    }
     /// Re-verify a file that is already on disk: same bytes, same hash.
     /// A file that is gone is `None`, not `false` or an error: the catalog
     /// should mark it missing and offer a reimport (ТЗ §5.2).

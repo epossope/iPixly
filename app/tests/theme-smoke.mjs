@@ -41,7 +41,7 @@ try{
  await wait("document.documentElement.dataset.theme==='dark'");
  await ev("document.querySelector('[aria-label=Настройки]').click()");
  await wait("document.querySelector('.storage-settings')");
- assert(await ev("document.querySelector('.sidebar-theme').nextElementSibling.matches('.sidebar-bottom')&&!document.querySelector('.appearance-card')&&document.querySelectorAll('.settings-grid .storage-card').length===5"));
+ assert(await ev("document.querySelector('.sidebar-theme').nextElementSibling.matches('.sidebar-bottom')&&!document.querySelector('.appearance-card')&&document.querySelectorAll('.settings-grid .storage-card').length===4"));
  const snapshots={};
  for(const [mode,label] of [['light','Светлая'],['dark','Тёмная']]){
    await ev("document.querySelector('.sidebar-theme').click()");

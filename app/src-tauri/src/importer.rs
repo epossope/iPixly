@@ -297,7 +297,7 @@ pub fn enqueue_folder(jobs: &JobManager, source: &Path) -> Result<u32, String> {
 }
 
 /// Result of processing one claimed job.
-enum Outcome {
+pub(crate) enum Outcome {
     /// Bytes are (now) on disk and verified; `duplicate` = copy existed already.
     Done {
         size: u64,
@@ -402,6 +402,13 @@ fn process_usb_claim(job:&ifoto_core::jobs::Job,catalog:&Catalog,store:&Store,gr
         Ok(v)=>v,
         Err(why)=>return Outcome::Fail{retryable:false,why},
     };
+    publish_apple_stage(job,catalog,store,f,stage,&sha,Some(session))
+}
+
+/// Shared finalization for both exact Apple transports. Caller must own the
+/// archive writer gate, exact current source candidate and verified stream.
+pub(crate) fn publish_apple_stage(job:&ifoto_core::jobs::Job,catalog:&Catalog,store:&Store,f:&UsbFile,stage:tempfile::NamedTempFile,sha:&str,mut usb_session:Option<&mut usb::TransferSession>)->Outcome {
+    if job.source!=usb::SOURCE||job.resource_kind!="original"||job.asset_uuid!=f.path||job.rel_path!=f.rel||job.expected_size!=Some(f.size){return Outcome::Fail{retryable:false,why:"Несоответствие выбранного Apple-ресурса".into()}}
     // Independently verify exactly the transferred handle before even the
     // duplicate branch. Keep Live metadata from this verified source before a
     // successful atomic move makes the original temporary pathname disappear.
@@ -434,12 +441,21 @@ fn process_usb_claim(job:&ifoto_core::jobs::Job,catalog:&Catalog,store:&Store,gr
         // Apple preview is ancillary, preserved only under the already-published
         // original SHA. Live uses the still's cover, not its verified motion resource.
         if !identity.as_ref().is_some_and(|(role,_)|*role=="motion"){
-            session.capture_cover(&job.source_device_id,f,&sha);
+            if let Some(session)=usb_session.as_deref_mut(){session.capture_cover(&job.source_device_id,f,sha);}
         }
     }
     result
 }
 
+pub(crate) fn update_apple_metadata(catalog:&Catalog,device:&str,sha:&str,f:&UsbFile){
+    if let Some(m)=f.verified_metadata.as_ref(){
+        let _=catalog.link_apple_user_albums(device,sha,f.size,&m.albums);
+        let _=catalog.link_apple_collections(device,sha,f.size,&m.collections);
+        if let Some(location)=m.location{let _=catalog.link_apple_location(device,sha,f.size,location.latitude,location.longitude);}
+        let tags:Vec<&str>=m.subtypes.iter().map(|v|v.as_str()).collect();
+        let _=catalog.link_apple_media_subtypes(device,sha,f.size,&tags);
+    }
+}
 fn usb_import_metadata(f:&UsbFile)->ImportMetadata<'_>{
     if let Some(m)=f.verified_metadata.as_ref(){
         if let Some(iso)=m.captured_iso.as_deref(){return ImportMetadata{taken_at_utc:Some(iso),date_source:Some(DateSource::AppleCapture),tz_offset_minutes:m.tz_offset_minutes,favorite:m.favorite};}
@@ -631,7 +647,8 @@ fn run_batch_with_usb(
                 sha,
                 duplicate,
             } => {
-                if jobs.done(job.id, &job.source, size, &sha).is_err() {
+                let saved=if job.source==usb::SOURCE{if let Some(f)=usb_grants.get(&(job.source_device_id.clone(),job.asset_uuid.clone())){jobs.done_apple(job.id,usb::SOURCE,size,&sha,f.modified,None)}else{jobs.done(job.id,&job.source,size,&sha)}}else{jobs.done(job.id,&job.source,size,&sha)};
+                if saved.is_err() {
                     break;
                 }
                 if duplicate {

@@ -157,10 +157,10 @@ try{
  await ev("document.querySelector('.viewer-back').click()");
  await wait("!document.querySelector('.photo-viewer')");
  console.log('PASS USB native uses current staged original, auto Live verifies once, return static without duplicate Live request');
- await ev("window.__mock.wifiDrain=true;[...document.querySelectorAll('.sidebar-item')].find(x=>x.innerText.includes('Приём по Wi')).click()");
- await wait("document.querySelector('.wifi-panel')?.innerText.includes('Завершаем передачу')");
- assert(await ev("!document.querySelector('.wifi-panel .pin-box')&&!document.querySelector('.wifi-panel').innerText.includes('123456')"));
- console.log('PASS Wi-Fi drain: transfer continues after connection window; PIN hidden');
+ await ev("[...document.querySelectorAll('.sidebar-item')].find(x=>x.innerText.includes('Приём по Wi')).click()");
+ await wait("document.querySelector('.apple-auto')");
+ assert(await ev("!document.querySelector('.wifi-panel .pin-box')&&!document.querySelector('.wifi-panel').innerText.includes('LocalSend')"));
+ console.log('PASS Wi-Fi native-only navigation; retired receiver unavailable');
  // A delayed native open may outlive the viewer but must never block Back or
  // start playback after its request is cancelled.
  await ev("[...document.querySelectorAll('.sidebar-item')].find(x=>x.innerText.trim()==='Медиатека').click()");

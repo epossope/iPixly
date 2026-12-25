@@ -126,8 +126,8 @@ try{
  const favoritesScreenshot=await screenshot('compact-favorites');
  await ev("document.querySelector('.sidebar-bottom .sidebar-settings[aria-label=Настройки]').click()");
  await wait("document.querySelector('.storage-settings')");
- assert(await ev("document.querySelector('[aria-label=\"Путь установки iPixly\"]').value==='F:/synthetic-install'"));
- assert(await ev("document.querySelectorAll('.settings-grid .storage-card').length===5&&!document.querySelector('.appearance-card')&&document.querySelector('.sidebar-theme').nextElementSibling.matches('.sidebar-bottom')&&!document.querySelector('.storage-tools')"));
+ assert(await ev("!document.querySelector('[aria-label=\"Путь установки iPixly\"]')"));
+ assert(await ev("document.querySelectorAll('.settings-grid .storage-card').length===4&&!document.querySelector('.appearance-card')&&document.querySelector('.sidebar-theme').nextElementSibling.matches('.sidebar-bottom')&&!document.querySelector('.storage-tools')"));
 
  assert(await ev("document.body.innerText.includes('Добавить с компьютера')"));
  await ev("[...document.querySelectorAll('.sidebar-item')].find(x=>x.innerText.trim()==='Коллекции').click()");
@@ -147,6 +147,9 @@ try{
  const collectionsScreenshot=await screenshot('compact-collections');
  await wait("[...document.querySelectorAll('.source-group-heading')].some(x=>x.innerText.includes('Люди'))&&document.querySelector('[aria-label^=\"Фото с координатами iPhone\"]')");
  assert(await ev("!document.querySelector('.source-group-heading')?.innerText.includes('Воспоминания')&&!document.body.innerText.includes('Пустая подборка')"));
+ assert(await ev("document.querySelector('.people-review')&&!document.querySelector('.people-review').open&&!document.querySelector('.people-review .album-card')&&!document.querySelector('.source-group [aria-label^=\"Группа без имени\"]')"));
+ await ev("document.querySelector('.people-review summary').click()");await wait("document.querySelector('.people-review .album-card')");
+ assert(await ev("document.querySelector('.people-review .album-card').innerText.includes('Группа без имени')"));await ev("document.querySelector('.people-review summary').click()");
  await ev("[...document.querySelectorAll('.source-group .album-card')].find(x=>x.innerText.includes('Синтетический человек')).click()");
  await wait("document.querySelector('.collection-feed .photo-open')");
  assert(await ev("!document.querySelector('[aria-label=\"Удалить альбом\"]')&&!document.querySelector('[aria-label=\"Добавить снимки\"]')"));

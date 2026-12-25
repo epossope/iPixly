@@ -84,6 +84,8 @@ try{
  await wait("!document.querySelector('.decoder-bootstrap')");
  assert(await ev("!window.__mock.calls.recover_archive&&!window.__mock.calls.reindex_live_page&&!window.__mock.calls.import_folder"));
  assert.equal(await ev("window.__mock.calls.set_archive"),1);
+ assert.equal(await ev("window.__mock.picked"),'F:/synthetic-after/Imported');
+ assert.equal(await ev("window.__mock.active"),'F:/synthetic-after');
  assert.equal(errors.length,0);
  console.log('PASS progressive folders, no restart/recovery/hash, late old response discarded, read-only thumbnail retry and decoded video with exact browse session; zero JS exceptions');
 }finally{if(ws)ws.close();chrome.kill();server.close()}

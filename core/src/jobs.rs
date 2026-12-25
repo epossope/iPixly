@@ -159,6 +159,11 @@ impl JobManager {
         })
     }
 
+    /// Include even errored/paused jobs. A previous device queue cannot be
+    /// silently executed in a newly enrolled phone's archive.
+    pub fn has_foreign_apple_device(&self, device_id: &str) -> Result<bool, JobError> {
+        self.db.query_row("SELECT EXISTS(SELECT 1 FROM jobs WHERE source IN ('apple_usb','apple_wifi') AND source_device_id<>?1)",params![device_id],|r|r.get(0)).map_err(JobError::from)
+    }
     pub fn pause(&self) {
         self.paused.store(true, std::sync::atomic::Ordering::SeqCst);
     }
@@ -177,7 +182,7 @@ impl JobManager {
     pub fn recover_stuck(&self) -> Result<usize, JobError> {
         self.db
             .execute(
-                "UPDATE jobs SET state = 'queued' WHERE state IN ('copying', 'verifying')",
+                "UPDATE jobs SET state = CASE WHEN transport='apple_wifi' OR source='localsend' THEN 'source_unavailable' ELSE 'queued' END WHERE state IN ('copying', 'verifying') OR (source='localsend' AND state IN ('queued','discovered','paused','error'))",
                 [],
             )
             .map(|n| n as usize)
@@ -390,6 +395,47 @@ impl JobManager {
         tx.commit()?;
         Ok(UsbQueueCommit{accepted:entries.len() as u32,pending})
     }
+    /// Read only a prior, successfully verified source observation. Never
+    /// trust a queued job, absent mtime, changed size, or changed Apple UUID.
+    pub fn apple_observed_hash(&self,device:&str,file:&str,rel:&str,size:u64,modified:i64,uuid:Option<&str>)->Result<Option<String>,JobError>{
+        if modified<0||size==0||size>i64::MAX as u64{return Ok(None)}
+        self.db.query_row("SELECT j.verified_sha256 FROM jobs j JOIN apple_source_observation o ON o.job_id=j.id WHERE j.source='apple_usb' AND j.source_device_id=?1 AND j.asset_uuid=?2 AND j.rel_path=?3 AND j.resource_kind='original' AND j.state='done' AND j.expected_size=?4 AND j.bytes_done=?4 AND o.size=?4 AND o.modified=?5 AND length(j.verified_sha256)=64 AND o.sha=j.verified_sha256 AND (o.source_uuid IS NULL OR o.source_uuid=?6)",params![device,file,rel,size as i64,modified,uuid],|r|r.get(0)).optional().map_err(JobError::from)
+    }
+    /// Legacy USB job from before source observations: it has a verified hash,
+    /// exact device/path/size and completed after the device's modification.
+    /// The caller must ALSO corroborate exact Apple capture metadata and the
+    /// saved resource before adopting this as a metadata baseline.
+    pub fn legacy_apple_hash(&self,device:&str,file:&str,rel:&str,size:u64,modified:i64)->Result<Option<String>,JobError>{
+        if modified<=0||size==0||size>i64::MAX as u64{return Ok(None)}
+        self.db.query_row("SELECT j.verified_sha256 FROM jobs j WHERE j.source='apple_usb' AND j.source_device_id=?1 AND j.asset_uuid=?2 AND j.rel_path=?3 AND j.resource_kind='original' AND j.state='done' AND j.expected_size=?4 AND j.bytes_done=?4 AND length(j.verified_sha256)=64 AND CAST(strftime('%s',j.updated_at) AS INTEGER)>=?5 AND NOT EXISTS(SELECT 1 FROM apple_source_observation o WHERE o.job_id=j.id)",params![device,file,rel,size as i64,modified],|r|r.get(0)).optional().map_err(JobError::from)
+    }
+    pub fn adopt_legacy_apple(&self,device:&str,file:&str,rel:&str,size:u64,modified:i64,sha:&str,uuid:Option<&str>)->Result<bool,JobError>{
+        if modified<=0||size==0||size>i64::MAX as u64||sha.len()!=64{return Ok(false)}
+        let n=self.db.execute("INSERT INTO apple_source_observation(job_id,modified,size,sha,source_uuid) SELECT j.id,?5,?4,?6,?7 FROM jobs j WHERE j.source='apple_usb' AND j.source_device_id=?1 AND j.asset_uuid=?2 AND j.rel_path=?3 AND j.resource_kind='original' AND j.state='done' AND j.expected_size=?4 AND j.bytes_done=?4 AND j.verified_sha256=?6 AND CAST(strftime('%s',j.updated_at) AS INTEGER)>=?5 AND NOT EXISTS(SELECT 1 FROM apple_source_observation o WHERE o.job_id=j.id)",params![device,file,rel,size as i64,modified,sha,uuid])?;
+        Ok(n==1)
+    }
+    /// Claim exactly the one verified current candidate; never leave a Wifi
+    /// job runnable in the ordinary USB worker or resurrect a cancelled job.
+    /// Caller holds the archive writer lease and exact device/archive grant.
+    pub fn claim_auto_apple(&self,device:&str,file:&str,rel:&str,size:u64)->Result<Option<Job>,JobError>{
+        if self.is_paused()||self.cancellation_requested()?{return Err(JobError::Paused)}
+        if device.is_empty()||file.is_empty()||rel.is_empty()||size==0||size>i64::MAX as u64{return Err(JobError::Sql(rusqlite::Error::InvalidParameterName("invalid automatic Apple candidate".into())))}
+        let tx=rusqlite::Transaction::new_unchecked(&self.db,rusqlite::TransactionBehavior::Immediate)?;
+        if tx.query_row("SELECT EXISTS(SELECT 1 FROM queue_reset_intent WHERE id=1)",[],|r|r.get::<_,bool>(0))?{return Err(JobError::Paused)}
+        let job=tx.query_row("INSERT INTO jobs(source,source_device_id,asset_uuid,resource_kind,rel_path,expected_size,state,transport,attempts) VALUES('apple_usb',?1,?2,'original',?3,?4,'copying','apple_wifi',1) ON CONFLICT(source,source_device_id,asset_uuid,resource_kind,rel_path) DO UPDATE SET expected_size=excluded.expected_size,expected_sha256=NULL,state='copying',transport='apple_wifi',attempts=jobs.attempts+1,updated_at=CURRENT_TIMESTAMP WHERE jobs.state IN ('done','error','source_unavailable') RETURNING id,source,source_device_id,asset_uuid,resource_kind,rel_path,expected_size,expected_sha256,transport",params![device,file,rel,size as i64],row_job).optional()?;
+        tx.commit()?;Ok(job)
+    }
+    /// Atomically settle the ordinary Apple queue row and store the source
+    /// metadata used by the next incremental USB or Wi-Fi pass.
+    pub fn done_apple(&self,id:i64,transport:&str,size:u64,sha:&str,modified:i64,uuid:Option<&str>)->Result<(),JobError>{
+        if !matches!(transport,"apple_usb"|"apple_wifi")||size==0||size>i64::MAX as u64||sha.len()!=64||!sha.bytes().all(|b|b.is_ascii_hexdigit()){return Err(JobError::Sql(rusqlite::Error::InvalidParameterName("invalid verified Apple result".into())))}
+        let tx=rusqlite::Transaction::new_unchecked(&self.db,rusqlite::TransactionBehavior::Immediate)?;
+        let n=tx.execute("UPDATE jobs SET state='done',transport=?2,bytes_done=?3,verified_sha256=?4,last_error=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND source='apple_usb' AND state IN ('copying','verifying') AND expected_size=?3",params![id,transport,size as i64,sha])?;
+        if n!=1{return Err(JobError::Sql(rusqlite::Error::InvalidQuery))}
+        tx.execute("DELETE FROM apple_source_observation WHERE job_id=?1",params![id])?;
+        if modified>=0{tx.execute("INSERT INTO apple_source_observation(job_id,modified,size,sha,source_uuid) VALUES(?1,?2,?3,?4,?5)",params![id,modified,size as i64,sha,uuid])?;}
+        tx.commit()?;Ok(())
+    }
     /// The shared local/USB worker only consumes queued jobs; failed jobs wait
     /// for an explicit re-selection/retry rather than a tight retry loop.
     pub fn claim_folder(&self) -> Result<Option<Job>, JobError> {
@@ -465,20 +511,6 @@ impl JobManager {
             params![id,state]).map(|n|n==1).map_err(JobError::from)
     }
 
-    /// Atomically lease only this approved LocalSend resource (never other transports).
-    pub fn claim_localsend(&self, id: i64) -> Result<bool, JobError> {
-        if self.is_paused()||self.cancellation_requested()? { return Err(JobError::Paused); }
-        self.db.execute("UPDATE jobs SET state='copying',transport='localsend',attempts=attempts+1,updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND source='localsend' AND state IN ('queued','discovered')",params![id]).map(|n|n==1).map_err(JobError::from)
-    }
-
-    /// Record the actual shared archive path, including an existing deduplicated original.
-    pub fn complete_localsend(&self, id: i64, rel: &str, size: u64, hash: &str) -> Result<bool, JobError> {
-        self.db.execute("UPDATE jobs SET rel_path=?2,state='done',transport='localsend',bytes_done=?3,verified_sha256=?4,last_error=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND source='localsend' AND state='copying'",params![id,rel,size as i64,hash]).map(|n|n==1).map_err(JobError::from)
-    }
-    /// Only while owning the archive writer gate; old sender session cannot resume.
-    pub fn park_interrupted_localsend(&self) -> Result<usize, JobError> {
-        self.db.execute("UPDATE jobs SET state='source_unavailable',last_error='Sender session expired; re-offer required',updated_at=CURRENT_TIMESTAMP WHERE source='localsend' AND state IN ('discovered','queued','copying','verifying','paused','error')",[]).map_err(JobError::from)
-    }
     /// Take the next runnable job. `done` and `paused` jobs are never handed
     /// out again; an `error` job is retried until its attempts run out.
     pub fn claim(&self) -> Result<Option<Job>, JobError> {
@@ -581,6 +613,7 @@ CREATE TABLE IF NOT EXISTS jobs (
 -- to claim_folder's FIFO selection.
 CREATE INDEX IF NOT EXISTS jobs_folder_runnable_id ON jobs(id)
     WHERE source IN ('folder','apple_usb') AND state IN ('discovered','queued');
+CREATE TABLE IF NOT EXISTS apple_source_observation(job_id INTEGER PRIMARY KEY,modified INTEGER NOT NULL,size INTEGER NOT NULL,sha TEXT NOT NULL,source_uuid TEXT);
 CREATE TABLE IF NOT EXISTS queue_acknowledged(job_id INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS queue_reset_intent(id INTEGER PRIMARY KEY CHECK(id=1));
 CREATE TABLE IF NOT EXISTS queue_history(event_id INTEGER PRIMARY KEY,job_id INTEGER NOT NULL,state TEXT NOT NULL,source TEXT NOT NULL,rel_path TEXT NOT NULL,expected_size INTEGER,attempts INTEGER NOT NULL,bytes_done INTEGER NOT NULL,verified_sha256 TEXT,transport TEXT,last_error TEXT,updated_at TEXT NOT NULL);
@@ -905,3 +938,16 @@ mod tests {
     }
 }
 
+
+#[cfg(test)] mod apple_auto_tests {
+    use super::*;
+    #[test] fn shared_identity_observation_and_safe_wifi_recovery(){
+        let t=tempfile::tempdir().unwrap();let p=t.path().join("queue.db");let j=JobManager::open(&p).unwrap();let sha="a".repeat(64);let f="/DCIM/100APPLE/IMG_1.JPG";let rel="imported/a.jpg";
+        let usb=j.enqueue_usb("aa",f,rel,5).unwrap();assert_eq!(j.claim_folder().unwrap().unwrap().id,usb);j.done_apple(usb,"apple_usb",5,&sha,123,Some("uuid1")).unwrap();
+        assert_eq!(j.apple_observed_hash("aa",f,rel,5,123,Some("uuid1")).unwrap(),Some(sha.clone()));
+        assert!(j.apple_observed_hash("bb",f,rel,5,123,Some("uuid1")).unwrap().is_none());assert!(j.apple_observed_hash("aa",f,rel,5,124,Some("uuid1")).unwrap().is_none());assert!(j.apple_observed_hash("aa",f,rel,5,123,Some("uuid2")).unwrap().is_none());
+        let w=j.claim_auto_apple("aa",f,rel,5).unwrap().unwrap();assert_eq!(w.id,usb);assert_eq!(w.transport.as_deref(),Some("apple_wifi"));drop(j);
+        let j=JobManager::open(&p).unwrap();assert_eq!(j.recover_stuck().unwrap(),1);assert_eq!(j.state_of(usb).unwrap(),"source_unavailable");assert!(j.claim_folder().unwrap().is_none());let w=j.claim_auto_apple("aa",f,rel,5).unwrap().unwrap();j.done_apple(w.id,"apple_wifi",5,&sha,124,Some("uuid1")).unwrap();assert_eq!(j.apple_observed_hash("aa",f,rel,5,124,Some("uuid1")).unwrap(),Some(sha));
+    }
+    #[test] fn wifi_never_claims_manual_queue_or_cancelled_job(){let t=tempfile::tempdir().unwrap();let j=JobManager::open(&t.path().join("queue.db")).unwrap();let f="/DCIM/1/x.jpg";let rel="imported/x.jpg";let id=j.enqueue_usb("aa",f,rel,4).unwrap();assert!(j.claim_auto_apple("aa",f,rel,4).unwrap().is_none());j.request_cancel().unwrap();j.settle_cancel().unwrap();assert_eq!(j.state_of(id).unwrap(),"cancelled");assert!(j.claim_auto_apple("aa",f,rel,4).unwrap().is_none());}
+}

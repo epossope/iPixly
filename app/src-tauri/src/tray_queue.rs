@@ -36,7 +36,7 @@ fn display(s:Option<&QueueSummary>,paused:bool,resetting:bool,wifi:bool)->Displa
 fn snapshot(app:&AppHandle)->Option<Display>{
     let st=app.try_state::<Mutex<AppState>>()?;
     let g=st.try_lock().ok()?;
-    let wifi=crate::localsend_ui::archive_switch_blocked(app);
+    let wifi=app.try_state::<crate::apple_auto::AutoState>().is_some_and(|a|a.busy());
     if let (Some(a),Some(w))=(&g.archive,&g.importer){
         let summary=a.jobs.queue_summary().ok()?;
         let paused=w.paused.load(Ordering::Acquire);
@@ -50,7 +50,6 @@ fn toggle(app:&AppHandle)->Result<(),String>{
     let state=app.state::<Mutex<AppState>>();
     let paused={
         let g=state.lock().map_err(|_|"Архив недоступен")?;
-        if crate::localsend_ui::archive_switch_blocked(app){return Err("Сначала остановите приём по Wi-Fi.".into())}
         let w=g.importer.as_ref().ok_or("Выберите архив")?;
         if w.stop.load(Ordering::Acquire)||w.resetting.load(Ordering::Acquire){return Err("Дождитесь завершения текущей операции.".into())}
         w.paused.load(Ordering::Acquire)
@@ -67,10 +66,10 @@ fn toggle(app:&AppHandle)->Result<(),String>{
     Ok(())
 }
 fn close_safely(app:&AppHandle)->Result<(),String>{
+    let auto=app.state::<crate::apple_auto::AutoState>();let _auto=auto.inhibit_close()?;
     let state=app.state::<Mutex<AppState>>();
     let owner={
         let g=state.lock().map_err(|_|"Архив недоступен")?;
-        if crate::localsend_ui::archive_switch_blocked(app){return Err("Остановите приём по Wi-Fi, затем закройте приложение.".into())}
         if let (Some(a),Some(w))=(&g.archive,&g.importer){
             if w.resetting.load(Ordering::Acquire){return Err("Дождитесь завершения сброса очереди.".into())}
             let s=a.jobs.queue_summary().map_err(|_|"Очередь недоступна")?;
@@ -82,8 +81,8 @@ fn close_safely(app:&AppHandle)->Result<(),String>{
     // terminate the process or force-close the window if the lease is busy.
     let deadline=Instant::now()+Duration::from_secs(30);
     loop{
+        if auto.busy(){if Instant::now()>=deadline{return Err("Дождитесь завершения автоимпорта iPhone".into())}std::thread::sleep(Duration::from_millis(100));continue}
         if let Ok(g)=state.try_lock(){
-            if crate::localsend_ui::archive_switch_blocked(app){return Err("Остановите приём по Wi-Fi, затем закройте приложение.".into())}
             let same=match (&owner,&g.importer){(None,None)=>true,(Some(a),Some(b))=>Arc::ptr_eq(a,b),_=>false};
             if !same{return Err("Архив сменился. Повторите закрытие.".into())}
             if let Some(w)=&owner{

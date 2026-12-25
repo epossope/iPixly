@@ -119,7 +119,36 @@ pub async fn connect(udid: &str) -> Result<AfcClient, String> {
     timed(AfcClient::connect(&provider), "AFC недоступен").await
 }
 
-type Meta = std::collections::HashMap<String, String>;
+pub(crate) type Meta = std::collections::HashMap<String, String>;
+/// Private native read-only interface. LAN supplies a bounded authenticated
+/// implementation; both transports use the same gallery and staging checks.
+pub(crate) trait MediaSource {
+    fn stat(&mut self,path:&str)->impl Future<Output=Result<Meta,String>>+Send;
+    fn names(&mut self,path:&str)->impl Future<Output=Result<Vec<String>,String>>+Send;
+    fn copy_original(&mut self,path:&str,size:u64,stage:&mut tempfile::NamedTempFile)->impl Future<Output=Result<String,String>>+Send;
+}
+impl MediaSource for AfcClient {
+    async fn stat(&mut self,path:&str)->Result<Meta,String>{
+        timed(self.get_file_info_raw(path),"Cannot inspect Apple file").await
+    }
+    async fn names(&mut self,path:&str)->Result<Vec<String>,String>{
+        timed(self.list_dir(path),"Cannot list Apple directory").await
+    }
+    async fn copy_original(&mut self,path:&str,size:u64,stage:&mut tempfile::NamedTempFile)->Result<String,String>{
+        let mut file=timed(self.open(path,AfcFopenMode::RdOnly),"Cannot open Apple file").await?;
+        let mut hash=Sha256::new();let mut remaining=size;
+        while remaining>0{
+            let n=import_read_size(remaining);
+            let bytes=timed(file.read_n(n),"Apple file read failed").await?;
+            if bytes.is_empty()||bytes.len()>n{return Err("Incomplete Apple source".into())}
+            hash.update(&bytes);stage.write_all(&bytes).map_err(|e|e.to_string())?;remaining-=bytes.len() as u64;
+        }
+        if !timed(file.read_n(1),"Cannot verify Apple EOF").await?.is_empty(){return Err("Apple source grew".into())}
+        timed(file.close(),"Cannot close Apple file").await?;
+        stage.as_file().sync_all().map_err(|e|e.to_string())?;
+        Ok(hash.finalize().iter().map(|b|format!("{b:02x}")).collect())
+    }
+}
 fn regular(info: &Meta) -> bool {
     info.get("st_ifmt").map(String::as_str) == Some("S_IFREG")
         && !info.contains_key("st_link_target")
@@ -284,13 +313,18 @@ fn apply_capture(file:&mut UsbFile,meta:&GalleryMeta){
     file.verified_metadata=Some(VerifiedUsbMetadata{captured_iso,tz_offset_minutes,favorite:meta.favorite,albums:Vec::new(),collections:Vec::new(),location:None,subtypes:Vec::new()});
 }
 pub async fn gallery(udid:&str,cursor:Option<UsbCursor>,index:Option<&ifoto_core::apple_metadata::PhotoIndex>,raw:bool)->Result<UsbGallery,String>{
+    if index.is_none()&&!raw{return Ok(empty_gallery())}
+    let mut afc=connect(udid).await?;
+    gallery_connected(&mut afc,cursor,index,raw).await
+}
+fn empty_gallery()->UsbGallery{UsbGallery{files:vec![],next:None,metadata_available:false,media:Default::default(),scanned_candidates:0,excluded_or_unknown:0,observed_primary_rows:vec![]}}
+pub(crate) async fn gallery_connected(afc:&mut impl MediaSource,cursor:Option<UsbCursor>,index:Option<&ifoto_core::apple_metadata::PhotoIndex>,raw:bool)->Result<UsbGallery,String>{
     let metadata_available=index.is_some();
     let mut media=std::collections::HashMap::new();let mut excluded_or_unknown=0;let mut observed_primary_rows=Vec::new();
     if !metadata_available&&!raw{return Ok(UsbGallery{files:vec![],next:None,metadata_available,media,scanned_candidates:0,excluded_or_unknown:0,observed_primary_rows})}
     if cursor.as_ref().is_some_and(|c|!safe_component(&c.folder)||!safe_component(&c.name)){return Err("Invalid gallery cursor".into())}
-    let mut afc=connect(udid).await?;
-    if !directory(&timed(afc.get_file_info_raw("/DCIM"),"DCIM inaccessible").await?){return Err("DCIM is not a regular directory".into())}
-    let mut dirs=timed(afc.list_dir("/DCIM"),"Cannot list camera roll").await?;
+    if !directory(&afc.stat("/DCIM").await?){return Err("DCIM is not a regular directory".into())}
+    let mut dirs=afc.names("/DCIM").await?;
     dirs.retain(|n|safe_component(n)); dirs.sort(); dirs.dedup(); dirs.reverse();
     if dirs.len()>10000{return Err("Too many camera directories".into())}
     let mut files=Vec::new(); let mut last=cursor.clone();
@@ -299,8 +333,8 @@ pub async fn gallery(udid:&str,cursor:Option<UsbCursor>,index:Option<&ifoto_core
     for name in dirs {
         if cursor.as_ref().is_some_and(|c|name>c.folder){continue}
         let dir=format!("/DCIM/{name}");
-        if !directory(&timed(afc.get_file_info_raw(dir.clone()),"Cannot inspect camera directory").await?){continue}
-        let mut names=timed(afc.list_dir(dir.clone()),"Cannot list camera directory").await?;
+        if !directory(&afc.stat(&dir).await?){continue}
+        let mut names=afc.names(&dir).await?;
         names.sort(); names.dedup(); names.reverse();
         let listed:Vec<String>=names.iter().map(|n|format!("{dir}/{n}")).filter(|p|valid_file(p)).collect();
         for filename in names {
@@ -315,7 +349,7 @@ pub async fn gallery(udid:&str,cursor:Option<UsbCursor>,index:Option<&ifoto_core
             seen+=1;last=Some(UsbCursor{folder:name.clone(),name:filename});
             let m=index.and_then(|i|metadata_for(i,&path,&listed));
             if metadata_available&&m.is_none(){excluded_or_unknown+=1;continue}
-            let info=timed(afc.get_file_info_raw(path.clone()),"Cannot inspect media").await?;
+            let info=afc.stat(&path).await?;
             if let Some(mut f)=entry(path,info){if let Some(m)=m{apply_capture(&mut f,&m);if m.primary{if let (Some(meta),Some(i))=(f.verified_metadata.as_mut(),index){if let Some(tags)=i.user_albums(m.db_row_id){meta.albums=tags.to_vec();}if let Some(tags)=i.collections(m.db_row_id){meta.collections=tags.to_vec();}meta.location=i.location(m.db_row_id);if let Some(subtypes)=i.media_subtypes(m.db_row_id){meta.subtypes=subtypes.to_vec();}}}media.insert(f.path.clone(),m);}files.push(f)}
         }
     }
@@ -480,8 +514,8 @@ fn same_file(info: &Meta, expected: &UsbFile) -> bool {
 /// Download only the user-selected original. A bounded local staging file is
 /// intentionally not a visible archive original; Store will independently
 /// hash/verify it before the catalog and queue are updated.
-async fn download_connected(
-    afc: &mut AfcClient,
+pub(crate) async fn download_connected(
+    afc: &mut impl MediaSource,
     expected: &UsbFile,
     store: &Store,
 ) -> Result<(tempfile::NamedTempFile, String), String> {
@@ -502,12 +536,10 @@ async fn download_connected(
     }
 
     let folder = expected.path.rsplit_once('/').unwrap().0;
-    check_folder(afc, folder).await?;
-    let info = timed(
-        afc.get_file_info_raw(expected.path.clone()),
-        "Оригинал недоступен",
-    )
-    .await?;
+    if !directory(&afc.stat("/DCIM").await?) || !directory(&afc.stat(folder).await?) {
+        return Err("Apple source directory changed".into());
+    }
+    let info=afc.stat(&expected.path).await?;
     if !same_file(&info, expected) {
         return Err("Оригинал изменился, выберите его снова".into());
     }
@@ -516,44 +548,11 @@ async fn download_connected(
         .suffix(".part")
         .tempfile_in(stage)
         .map_err(|e| e.to_string())?;
-    let mut file = timed(
-        afc.open(expected.path.clone(), AfcFopenMode::RdOnly),
-        "Файл не открыт",
-    )
-    .await?;
-    let mut hash = Sha256::new();
-    let result: Result<(), String> = async {
-        let mut remaining = expected.size;
-        while remaining > 0 {
-            let n = import_read_size(remaining);
-            let bytes = timed(file.read_n(n), "Обрыв чтения USB").await?;
-            if bytes.is_empty() || bytes.len() > n {
-                return Err("Неполный или некорректный поток USB".into());
-            }
-            hash.update(&bytes);
-            stage.write_all(&bytes).map_err(|e| e.to_string())?;
-            remaining -= bytes.len() as u64;
-        }
-        let extra = timed(file.read_n(1), "Не удалось проверить конец файла").await?;
-        if !extra.is_empty() {
-            return Err("Размер источника изменился".into());
-        }
-        stage.as_file().sync_all().map_err(|e| e.to_string())?;
-        Ok(())
-    }
-    .await;
-    let closed = timed(file.close(), "Не удалось закрыть USB-дескриптор").await;
-    result?;
-    closed?;
-    let after = timed(
-        afc.get_file_info_raw(expected.path.clone()),
-        "Не удалось повторно проверить источник",
-    )
-    .await?;
+    let sha=afc.copy_original(&expected.path,expected.size,&mut stage).await?;
+    let after=afc.stat(&expected.path).await?;
     if !same_file(&after, expected) {
         return Err("Источник изменился во время чтения".into());
     }
-    let sha: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
     Ok((stage, sha))
 }
 

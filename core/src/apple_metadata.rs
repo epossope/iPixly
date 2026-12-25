@@ -52,6 +52,8 @@ impl std::error::Error for MetadataError {}
 pub struct AppleAsset {
     /// SQLite row identifier, scoped to this snapshot; not an import ID.
     pub row_id: i64,
+    /// Stable Apple UUID when the private schema supplies a valid UUID.
+    pub source_uuid: Option<String>,
     pub path: String,
     /// Apple epoch converted to Unix UTC; no guessed timezone.
     pub captured_unix_seconds: Option<i64>,
@@ -245,9 +247,9 @@ pub fn read_photo_db(path: &Path) -> Result<PhotoIndex, MetadataError> {
     } else {
         "0"
     };
-    let sql = format!("SELECT a.Z_PK,a.ZDIRECTORY,a.ZFILENAME,a.ZHIDDEN,a.ZTRASHEDSTATE,{}, {}, {}, {zone}, {burst}
+    let sql = format!("SELECT a.Z_PK,a.ZDIRECTORY,a.ZFILENAME,a.ZHIDDEN,a.ZTRASHEDSTATE,{}, {}, {}, {zone}, {burst}, {}
         FROM {table} a {join} WHERE a.ZDIRECTORY LIKE 'DCIM/%' AND a.ZFILENAME IS NOT NULL",
-        a("ZDATECREATED"), a("ZFAVORITE"), a("ZKINDSUBTYPE"));
+        a("ZDATECREATED"), a("ZFAVORITE"), a("ZKINDSUBTYPE"), a("ZUUID"));
     let mut stmt = db.prepare(&sql)?;
     let mut rows = stmt.query([])?;
     let mut result = PhotoIndex::default();
@@ -281,6 +283,7 @@ pub fn read_photo_db(path: &Path) -> Result<PhotoIndex, MetadataError> {
         let unpicked = row.get::<_, i64>(9)? != 0;
         let entry = AppleAsset {
             row_id: id,
+            source_uuid: row.get::<_,Option<String>>(10).ok().flatten().filter(|s|s.len()==36&&s.bytes().enumerate().all(|(i,b)|if matches!(i,8|13|18|23){b==b'-'}else{b.is_ascii_hexdigit()})).map(|s|s.to_ascii_lowercase()),
             path: path.clone(),
             captured_unix_seconds: date,
             timezone_offset_seconds,

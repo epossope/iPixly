@@ -2,7 +2,7 @@
 //! Every command works on the real archive the user opened; no stubs.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -33,8 +33,6 @@ pub struct ItemDto {
     pub verified_import:bool,
     pub available:bool,
     pub browse_session:Option<u64>,
-    #[serde(default)]
-    pub localsend_recoverable:bool,
 }
 
 #[derive(Serialize)]
@@ -84,7 +82,7 @@ pub(crate) fn to_dto(a:&Archive,items:Vec<ifoto_core::catalog::LibraryItem>)->Ve
         let link=links.get(&i.sha256);
         ItemDto{asset_id:i.asset_id,asset_uuid:i.asset_uuid,kind:i.kind,favorite:i.favorite,hidden:i.hidden,taken_at_utc:i.taken_at_utc,date_source:i.date_source,tz_offset_minutes:i.tz_offset_minutes,imported_at:i.imported_at,
             resource_kind:i.resource_kind,rel_path:i.rel_path.clone(),abs_path:String::new(),size:i.size,sha256:i.sha256,
-            live_companion_asset_id:link.map(|l|l.companion_asset_id),live_companion_rel_path:link.map(|l|l.companion_rel_path.clone()),live_is_motion:link.is_some_and(|l|l.is_motion),verified_import:true,available:true,browse_session:None,localsend_recoverable:false}
+            live_companion_asset_id:link.map(|l|l.companion_asset_id),live_companion_rel_path:link.map(|l|l.companion_rel_path.clone()),live_is_motion:link.is_some_and(|l|l.is_motion),verified_import:true,available:true,browse_session:None}
     }).collect()
 }
 #[tauri::command]
@@ -99,15 +97,23 @@ pub fn get_config(state: State<'_, Mutex<AppState>>) -> ConfigDto {
 // Original media never enters the WebView asset protocol scope. Only
 // validated viewer temporaries may receive exact-file grants.
 #[tauri::command]
-pub fn set_archive(
-    app: AppHandle,
-    state: State<'_, Mutex<AppState>>,
-    path: String,
-) -> Result<ConfigDto, String> {
+pub async fn set_archive(app:AppHandle,path:String)->Result<ConfigDto,String>{
+    tauri::async_runtime::spawn_blocking(move||set_archive_blocking(app,path)).await.map_err(|_|"Не удалось сменить архив")?
+}
+fn set_archive_blocking(app:AppHandle,path:String)->Result<ConfigDto,String>{
     use std::sync::atomic::Ordering;
-    let mut guard=state.lock().map_err(|_|"state poisoned".to_string())?;
-    let selected=guard.consume_selected_folder(Path::new(&path))?;
-    if crate::localsend_ui::archive_switch_blocked(&app){return Err("Отключите приём по Wi-Fi перед сменой архива".into())}
+    let state=app.state::<Mutex<AppState>>();
+    // Consume exactly the native picker grant, then drop AppState while the
+    // requested background writer settles. UI remains responsive.
+    let (selected,previous_root,previous_worker)={let mut guard=state.lock().map_err(|_|"Архив недоступен")?;let chosen=normalize_install_archive(&app,&guard.consume_selected_folder(Path::new(&path))?)?;(chosen,guard.archive.as_ref().map(|a|a.root.clone()),guard.importer.clone())};
+    let auto=app.state::<crate::apple_auto::AutoState>();
+    let _auto_inhibit=auto.inhibit_switch(previous_root.as_deref(),&selected)?;
+    let deadline=std::time::Instant::now()+std::time::Duration::from_secs(15);
+    while auto.active_for_switch(previous_root.as_deref(),&selected)&&std::time::Instant::now()<deadline{std::thread::sleep(std::time::Duration::from_millis(50));}
+    if auto.active_for_switch(previous_root.as_deref(),&selected){return Err("Завершаем синхронизацию iPhone. Повторите выбор чуть позже.".into())}
+    let mut guard=state.lock().map_err(|_|"Архив недоступен")?;
+    let same=match (&guard.importer,&previous_worker){(Some(a),Some(b))=>Arc::ptr_eq(a,b),(None,None)=>true,_=>false};
+    if !same||guard.archive.as_ref().map(|a|&a.root)!=previous_root.as_ref(){return Err("Архив изменился. Повторите выбор.".into())}
     if let Some(current)=guard.archive.as_mut() && current.root==selected{
         current.browse=crate::folder_browse::FolderBrowse::start_prioritized(selected,current.catalog.latest_browse_paths(256).unwrap_or_default());
         return Ok(config_of(Some(current)));
@@ -124,7 +130,7 @@ pub fn set_archive(
         }
     }
     let config=prepare_config_layout(&app)?;
-    let archive=open_install_archive(&app,selected)?;
+    let archive=open_resolved_install_archive(&app,selected)?;
     // Parking happens after the new worker acquires its exclusive OS lease.
     config.commit()?;
     let mut dto=config_of(Some(&archive));
@@ -220,7 +226,7 @@ pub fn retry_job(state: State<'_,Mutex<AppState>>,sessions:State<'_,crate::usb_s
             worker.enqueue_usb(jobs,&job.source_device_id,&[job.asset_uuid.clone()])?;Ok(())
         })?,
         "folder"=>{if !jobs.retry_folder(id).map_err(|e|e.to_string())?{return Err("Задача не ожидает повтора".into())}},
-        "localsend"=>return Err("Отправьте файл повторно через LocalSend; старая сессия не возобновляется".into()),
+        "localsend"=>return Err("Старый способ приёма больше недоступен. Импортируйте оригинал заново с iPhone.".into()),
         _=>return Err("Повторите выбор исходного файла".into()),
     }
     worker.begin_or_extend_batch(jobs.folder_pending().map_err(|e|e.to_string())?);
@@ -380,16 +386,14 @@ pub(crate) fn merge_browse(a:&Archive,items:Vec<ItemDto>,query:Option<&str>)->Ve
     let mut known=std::collections::HashSet::new();
     let mut result=Vec::new();
     let mut fresh_checks=0usize;
-    // After LocalSend publishes and commits a known hash-named record its
-    // path may not yet exist in the completed browse snapshot. Check only
-    // that exact registered relative file, bounded per response, no SHA scan.
+    // A just-published catalog resource may not yet be in the browse snapshot.
+    // Verify only exact ordinary paths and sizes, bounded per response.
     for item in items{
         let key=item.rel_path.replace('\\',"/");
         if suppressed.contains(&key){known.insert(key);continue}
         let indexed=index.get(key.as_str()).is_some_and(|size|*size==item.size);
         let missing=!index.contains_key(key.as_str());
-        let expected=ifoto_localsend::legacy_candidate(&key).is_some_and(|(sha,_,_)|sha==item.sha256);
-        let fresh=if missing&&expected&&fresh_checks<128{
+        let fresh=if missing&&fresh_checks<128{
             fresh_checks+=1;
             crate::folder_browse::checked_browse_path(&a.root,&key).is_some_and(|(_,holds)|holds.last().and_then(|f|f.metadata().ok()).is_some_and(|m|m.len()==item.size))
         }else{false};
@@ -401,14 +405,13 @@ pub(crate) fn merge_browse(a:&Archive,items:Vec<ItemDto>,query:Option<&str>)->Ve
         if suppressed.contains(&row.rel)||known.contains(&row.rel)||search.as_ref().is_some_and(|q|!row.rel.to_lowercase().contains(q)){continue}
         let taken_at_utc=row.modified.map(|t|crate::state::date_of(t).1);
         let date_source=taken_at_utc.as_ref().map(|_|"file_modified".to_owned());
-        let localsend_recoverable=ifoto_localsend::legacy_candidate(&row.rel).is_some()&&row.modified.is_some()&&row.size>0&&row.size<=16*1024*1024*1024;
         result.push(ItemDto{
             asset_id:row.id,asset_uuid:format!("browse-{}-{}",a.browse.session,row.id),
             kind:if row.is_video{"video".into()}else{"photo".into()},favorite:false,hidden:false,
             taken_at_utc,date_source,tz_offset_minutes:None,imported_at:String::new(),resource_kind:"original".into(),
             rel_path:row.rel,abs_path:String::new(),size:row.size,sha256:String::new(),
             live_companion_asset_id:None,live_companion_rel_path:None,live_is_motion:false,
-            verified_import:false,available:true,browse_session:Some(a.browse.session),localsend_recoverable,
+            verified_import:false,available:true,browse_session:Some(a.browse.session),
         });
     }
     // Stable newest-first response regardless of filesystem discovery order.
@@ -417,10 +420,10 @@ pub(crate) fn merge_browse(a:&Archive,items:Vec<ItemDto>,query:Option<&str>)->Ve
 }
 
 #[cfg(test)]
-mod localsend_browse_tests{
+mod recent_browse_tests{
     use super::*;
     #[test]
-    fn catalog_identity_visible_even_before_new_receive_is_in_scan(){
+    fn catalog_identity_visible_even_before_import_is_in_scan(){
         let d=tempfile::tempdir().unwrap();let root=d.path().canonicalize().unwrap();
         let mut a=Archive::open(root.clone()).unwrap();
         for _ in 0..100 {if a.browse.status().done{break}std::thread::sleep(std::time::Duration::from_millis(10));}assert!(a.browse.status().done);
@@ -428,14 +431,14 @@ mod localsend_browse_tests{
         let rel=format!("imported/localsend/{sha}.jpg");std::fs::create_dir_all(root.join("imported/localsend")).unwrap();std::fs::write(root.join(&rel),bytes).unwrap();
         let device=a.catalog.device("localsend","synthetic",None).unwrap();let id=a.catalog.upsert_asset(device,&sha,"photo",None,None,true,false,false).unwrap();
         a.catalog.record_resource(id,ifoto_core::catalog::ResourceKind::Original,&rel,bytes.len() as u64,&sha).unwrap();
-        let rows=merge_browse(&a,to_dto(&a,a.catalog.library().unwrap()),None);assert_eq!(rows.len(),1);assert_eq!(rows[0].asset_id,id);assert!(rows[0].favorite&&rows[0].verified_import&&!rows[0].localsend_recoverable);
+        let rows=merge_browse(&a,to_dto(&a,a.catalog.library().unwrap()),None);assert_eq!(rows.len(),1);assert_eq!(rows[0].asset_id,id);assert!(rows[0].favorite&&rows[0].verified_import&&rows[0].available);
         let orphan=format!("imported/localsend/{}.jpg","a".repeat(64));std::fs::write(root.join(&orphan),bytes).unwrap();std::fs::write(root.join("ordinary.jpg"),bytes).unwrap();
         a.browse=crate::folder_browse::FolderBrowse::start(root);
         for _ in 0..100 {if a.browse.status().done{break}std::thread::sleep(std::time::Duration::from_millis(10));}assert!(a.browse.status().done);
-        let rows=merge_browse(&a,to_dto(&a,a.catalog.library().unwrap()),None);assert_eq!(rows.len(),3);
+        let rows=merge_browse(&a,to_dto(&a,a.catalog.library().unwrap()),None);assert_eq!(rows.len(),2);
         assert!(rows.iter().any(|r|r.rel_path==rel&&r.asset_id==id));
-        assert!(rows.iter().any(|r|r.rel_path==orphan&&r.asset_id<0&&r.localsend_recoverable&&!r.verified_import));
-        assert!(rows.iter().any(|r|r.rel_path=="ordinary.jpg"&&r.asset_id<0&&!r.localsend_recoverable));
+        assert!(rows.iter().any(|r|r.rel_path==orphan&&r.asset_id<0&&!r.verified_import));
+        assert!(!rows.iter().any(|r|r.rel_path=="ordinary.jpg"));
     }
 }
 #[derive(Serialize)]
@@ -560,7 +563,6 @@ pub async fn cancel_queue(app:AppHandle,state:State<'_,Mutex<AppState>>)->Result
     use std::sync::atomic::Ordering;
     let (meta,worker,reset)={
         let guard=need_archive(&state)?;
-        if crate::localsend_ui::archive_switch_blocked(&app){return Err("Сначала остановите приём по Wi-Fi и дождитесь окончания передачи".into())}
         let worker=guard.importer.clone().ok_or("Импорт недоступен")?;
         if worker.stop.load(Ordering::Acquire){return Err("Архив закрыт".into())}
         if worker.resetting.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).is_err(){return Err("Очередь уже завершается".into())}
@@ -571,8 +573,8 @@ pub async fn cancel_queue(app:AppHandle,state:State<'_,Mutex<AppState>>)->Result
         let _reset=reset;let jobs=ifoto_core::jobs::JobManager::open(&meta.join("queue.db")).map_err(|e|e.to_string())?;
         jobs.request_cancel().map_err(|e|e.to_string())?;
         let _gate=owner.gate.lock().map_err(|_|"Очередь недоступна")?;
-        // Current lease was synchronous under writer gate. Receiver is stopped;
-        // stale inactive LocalSend sessions must remain only as failed history.
+        // Current lease was synchronous under writer gate.
+        // Retired transport records remain historical.
         jobs.recover_stuck().map_err(|e|e.to_string())?;
         let r=jobs.settle_cancel().map_err(|e|e.to_string())?;
         owner.clear_queue_after_reset();
@@ -698,9 +700,17 @@ pub fn initialize_install_data(app:&AppHandle)->Result<(),String>{
 pub(crate) fn installation_data(app:&AppHandle)->Result<PathBuf,String>{
     app.try_state::<InstallationData>().map(|d|d.root.clone()).ok_or("Данные iPixly недоступны: выберите доступную для записи папку установки".into())
 }
-pub fn open_install_archive(app:&AppHandle,root:PathBuf)->Result<Archive,String>{
+fn normalize_install_archive(app:&AppHandle,root:&Path)->Result<PathBuf,String>{
     let data=installation_data(app)?;
-    let canonical=root.canonicalize().map_err(|_|"Выбранный архив недоступен")?;
+    let previous=app.path().app_local_data_dir().map_err(|_|"Не удалось определить прежний каталог данных")?;
+    ifoto_core::metadata::normalize_archive_selection(root,&data,&previous)
+}
+pub fn open_install_archive(app:&AppHandle,root:PathBuf)->Result<Archive,String>{
+    let canonical=normalize_install_archive(app,&root)?;
+    open_resolved_install_archive(app,canonical)
+}
+fn open_resolved_install_archive(app:&AppHandle,canonical:PathBuf)->Result<Archive,String>{
+    let data=installation_data(app)?;
     let install=data.parent().ok_or("Нет папки установки")?;
     if canonical.starts_with(install)||install.starts_with(&canonical){
         return Err("Выберите отдельную папку оригиналов вне папки установки iPixly".into())

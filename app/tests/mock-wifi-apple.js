@@ -16,14 +16,13 @@ case 'usb_devices':return [];
 case 'get_jobs':return [];
 case 'get_queue_summary':return {total:0,discovered:0,queued:0,copying:0,verifying:0,done:0,paused:0,error:0,source_unavailable:0,verified_bytes:0,known_total_bytes:0,unknown_sizes:0};
 case 'get_import_status':return {total:0,done:0,imported:0,duplicates:0,failed:0,paused:false,running:false,errors:[]};
-case 'localsend_status':return window.__mock.receiver?{active:true,starting:false,accepting_offers:true,transferring:(window.__mock.accepted??0)>(window.__mock.received??0),address:'192.168.50.10:53317',pin:'123456',expires_seconds:600,accepted_files:window.__mock.accepted??0,received_files:window.__mock.received??0,received_bytes:(window.__mock.received??0)*1024*1024,failed_files:0,discovery:'announced'}:{active:false,starting:false,offer:null};
-case 'localsend_interfaces':return [{ip:'192.168.50.10',label:'synthetic network',kind:'Ethernet'}];
-case 'localsend_start':window.__mock.startArgs=args;window.__mock.receiver=true;return;
-case 'localsend_stop':window.__mock.receiver=false;return;
-case 'wifi_apple_discover':return {usb_count:1,network_count:1,both_count:1,ambiguous_count:0};
-case 'wifi_apple_arm':if(window.__mock.slowArm)await new Promise(r=>setTimeout(r,400));return window.__mock.refuse?{armed:false,expires_in_seconds:0}:{armed:true,expires_in_seconds:300};
-case 'wifi_apple_probe_selected':if(window.__mock.stageProbe){emit('wifi-apple:stage','waiting_usb');await delay(220);emit('wifi-apple:stage','waiting_network');await delay(220);emit('wifi-apple:stage','verifying');await delay(220);emit('wifi-apple:stage','checking_afc');await delay(220);}if(window.__mock.rejectProbe)throw 'Проводное подключение не отключено';if(window.__mock.slowProbe)await new Promise(r=>setTimeout(r,400));return {paired_tls:true,encrypted_afc:!window.__mock.failProof,dcim_directory:!window.__mock.failProof};
-case 'wifi_apple_cancel':return;
+case 'apple_auto_interfaces':return [{ip:'192.168.50.10',label:'synthetic network',kind:'Ethernet'},...(window.__mock.multiNetwork?[{ip:'192.168.50.20',label:'synthetic Wi-Fi',kind:'Wi-Fi'}]:[])];
+
+case 'apple_auto_status':return structuredClone(window.__mock.autoStatus??{devices:[],can_enroll:false,available:false,reason:'Установите Apple Devices.'});
+case 'apple_auto_set_enabled':{window.__mock.autoArgs=args;await delay(500);if(window.__mock.autoReject)throw 'Устройство недоступно.';const s=window.__mock.autoStatus;const d=s.devices.find(x=>x.id===args.id);d.enabled=args.enabled;d.phase=args.enabled?'waiting':'paused';return structuredClone(s)}
+case 'apple_auto_sync_now':{window.__mock.autoSyncArgs=args;const s=window.__mock.autoStatus;const d=s.devices.find(x=>x.id===args.id);d.phase='waiting';d.queued=3;d.last_sync='2026-12-23T10:00:00Z';return structuredClone(s)}
+case 'apple_auto_enroll':{window.__mock.autoEnrollArgs=args;const s=window.__mock.autoStatus;if(window.__mock.autoRefuse)return structuredClone(s);s.devices.push({id:'opaque-3',label:'iPhone 15',archive:'F:/synthetic-archive',enabled:false,phase:'paused',detail:null,last_sync:null,queued:0});s.can_enroll=false;return structuredClone(s)}
+case 'apple_auto_open_setup':return;
 case 'archive_thumbnails':{
  for(const row of args.entries)window.__mock.thumbnailAttempts[row.rel_path]=(window.__mock.thumbnailAttempts[row.rel_path]??0)+1;
  if(args.entries.some(x=>x.rel_path.endsWith('SYNTH_VIDEO.MOV'))&&window.__mock.thumbnailVideoFail>0){window.__mock.thumbnailVideoFail--;throw Error('Миниатюры заняты, повторите')}

@@ -25,7 +25,6 @@ case 'pick_folder':return 'F:/synthetic-archive-new';
 case 'set_archive':return {archive:args.path,metadata_path:'F:/synthetic-meta',install_path:String.fromCharCode(92,92,63,92)+'F:'+String.fromCharCode(92)+'synthetic-install',free_bytes:1e9,room:1e9,paused:false};
 case 'get_queue_summary':return {total:0,discovered:0,queued:0,copying:0,verifying:0,done:0,paused:0,error:0,source_unavailable:0,verified_bytes:0,known_total_bytes:0,unknown_sizes:0};
 case 'get_import_status':return {total:0,done:0,imported:0,duplicates:0,failed:0,paused:false,running:false,errors:[]};
-case 'localsend_status':return {active:false,starting:false,offer:null};
 case 'archive_thumbnails':{
  for(const row of args.entries)window.__mock.thumbnailAttempts[row.rel_path]=(window.__mock.thumbnailAttempts[row.rel_path]??0)+1;
  if(args.entries.some(x=>x.rel_path.endsWith('SYNTH_VIDEO.MOV'))&&window.__mock.thumbnailVideoFail>0){window.__mock.thumbnailVideoFail--;throw Error('Миниатюры заняты, повторите')}

@@ -89,6 +89,7 @@ impl ThumbCache {
 static THUMB_CACHE:std::sync::LazyLock<Mutex<ThumbCache>>=std::sync::LazyLock::new(||Mutex::new(ThumbCache::default()));
 
 pub(crate) fn safe_media_path(root: &Path, rel: &str) -> Option<(PathBuf, Vec<File>)> {
+    if !crate::folder_browse::within_archive_scope(root,rel){return None}
     let parts: Vec<_> = rel.split('/').collect();
     if parts.len() < 2 || parts[0] != "imported" || parts.len() > 64 {
         return None;
@@ -570,6 +571,14 @@ mod tests {
         ] {
             assert!(safe_media_path(&r, p).is_none(), "{p}");
         }
+    }
+    #[test]
+    fn registered_preview_cannot_open_nested_or_sibling_archive(){
+        let d=tempfile::tempdir().unwrap();let r=d.path().canonicalize().unwrap();
+        for p in ["imported/season","imported/imported","imported/nested/imported","Data iPhone/imported"]{std::fs::create_dir_all(r.join(p)).unwrap()}
+        for p in ["imported/season/own.png","imported/imported/other.png","imported/nested/imported/other.png","Data iPhone/imported/other.png"]{std::fs::write(r.join(p),b"test").unwrap()}
+        assert!(safe_media_path(&r,"imported/season/own.png").is_some());
+        for p in ["imported/imported/other.png","imported/nested/imported/other.png","Data iPhone/imported/other.png"]{assert!(safe_media_path(&r,p).is_none())}
     }
     #[test]
     fn rejects_hardlinks() {

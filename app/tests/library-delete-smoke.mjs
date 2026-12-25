@@ -5,6 +5,7 @@ import {fileURLToPath} from 'node:url';
 import http from 'node:http';
 import {spawn} from 'node:child_process';
 import assert from 'node:assert/strict';
+import {dragPair} from './drag-select-helper.mjs';
 const root=path.dirname(fileURLToPath(import.meta.url));
 const dist=path.join(root,'../dist'),mock=fs.readFileSync(path.join(root,'mock-collections.js'),'utf8');
 const server=http.createServer((req,res)=>{
@@ -35,6 +36,25 @@ try{
  await call('Page.navigate',{url:'http://127.0.0.1:'+server.address().port+'/'});
  await wait("document.querySelector('.archive-gallery') && document.querySelector('.photo-open')");
 
+ await ev("document.querySelector('.archive-actions [aria-label=\"Выбрать фото и видео\"]').click()");
+ await dragPair(call,ev,'.archive-gallery .photo-tile[data-drag-select]','.archive-gallery .photo-tile.chosen');
+ await ev("document.querySelector('.archive-actions [aria-label=\"Снять выбор\"]').click()");
+ await ev("window.__TAURI_INTERNALS__.invoke('favorite',{assetId:3,favorite:true});[...document.querySelectorAll('.sidebar-item')].find(x=>x.innerText.trim()==='Избранное').click()");
+ await wait("document.querySelectorAll('.archive-gallery .photo-tile').length===2");
+ await ev("document.querySelector('.archive-actions [aria-label=\"Выбрать фото и видео\"]').click()");
+ await dragPair(call,ev,'.archive-gallery .photo-tile[data-drag-select]','.archive-gallery .photo-tile.chosen');
+ await ev("document.querySelector('.archive-actions [aria-label=\"Снять выбор\"]').click()");
+ await ev("[...document.querySelectorAll('.sidebar-item')].find(x=>x.innerText.trim()==='Медиатека').click()");
+ await wait("document.querySelectorAll('.archive-gallery .photo-tile').length>=3");
+ await ev("[...document.querySelectorAll('.sidebar-item')].find(x=>x.innerText.trim()==='Коллекции').click()");
+ await wait("[...document.querySelectorAll('.collection-card')].some(x=>x.innerText.includes('Недавние'))");
+ await ev("[...document.querySelectorAll('.collection-card')].find(x=>x.innerText.includes('Недавние')).click()");
+ await wait("document.querySelectorAll('.collection-feed .photo-tile').length>=2");
+ await ev("document.querySelector('.detail-head [aria-label=\"Выбрать фото и видео\"]').click()");
+ await dragPair(call,ev,'.collection-feed .photo-tile[data-drag-select]','.collection-feed .photo-tile.chosen');
+ await ev("document.querySelector('.detail-head [aria-label=\"Снять выбор\"]').click()");
+ await ev("[...document.querySelectorAll('.sidebar-item')].find(x=>x.innerText.trim()==='Медиатека').click()");
+ await wait("document.querySelectorAll('.archive-gallery .photo-tile').length>=3");
  const tile=(name)=>'.photo-open[title="'+name+'"]';
  const context=async(name)=>{await ev("document.querySelector("+JSON.stringify(tile(name))+").dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:240,clientY:240}))");await wait("[...document.querySelectorAll('[role=menuitem]')].some(x=>x.innerText==='Удалить')");await ev("[...document.querySelectorAll('[role=menuitem]')].find(x=>x.innerText==='Удалить').click()");await wait("document.querySelector('.library-delete-dialog').open&&!document.querySelector('.library-delete-dialog .cancel-confirm').disabled");};
  const cancel=async()=>{await ev("document.querySelector('.library-delete-dialog .cancel-queue-actions button').click()");await wait("!document.querySelector('.library-delete-dialog').open");};

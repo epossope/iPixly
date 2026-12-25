@@ -326,7 +326,6 @@ mod windows_impl {
     fn proof_ref(p:&CleanupProof)->CleanupRef{CleanupRef{asset_id:p.asset_id,rel_path:p.rel_path.clone(),browse_session:p.browse_session}}
     pub(super) fn remove(app:&AppHandle,archive_path:&str,token:u64,entries:&[CleanupRef])->Result<Removed,String>{
         let state=app.state::<Mutex<AppState>>();let mut guard=state.lock().map_err(|_|"Архив недоступен")?;
-        if crate::localsend_ui::archive_switch_blocked(app){return Err("Остановите приём по Wi-Fi.".into())}
         let worker=guard.importer.clone().ok_or("Импортёр недоступен")?;
         let _gate=worker.gate.try_lock().map_err(|_|"Дождитесь окончания записи файла.")?;
         let a=guard.archive.as_mut().filter(|a|a.root.to_string_lossy()==archive_path).ok_or("Активный архив изменён.")?;
@@ -367,7 +366,6 @@ mod windows_impl {
     }
     pub(super) fn restore(app:&AppHandle,archive_path:&str,ids:&[String])->Result<Restored,String>{
         let state=app.state::<Mutex<AppState>>();let mut guard=state.lock().map_err(|_|"Архив недоступен")?;
-        if crate::localsend_ui::archive_switch_blocked(app){return Err("Остановите приём по Wi-Fi.".into())}
         let worker=guard.importer.clone().ok_or("Импортёр недоступен")?;
         let _gate=worker.gate.try_lock().map_err(|_|"Дождитесь окончания записи файла.")?;
         let a=guard.archive.as_mut().filter(|a|a.root.to_string_lossy()==archive_path).ok_or("Активный архив изменён.")?;

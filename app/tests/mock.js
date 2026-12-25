@@ -16,7 +16,6 @@ let n=0;const invoke=async(cmd,args={})=>{const m=window.__mock;m.calls[cmd]=(m.
  case 'resume_queue':if(m.queueDelay)await new Promise(r=>setTimeout(r,m.queueDelay));if(m.failResume)throw Error('Synthetic source not available');resumed=true;return {config:{archive:'F:/synthetic-archive',free_bytes:1e11,room:9e10,paused:false},matched:5191,unavailable:0,pending:5191};
  case 'pause_queue':if(m.queueDelay)await new Promise(r=>setTimeout(r,m.queueDelay));resumed=false;return {archive:'F:/synthetic-archive',free_bytes:1e11,room:9e10,paused:true};
  case 'get_import_status':{const snap={total:5191,done:0,imported:0,duplicates:0,failed:0,paused:!resumed,running:resumed,errors:[]};if(m.statusDelay){m.statusPending=(m.statusPending??0)+1;try{await new Promise(r=>setTimeout(r,m.statusDelay))}finally{m.statusPending--}}return snap;}
- case 'localsend_status':return {active:false,starting:false,offer:null};
  case 'plugin:event|listen':{const id=++callbackId;eventListeners.set(id,{event:args.event,handler:args.handler});return id;}
  case 'plugin:event|unlisten':eventListeners.delete(args.eventId);return;
  case 'usb_devices':return ['synthetic-device'];

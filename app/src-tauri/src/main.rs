@@ -20,7 +20,7 @@ mod native_player_commands;
 #[cfg(windows)] mod decoder_provision;
 #[cfg(windows)] mod app_update;
 mod wpd_delete_capability;
-mod localsend_ui;
+mod lan_interfaces;
 mod album_commands;
 mod importer;
 mod tray_queue;
@@ -28,7 +28,7 @@ mod state;
 mod usb; mod usb_session; mod live_identity; mod apple_photo_acquisition;
 #[cfg(windows)] mod wifi_apple_probe;
 #[cfg(windows)] mod wifi_apple_daemon_guard;
-#[cfg(windows)] mod wifi_apple_commands;
+#[cfg(windows)] mod apple_auto;
 
 use std::sync::Mutex;
 use tauri::{Emitter, Manager};
@@ -56,9 +56,8 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Mutex::new(state::AppState::default()))
-        .manage(localsend_ui::LocalSendState::default())
         .manage(usb_session::UsbSessionState::default())
-        .manage(wifi_apple_commands::WifiProofState::default())
+        .manage(apple_auto::AutoState::default())
         .manage(video_preview::ArchiveVideoState::default())
         .manage(cleanup::CleanupState::default())
         .manage(cleanup_delete::LibraryDeleteState::default())
@@ -100,13 +99,14 @@ fn main() {
                 app.dialog().message(error).title("iPixly — данные не открыты").show(|_|{});
             }
             let _=tray_queue::setup(app.handle());
+            apple_auto::start(app.handle().clone());
             Ok(())
         })
 
         .on_window_event(|window,event| {
+            if window.label()=="main"&&matches!(event,tauri::WindowEvent::Destroyed){window.state::<apple_auto::AutoState>().stop();}
             if window.label()=="main" && (matches!(event,tauri::WindowEvent::CloseRequested{..}|tauri::WindowEvent::Destroyed) || window.is_minimized().unwrap_or(false)) {
                 native_player_commands::stop_all_on_main();
-                if matches!(event,tauri::WindowEvent::CloseRequested{..}|tauri::WindowEvent::Destroyed){window.state::<wifi_apple_commands::WifiProofState>().cancel();}
             }
         })
         .on_tray_icon_event(|app,event| {
@@ -142,10 +142,12 @@ fn main() {
             commands::usb_folders,
             commands::usb_scan,
             commands::usb_gallery,
-            wifi_apple_commands::wifi_apple_discover,
-            wifi_apple_commands::wifi_apple_arm,
-            wifi_apple_commands::wifi_apple_probe_selected,
-            wifi_apple_commands::wifi_apple_cancel,
+            lan_interfaces::apple_auto_interfaces,
+            apple_auto::apple_auto_status,
+            apple_auto::apple_auto_enroll,
+            apple_auto::apple_auto_set_enabled,
+            apple_auto::apple_auto_sync_now,
+            apple_auto::apple_auto_open_setup,
             usb_session::usb_scan_start,
             usb_session::usb_scan_poll,
             usb_session::usb_scan_cancel,
@@ -193,12 +195,6 @@ fn main() {
             commands::cancel_queue,
             commands::resume_queue,
             commands::cleanup_failed,
-            localsend_ui::localsend_interfaces,
-            localsend_ui::localsend_start,
-            localsend_ui::localsend_stop,
-            localsend_ui::localsend_status,
-            localsend_ui::localsend_decide,
-            localsend_ui::localsend_register_browse_item,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

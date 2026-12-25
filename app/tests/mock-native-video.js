@@ -27,8 +27,8 @@ case 'usb_preview_close':return;
 case 'native_usb_video_open':window.__mock.native.usbOpens=(window.__mock.native.usbOpens??[]);window.__mock.native.usbOpens.push(args);activeNative=args.request;nativeStatus={ready:true,paused:true,ended:false,position:0,duration:60,volume:70,error:null};return {...nativeStatus};
 case 'get_jobs':return [];
 case 'get_queue_summary':return {total:0,discovered:0,queued:0,copying:0,verifying:0,done:0,paused:0,error:0,source_unavailable:0,verified_bytes:0,known_total_bytes:0,unknown_sizes:0};
+case 'apple_auto_status':return {available:false,can_enroll:false,devices:[],reason:null};
 case 'get_import_status':return {total:0,done:0,imported:0,duplicates:0,failed:0,paused:false,running:false,errors:[]};
-case 'localsend_status':return window.__mock.wifiDrain?{active:true,starting:false,accepting_offers:false,transferring:true,pin:'123456',expires_seconds:0,offer:null,discovery:'announced'}:{active:false,starting:false,offer:null};
 case 'archive_thumbnails':return args.entries.map(()=>window.__mock.missingLivePoster&&args.size===1600?null:thumb);
 case 'archive_video_open':{const force=!!args.forceTranscode;window.__mock.video.push(force);return {kind:force?'video':'unavailable',path:force?'/codec-test/h264.mp4':null,quality:force?'compatible':'unavailable',data:null,message:null,companion:null}}
 case 'archive_video_close':return;

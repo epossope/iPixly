@@ -218,13 +218,13 @@ pub fn update_install_readiness(app:AppHandle,window:WebviewWindow)->Result<Upda
     if BUSY.load(Ordering::Acquire){return Ok(blocked("Выполняется проверка или скачивание обновления"))}
     let result=(||->Result<()>{
         helper::readiness()?;
+        if app.state::<crate::apple_auto::AutoState>().busy(){return Err("Дождитесь завершения автоимпорта iPhone".into())}
         let slot=READY.try_lock().map_err(|_|"Состояние загрузки занято")?;
         let ready=slot.as_ref().ok_or("Сначала скачайте проверенное обновление")?;
         if !helper::supported_release(&ready.info){return Err("Релиз не подходит для безопасной установки. Используйте официальный установщик вручную.".into())}
         if CHECKED.try_lock().map_err(|_|"Состояние проверки занято")?.as_ref()!=Some(&ready.info){return Err("Обновление изменилось. Проверьте и скачайте заново".into())}
         let state=app.state::<Mutex<AppState>>();
         let guard=state.try_lock().map_err(|_|"Медиатека занята, подождите")?;
-        if crate::localsend_ui::archive_switch_blocked(&app){return Err("Остановите приём по Wi-Fi".into())}
         let worker=guard.importer.clone();
         let _gate=if let Some(w)=&worker{Some(w.gate.try_lock().map_err(|_|"Дождитесь завершения текущего файла")?)}else{None};
         if worker.as_ref().is_some_and(|w|w.stop.load(Ordering::Acquire)||w.resetting.load(Ordering::Acquire)){return Err("Дождитесь завершения отмены очереди".into())}
@@ -245,6 +245,7 @@ pub async fn install_update(app:AppHandle,window:WebviewWindow)->Result<()>{
     tauri::async_runtime::spawn_blocking(move||{let _busy=_busy;install_verified(&app)}).await.map_err(|_|"Установка обновления прервана")?
 }
 fn install_verified(app:&AppHandle)->Result<()>{
+    let auto=app.state::<crate::apple_auto::AutoState>();let _auto=auto.inhibit_if_idle()?;
     let state=app.state::<Mutex<AppState>>();
     let (_registered_parent,_registered_holds)=crate::uninstall_data::registered_parent().map_err(|_|"Портативная или незарегистрированная версия. Закройте приложение и установите обновление вручную: https://github.com/epossope/iPixly/releases")?;
     let mut slot=READY.lock().map_err(|_|"Состояние обновления недоступно")?;
@@ -259,7 +260,6 @@ fn install_verified(app:&AppHandle)->Result<()>{
     let _locked=verify(&path,&ready.info)?;
     let _marker=verify_mark(&path)?;
     let guard=state.lock().map_err(|_|"Archive unavailable")?;
-    if crate::localsend_ui::archive_switch_blocked(app){return Err("Остановите приём по Wi-Fi перед установкой".into())}
     let worker=guard.importer.clone();
     let _gate=if let Some(w)=&worker{Some(w.gate.try_lock().map_err(|_|"Дождитесь завершения текущего файла")?)}else{None};
     if let Some(w)=&worker {
@@ -279,7 +279,7 @@ fn install_verified(app:&AppHandle)->Result<()>{
     helper::spawn(ready.dir.path(),&ready.info)?;
     if let Some(w)=&worker{w.stop.store(true,Ordering::Release);w.wake();}
     let ready=slot.take().unwrap();let _persisted=ready.dir.keep();
-    app.exit(0);drop(_gate);drop(guard);drop(slot);Ok(())
+    auto.stop();app.exit(0);drop(_gate);drop(guard);drop(slot);Ok(())
 }
 #[cfg(test)] fn queue_safe(copying:u64,verifying:u64,pending:u32,paused:bool)->bool{queue_reason(copying,verifying,pending,paused).is_ok()}
 #[cfg(test)]

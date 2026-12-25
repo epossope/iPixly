@@ -8,7 +8,6 @@ let n=0;const invoke=async(cmd,args={})=>{const m=window.__mock;m.calls[cmd]=(m.
  case 'get_config':return {archive:'F:/synthetic-archive',free_bytes:1e11,room:9e10,paused:false};
  case 'list_library':case 'search':case 'get_jobs':return [];
  case 'get_import_status':return {total:0,done:0,imported:0,duplicates:0,failed:0,paused:false,running:false,errors:[]};
- case 'localsend_status':return {active:false,starting:false,offer:null};
  case 'plugin:event|listen':return 1;
  case 'plugin:event|unlisten':return;
  case 'usb_devices':return ['synthetic-device'];

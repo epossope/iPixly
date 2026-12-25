@@ -52,17 +52,17 @@ impl fmt::Display for AcquisitionError {
 impl std::error::Error for AcquisitionError {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Moment {
-    size: u64,
-    modified: i64,
+pub(crate) struct Moment {
+    pub(crate) size: u64,
+    pub(crate) modified: i64,
 }
 type Result<T> = std::result::Result<T, AcquisitionError>;
 
-trait SnapshotSource {
-    async fn stat(&mut self, path: &'static str, deadline: Instant) -> Result<Option<Moment>>;
-    async fn open(&mut self, path: &'static str, deadline: Instant) -> Result<u64>;
-    async fn read(&mut self, handle: u64, max: usize, deadline: Instant) -> Result<Vec<u8>>;
-    async fn close(&mut self, handle: u64, deadline: Instant) -> Result<()>;
+pub(crate) trait SnapshotSource {
+    fn stat(&mut self,path:&'static str,deadline:Instant)->impl Future<Output=Result<Option<Moment>>>+Send;
+    fn open(&mut self,path:&'static str,deadline:Instant)->impl Future<Output=Result<u64>>+Send;
+    fn read(&mut self,handle:u64,max:usize,deadline:Instant)->impl Future<Output=Result<Vec<u8>>>+Send;
+    fn close(&mut self,handle:u64,deadline:Instant)->impl Future<Output=Result<()>>+Send;
 }
 async fn bounded<T>(deadline: Instant, op: impl Future<Output = T>) -> Result<T> {
     timeout_at(deadline.min(Instant::now() + IO_LIMIT), op)
@@ -409,10 +409,13 @@ fn parse(scratch: tempfile::TempDir) -> Result<PhotoIndex> {
 /// indefinitely or claim hidden/trash filtering after an error.
 pub async fn read_apple_photo_index(afc: AfcClient) -> Result<PhotoIndex> {
     // Must be a fresh dedicated connection from connect(udid), no prior AFC ops.
-    let mut afc = ReadOnlyAfc {
+    let afc = ReadOnlyAfc {
         client: afc,
         sequence: 0,
     };
+    read_index_from_source(afc).await
+}
+pub(crate) async fn read_index_from_source(mut afc:impl SnapshotSource)->Result<PhotoIndex>{
     let scratch = snapshot(&mut afc, Instant::now() + BUDGET).await?;
     drop(afc);
     tokio::task::spawn_blocking(move || parse(scratch))

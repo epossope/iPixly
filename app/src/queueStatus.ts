@@ -12,7 +12,7 @@ export type RuntimeProgress={total:number;done:number;imported:number;duplicates
 const stateNames:Record<string,string>={discovered:'Обнаружен',queued:'В очереди',copying:'Копируется',verifying:'Проверяется',done:'Готово',cancelled:'Отменено',paused:'На паузе',error:'Ошибка',source_unavailable:'Источник недоступен'};
 export function stateLabel(state:string):string{return stateNames[state]??'Неизвестно'}
 export function sourceLabel(source:string|null|undefined):string{
-    return source==='apple_usb'?'iPhone по USB':source==='apple_wifi'?'iPhone по Wi-Fi':source==='localsend'?'Приём по Wi-Fi':source==='folder'?'Папка Windows':source==='safari'?'Локальный импорт':!source?'—':'Другой источник';
+    return source==='apple_usb'?'iPhone по USB':source==='apple_wifi'?'iPhone по Wi-Fi':source==='localsend'?'Старый импорт':source==='folder'?'Папка Windows':source==='safari'?'Локальный импорт':!source?'—':'Другой источник';
 }
 export function friendlyError(raw:string|null|undefined):string {
     if(!raw)return '';

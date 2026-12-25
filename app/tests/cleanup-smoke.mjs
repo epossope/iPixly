@@ -5,6 +5,7 @@ import {fileURLToPath} from 'node:url';
 import http from 'node:http';
 import {spawn} from 'node:child_process';
 import assert from 'node:assert/strict';
+import {dragPair} from './drag-select-helper.mjs';
 const root=path.dirname(fileURLToPath(import.meta.url));
 const dist=path.join(root,'../dist'),mock=fs.readFileSync(path.join(root,'mock-collections.js'),'utf8')+`
 ;(function(){
@@ -17,7 +18,7 @@ const dist=path.join(root,'../dist'),mock=fs.readFileSync(path.join(root,'mock-c
    if(cmd==='cleanup_cancel'){stopped=true;return}
    if(cmd==='cleanup_remove'){window.__mock.calls[cmd]=(window.__mock.calls[cmd]||0)+1;window.__mock.removePayload=args;const partial=window.__mock.calls[cmd]===2;return {removed:partial?args.entries.slice(0,1):[],failed:args.entries.slice(partial?1:0).map(x=>({...x,error:'synthetic stale selection'})),quarantine_path:partial?'F:/synthetic-archive/.ifoto-trash':''}}
    if(cmd==='archive_thumbnails'&&token>0&&++thumbCalls===1){window.__mock.cleanupThumbRetry=true;return args.entries.map(()=>null)}
-   if(cmd==='cleanup_trash_list')return restored?[]:[{operation_id:'synthetic-op',rel_path:'imported/SYNTH_RAW.DNG',size:1234}];
+   if(cmd==='cleanup_trash_list')return restored?[]:[{operation_id:'synthetic-op',rel_path:'imported/SYNTH_RAW.DNG',size:1234},{operation_id:'synthetic-op-2',rel_path:'imported/SYNTH_OLD.JPG',size:567}];
    if(cmd==='cleanup_purge_prepare'){window.__mock.purgePrepare=args;return {token:731,count:1,files:1,bytes:1234}}
    if(cmd==='cleanup_purge_commit'){window.__mock.calls[cmd]=(window.__mock.calls[cmd]||0)+1;window.__mock.purgeCommit=args;return {purged:[],failed:[{operation_id:'synthetic-op',error:'synthetic refusal'}],bytes:0}}
    if(cmd==='cleanup_restore'){window.__mock.calls[cmd]=(window.__mock.calls[cmd]||0)+1;window.__mock.restorePayload=args;restored=true;return {restored:args.operationIds,failed:[]}}
@@ -94,7 +95,7 @@ try{
    await wait("document.querySelectorAll('.cleanup-grid .card').length===2");
    assert.equal(await ev("document.querySelectorAll('.cleanup-grid .card.selected').length"),0);
    assert(await ev("document.querySelector('.cleanup-panel').innerText.includes('Не перемещено: 1')"));
-   await ev("[...document.querySelectorAll('.cleanup-grid .check')].forEach(x=>x.click())");
+   await dragPair(call,ev,'.cleanup-grid .card[data-drag-select]','.cleanup-grid .card.selected');
    await ev("document.querySelector('.cleanup-head .danger-action').click()");
    await ev("document.querySelector('.confirm .danger-action').click()");
    await wait("window.__mock.calls.cleanup_remove===2&&window.__mock.calls.cleanup_start===3");
@@ -105,7 +106,9 @@ try{
    await ev("document.querySelector('.cleanup-head button[title=\"Корзина iPixly\"]').click()");
    await wait("document.querySelector('.trash-list input')");
    assert(await ev("!document.querySelector('.cleanup-grid')&&!document.querySelector('.cleanup-filters')"));
-   await ev("document.querySelector('.trash-list input').click()");
+   await dragPair(call,ev,'.trash-list label[data-drag-select]','.trash-list label:has(input:checked)');
+   await ev("document.querySelectorAll('.trash-list input')[1].click()");
+
    await ev("document.querySelector('.trash-head .danger-action').click()");
    await wait("document.querySelector('.trash-panel .confirm')");
    await ev("document.querySelector('.trash-panel .confirm button').click()");

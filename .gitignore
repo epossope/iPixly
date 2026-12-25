@@ -21,3 +21,7 @@ Thumbs.db
 /app/src-tauri/native-decoder/*.new
 
 /app/src-tauri/gen/
+
+# Local retained media and desktop metadata; never publish
+/iPixly-retained-media/
+desktop.ini

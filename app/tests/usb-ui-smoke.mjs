@@ -5,6 +5,7 @@ import {fileURLToPath} from 'node:url';
 import http from 'node:http';
 import {spawn} from 'node:child_process';
 import assert from 'node:assert/strict';
+import {dragPair} from './drag-select-helper.mjs';
 const root=path.dirname(fileURLToPath(import.meta.url));
 const dist=path.join(root,'../dist'),mock=fs.readFileSync(path.join(root,'mock.js'),'utf8');
 const server=http.createServer((req,res)=>{
@@ -53,6 +54,9 @@ try{
  assert(await ev("window.__mock.previewClosed.length===1"));
  await ev("document.querySelector('.photo-scroll').scrollTop=document.querySelector('.photo-scroll').scrollHeight-500");
  await sleep(450);const end=await ev("({tiles:document.querySelectorAll('.photo-tile').length,top:document.querySelector('.photo-scroll').scrollTop,last:[...document.querySelectorAll('.photo-open')].at(-1)?.title})");console.log('END',JSON.stringify(end));assert(end.tiles>0&&end.tiles<200&&end.top>50000);
+ await ev("document.querySelector('.select-action').click()");
+ await dragPair(call,ev,'.usb-gallery .photo-tile[data-drag-select]','.usb-gallery .photo-tile.chosen');
+ await ev("[...document.querySelectorAll('.selection-bar button')].find(x=>x.innerText==='Снять выбор').click()");
  // Individual then select all complete and commit one transaction.
  await ev("document.querySelector('.photo-check').click()");await wait("document.querySelector('.selection-bar')?.innerText.includes('1 выбрано')");
  await ev("[...document.querySelectorAll('.selection-bar button')].find(x=>x.innerText==='Выбрать все').click()");

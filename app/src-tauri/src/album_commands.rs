@@ -7,7 +7,7 @@ use tauri::State;
 use crate::{commands::ItemDto,state::{AppState,Archive}};
 
 #[derive(Serialize)]
-pub struct AlbumDto { id:i64, uuid:String, name:String, visible_members:u64 }
+pub struct AlbumDto { id:i64, uuid:String, name:String, visible_members:u64, unverified_person:bool }
 
 fn with_archive<T>(state:State<'_,Mutex<AppState>>,archive_path:&str,f:impl FnOnce(&Archive)->Result<T,String>)->Result<T,String>{
     let guard=state.lock().map_err(|_|"Ошибка состояния архива".to_string())?;
@@ -43,7 +43,7 @@ pub fn list_apple_locations(state:State<'_,Mutex<AppState>>,archive_path:String)
 }
 #[tauri::command]
 pub fn list_local_albums(state:State<'_,Mutex<AppState>>,archive_path:String)->Result<Vec<AlbumDto>,String>{
-    with_archive(state,&archive_path,|a|Ok(a.catalog.albums_excluding(&crate::cleanup_delete::missing_quarantined_assets(a)).map_err(|e|e.to_string())?.into_iter().map(|v|AlbumDto{id:v.id,uuid:v.uuid,name:v.name,visible_members:v.visible_members}).collect()))
+    with_archive(state,&archive_path,|a|Ok(a.catalog.albums_excluding(&crate::cleanup_delete::missing_quarantined_assets(a)).map_err(|e|e.to_string())?.into_iter().map(|v|AlbumDto{unverified_person:v.unverified_apple_person(),id:v.id,uuid:v.uuid,name:v.name,visible_members:v.visible_members}).collect()))
 }
 #[tauri::command]
 pub fn create_local_album(state:State<'_,Mutex<AppState>>,archive_path:String,name:String)->Result<i64,String>{
@@ -72,7 +72,7 @@ fn safe_items(a:&Archive,items:Vec<ifoto_core::catalog::LibraryItem>)->Vec<ItemD
         // The DB is portable and not an authority to read arbitrary paths.
         // Scope still limits the asset protocol to the chosen archive.
         let rel=std::path::Path::new(&i.rel_path);
-        if i.hidden || removed.contains(&i.asset_id) || rel.components().any(|part|!matches!(part,Component::Normal(v) if !v.to_string_lossy().contains(':'))) ||
+        if !crate::folder_browse::within_archive_scope(&a.root,&i.rel_path.replace('\\',"/")) || i.hidden || removed.contains(&i.asset_id) || rel.components().any(|part|!matches!(part,Component::Normal(v) if !v.to_string_lossy().contains(':'))) ||
            rel.components().next().is_none_or(|part|matches!(part,Component::Normal(v) if v.to_string_lossy().eq_ignore_ascii_case(".ifoto") || v.to_string_lossy().eq_ignore_ascii_case(".ifoto-staging"))){
             return None;
         }
@@ -81,7 +81,7 @@ fn safe_items(a:&Archive,items:Vec<ifoto_core::catalog::LibraryItem>)->Vec<ItemD
             .filter(|p|p==&expected && p.starts_with(&a.root) && p.is_file())
             .map(|p|p.to_string_lossy().into_owned()).unwrap_or_default();
         let link=links.get(&i.sha256);
-        Some(ItemDto{asset_id:i.asset_id,asset_uuid:i.asset_uuid,kind:i.kind,favorite:i.favorite,hidden:i.hidden,taken_at_utc:i.taken_at_utc,date_source:i.date_source,tz_offset_minutes:i.tz_offset_minutes,imported_at:i.imported_at,resource_kind:i.resource_kind,abs_path:String::new(),rel_path:i.rel_path,size:i.size,sha256:i.sha256,live_companion_asset_id:link.map(|l|l.companion_asset_id),live_companion_rel_path:link.map(|l|l.companion_rel_path.clone()),live_is_motion:link.is_some_and(|l|l.is_motion),verified_import:true,available:!abs_path.is_empty(),browse_session:None,localsend_recoverable:false})
+        Some(ItemDto{asset_id:i.asset_id,asset_uuid:i.asset_uuid,kind:i.kind,favorite:i.favorite,hidden:i.hidden,taken_at_utc:i.taken_at_utc,date_source:i.date_source,tz_offset_minutes:i.tz_offset_minutes,imported_at:i.imported_at,resource_kind:i.resource_kind,abs_path:String::new(),rel_path:i.rel_path,size:i.size,sha256:i.sha256,live_companion_asset_id:link.map(|l|l.companion_asset_id),live_companion_rel_path:link.map(|l|l.companion_rel_path.clone()),live_is_motion:link.is_some_and(|l|l.is_motion),verified_import:true,available:!abs_path.is_empty(),browse_session:None})
     }).collect()
 }
 #[tauri::command]
@@ -127,6 +127,18 @@ mod tests{
         assert_eq!(std::fs::read(dir.path().join("x.jpg")).unwrap(),b"x");
     }
 
+    #[test]
+    fn album_cannot_expose_registered_sibling_or_nested_archive(){
+        let dir=tempfile::tempdir().unwrap();let archive=Archive::open(dir.path().to_path_buf()).unwrap();
+        let device=archive.catalog.device("local","synthetic",None).unwrap();
+        for (uuid,rel) in [("own","imported/own.jpg"),("nested","imported/imported/nested.jpg"),("second","Data iPhone/imported/second.jpg"),("game","game.jpg")]{
+            let p=archive.root.join(rel);std::fs::create_dir_all(p.parent().unwrap()).unwrap();std::fs::write(p,b"x").unwrap();
+            let id=archive.catalog.upsert_asset(device,uuid,"photo",None,None,false,false,false).unwrap();
+            archive.catalog.record_resource(id,ResourceKind::Original,rel,1,uuid).unwrap();
+        }
+        let rows=safe_items(&archive,archive.catalog.library().unwrap());
+        assert_eq!(rows.len(),1);assert_eq!(rows[0].rel_path,"imported/own.jpg");
+    }
     #[test]
     fn album_dto_cannot_expose_unsafe_paths_or_missing_files() {
         let dir=tempfile::tempdir().unwrap();
