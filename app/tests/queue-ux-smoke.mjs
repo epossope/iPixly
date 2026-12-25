@@ -124,7 +124,7 @@ try{
  assert.equal(await ev("window.__mock.calls.cancel_queue??0"),0);
  await ev("document.querySelector('.queue-heading .queue-cancel').click()");
  await wait("document.querySelector('.cancel-queue-dialog:not(.library-delete-dialog)').open");
- await ev("(()=>{const b=document.querySelector('.cancel-confirm');b.click();b.click()})()");
+ await ev("(()=>{const b=document.querySelector('.cancel-queue-dialog:not(.library-delete-dialog) .cancel-confirm');b.click();b.click()})()");
  await wait("window.__mock.calls.cancel_queue===1&&!document.querySelector('.queue-mini')");
  assert.equal(await ev("document.querySelectorAll('.queue-cancel').length"),0);
  await ev("[...document.querySelectorAll('.filters button')].find(x=>x.innerText==='История').click()");
