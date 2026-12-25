@@ -64,6 +64,20 @@
     let updateAction:'check'|'download'|'install'|null=null,updateNotice='',updateError='',updateDialog:HTMLDialogElement,updateDisposed=false,updateInstallStarted=false;
     type UpdateReadiness={ready:boolean;reason:string|null};
     let updateFlowBusy=false,updateIntentGeneration=0;
+    let updateErrorStage:'check'|'download'|'install'|null=null,updateDetails:HTMLDetailsElement;
+    $: updateBusy=!!updateAction||updateFlowBusy&&readinessPending;
+    $: updateBlocked=!!downloadedUpdate&&updateReadiness?.ready===false;
+    $: updateErrorTitle=updateErrorStage==='download'?'Не удалось скачать обновление':updateErrorStage==='install'?'Не удалось начать установку':'Не удалось проверить обновление';
+    function updateBlockMessage(reason:string|null|undefined){
+        if(!reason)return 'Установка пока недоступна. Подождите и повторите.';
+        if(reason.includes('текущего файла'))return 'Дождитесь завершения текущего файла.';
+        if(reason.includes('очередь на паузу'))return 'Поставьте очередь на паузу.';
+        if(reason.includes('приём по Wi-Fi'))return 'Остановите приём по Wi-Fi.';
+        if(reason.includes('отмены очереди'))return 'Дождитесь завершения отмены очереди.';
+        if(reason.includes('установщик вручную')||reason.includes('Установите вручную'))return 'Нужна ручная установка через официальный установщик.';
+        if(reason.includes('Обновление изменилось'))return 'Обновление изменилось. Проверьте его заново.';
+        return 'Установка пока недоступна. Повторяем проверку.';
+    }
     let updateReadiness:UpdateReadiness|null=null,readinessPending=false,readinessGeneration=0;
     let nextUpdateCheckAt=0,updateTimer:ReturnType<typeof setTimeout>|undefined;
     const currentVersion=packageInfo.version;
@@ -97,7 +111,7 @@
         return !!a&&!!b&&a.version===b.version&&a.tag===b.tag&&a.asset_name===b.asset_name&&a.size===b.size&&a.sha256===b.sha256
     }
     function openUpdate(){
-        if(!updateDialog?.open){closeViewer();usbNavigation++;updateDialog?.showModal()}
+        if(!updateDialog?.open){if(updateDetails)updateDetails.open=false;closeViewer();usbNavigation++;updateDialog?.showModal()}
         if(downloadedUpdate)void refreshUpdateReadiness();
     }
     function invalidateReadiness(){readinessGeneration++;updateReadiness=null;readinessPending=false}
@@ -137,7 +151,7 @@
         if(manual)openUpdate();
         if(updateAction)return;
         persistUpdateCheck();
-        updateAction='check';if(manual){updateNotice='Проверяем версию…';updateError=''}
+        updateAction='check';if(manual){if(updateDetails)updateDetails.open=false;updateNotice='Проверяем версию…';updateError='';updateErrorStage=null}
         try{
             const response=await invoke<UpdateInfo|null>('check_update',{force:manual});
             const next=response&&newerVersion(response.version)?response:null;
@@ -146,18 +160,18 @@
             updateInfo=next;rememberUpdateVersion(next?.version??null);
             if(manual)updateNotice=next?'Доступна новая версия.':'Установлена актуальная версия.';
         }catch(e){
-            if(!updateDisposed&&manual){updateError=String(e);updateNotice=''}
+            if(!updateDisposed&&manual){updateError=String(e);updateErrorStage='check';updateNotice=''}
         }finally{if(!updateDisposed){updateAction=null;persistUpdateCheck()}}
     }
     async function downloadUpdate(){
         if(!updateInfo||updateAction)return;
-        const expected=updateInfo;updateAction='download';updateNotice='Скачиваем и проверяем установщик…';updateError='';downloadedUpdate=null;invalidateReadiness();
+        const expected=updateInfo;if(updateDetails)updateDetails.open=false;updateAction='download';updateNotice='Скачиваем и проверяем установщик…';updateError='';updateErrorStage=null;downloadedUpdate=null;invalidateReadiness();
         try{
             const verified=await invoke<UpdateInfo>('download_update');
             if(updateDisposed)return;
             if(!sameUpdate(expected,verified)){updateInfo=newerVersion(verified.version)?verified:null;rememberUpdateVersion(updateInfo?.version??null);updateNotice='Версия изменилась. Проверьте обновление перед установкой.';return}
             downloadedUpdate=verified;updateInfo=verified;rememberUpdateVersion(verified.version);updateNotice='Установщик скачан и проверен.';
-        }catch(e){if(!updateDisposed){updateError=String(e);updateNotice=''}}
+        }catch(e){if(!updateDisposed){updateError=String(e);updateErrorStage='download';updateNotice=''}}
         finally{if(!updateDisposed)updateAction=null}
     }
     async function updateNow(){
@@ -175,9 +189,9 @@
     }
     async function installUpdate(){
         if(!sameUpdate(updateInfo,downloadedUpdate)||updateAction||updateReadiness?.ready===false||updateInstallStarted)return;
-        invalidateReadiness();updateAction='install';updateNotice='Запускаем проверенный установщик…';updateError='';
+        invalidateReadiness();if(updateDetails)updateDetails.open=false;updateAction='install';updateNotice='Запускаем проверенный установщик…';updateError='';updateErrorStage=null;
         try{await invoke('install_update');if(!updateDisposed){updateInstallStarted=true;updateNotice='Установщик запущен.'}}
-        catch(e){if(!updateDisposed){updateError=String(e);updateNotice=''}}
+        catch(e){if(!updateDisposed){updateError=String(e);updateErrorStage='install';updateNotice=''}}
         finally{if(!updateDisposed){updateAction=null;void refreshUpdateReadiness()}}
     }
     onMount(()=>{
@@ -913,16 +927,38 @@
 </dialog>
 <dialog class="update-dialog" aria-labelledby="update-title" bind:this={updateDialog} on:close={()=>updateIntentGeneration++}>
     <div class="update-title-row"><h2 id="update-title">Обновление iPixly</h2><button type="button" class="update-close" aria-label="Закрыть обновление" title="Закрыть" on:click={()=>updateDialog.close()}>×</button></div>
-    <div class="update-versions"><span>Текущая версия <strong>{currentVersion}</strong></span>{#if availableUpdateVersion}<span>Новая версия <strong>{availableUpdateVersion}</strong></span>{/if}</div>
-    {#if updateInfo&&!downloadedUpdate}<p>Нажмите «Обновить», чтобы скачать, проверить и установить новую версию. После успешной установки iPixly перезапустится.</p>{:else if cachedUpdateVersion&&!updateInfo}<p>Обновление найдено ранее. Проверьте актуальность выпуска перед скачиванием.</p>{/if}
-    {#if downloadedUpdate&&updateReadiness?.ready===false}<p class="update-warning" role="status">{updateReadiness.reason??'Установка пока недоступна. Повторяем проверку…'}</p>{/if}
-    {#if updateAction}<progress class="update-progress" aria-label="Выполняется проверка или загрузка обновления"></progress>{/if}
-    {#if updateNotice}<p role="status">{updateNotice}</p>{/if}
-    {#if updateError}<p class="update-error" role="alert">{updateError}</p>{/if}
+    <div class="update-versions"><span>Установлена <strong>{currentVersion}</strong></span>{#if availableUpdateVersion}<span class="version-arrow" aria-hidden="true">→</span><span class="version-new">Доступна <strong>{availableUpdateVersion}</strong></span>{/if}</div>
+    <div class="update-state" class:state-error={!!updateError} class:state-warning={updateBlocked&&!updateError}>
+        {#if updateBusy}
+            <p class="update-status" role="status">{updateAction==='check'?'Проверяем версию…':updateAction==='download'?'Скачиваем и проверяем установщик…':updateAction==='install'?'Запускаем проверенный установщик…':'Проверяем готовность к установке…'}</p>
+            <progress class="update-progress" aria-label="Выполняется обновление"></progress>
+        {:else if updateError}
+            <p class="update-error" role="alert">{updateErrorTitle}.</p><p class="update-hint">Попробуйте ещё раз.</p>
+        {:else if updateBlocked}
+            <p class="update-warning" role="status">{updateBlockMessage(updateReadiness?.reason)}</p>
+        {:else if updateInstallStarted}
+            <p class="update-status" role="status">Установщик запущен.</p><p class="update-hint">iPixly откроется после завершения установки.</p>
+        {:else if downloadedUpdate}
+            <p class="update-status" role="status">Установщик скачан и проверен.</p><p class="update-hint">Обновление перезапустит iPixly.</p>
+        {:else if updateInfo}
+            <p class="update-status" role="status">{updateNotice||'Доступна новая версия.'}</p><p class="update-hint">Скачает, проверит и установит новую версию. iPixly перезапустится.</p>
+        {:else if cachedUpdateVersion}
+            <p class="update-status" role="status">Проверьте доступность новой версии.</p>
+        {:else}
+            <p class="update-status" role="status">{updateNotice||'Проверьте, есть ли новая версия.'}</p>
+        {/if}
+    </div>
+    {#if updateError||updateBlocked&&updateReadiness?.reason||updateInfo}
+        <details class="update-details" bind:this={updateDetails}><summary>Подробности</summary>
+            {#if updateError}<p class="update-detail-error">{updateError}</p>{/if}
+            {#if updateBlocked&&updateReadiness?.reason}<p class="update-detail-warning">{updateReadiness.reason}</p>{/if}
+            {#if updateInfo}<dl><dt>Файл</dt><dd>{updateInfo.asset_name}</dd><dt>Размер</dt><dd>{updateInfo.size>=1024*1024?`${(updateInfo.size/1024/1024).toFixed(1)} МБ`:`${Math.ceil(updateInfo.size/1024)} КБ`}</dd>{#if downloadedUpdate}<dt>SHA-256</dt><dd>{downloadedUpdate.sha256}</dd>{/if}</dl>{/if}
+        </details>
+    {/if}
     <div class="update-actions">
-        <button type="button" class="btn" on:click={()=>updateDialog.close()}>Позже</button>
-        {#if updateInfo}
-            <button type="button" class="btn primary" title="Установить и перезапустить" disabled={!!updateAction||updateFlowBusy||sameUpdate(updateInfo,downloadedUpdate)&&updateReadiness?.ready===false||updateInstallStarted} on:click={updateNow}>{updateInstallStarted?"Запущен":"Обновить"}</button>
+        <button type="button" class="btn" on:click={()=>updateDialog.close()}>{updateInstallStarted?'Закрыть':'Позже'}</button>
+        {#if updateInfo&&updateErrorStage!=='check'}
+            <button type="button" class="btn primary" title="Скачать, проверить, установить и перезапустить" disabled={!!updateAction||updateFlowBusy||sameUpdate(updateInfo,downloadedUpdate)&&updateReadiness?.ready===false||updateInstallStarted} on:click={updateNow}>{updateInstallStarted?"Запущен":"Обновить"}</button>
         {:else if cachedUpdateVersion}<button type="button" class="btn primary" disabled={!!updateAction} on:click={()=>checkUpdate(true)}>Проверить обновление</button>
         {:else}
             <button type="button" class="btn primary" disabled={!!updateAction} on:click={()=>checkUpdate(true)}>Проверить</button>
@@ -949,8 +985,11 @@
 .settings-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:9px}.settings-heading h2{margin:0}.update-check-button{font-size:11px;color:var(--text-secondary)}
 .sidebar-update{align-self:flex-end;flex:none;display:grid;place-items:center;width:30px;height:30px;padding:5px;border:0;border-radius:7px;background:transparent;color:var(--warning);cursor:pointer;position:relative}
 .sidebar-update svg{width:18px;height:18px}.sidebar-update:hover{background:var(--warning-bg)}.sidebar.rail .sidebar-update{align-self:center}
-.update-dialog{width:min(410px,calc(100vw - 32px));border:1px solid var(--border);border-radius:15px;background:var(--glass-solid);color:var(--text-primary);padding:17px;box-shadow:var(--shadow)}
-.update-dialog::backdrop{background:#1118}.update-title-row{display:flex;justify-content:space-between;align-items:center}.update-title-row h2{font-size:17px;margin:0 0 8px}.update-close{width:26px;height:26px;border:0;border-radius:6px;background:transparent;color:var(--text-secondary);cursor:pointer;font-size:20px}
-.update-close:hover{background:var(--hover)}.update-versions{display:flex;gap:8px;margin:8px 0}.update-versions span{display:flex;flex-direction:column;gap:3px;flex:1;padding:8px 10px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:9px;color:var(--text-secondary);font-size:11px}.update-versions strong{font-size:15px;color:var(--text-primary)}
-.update-dialog p{font-size:12px;line-height:1.45;overflow-wrap:anywhere;color:var(--text-secondary);margin:8px 0}.update-dialog .update-warning{color:var(--warning)}.update-dialog .update-error{color:var(--danger)}.update-progress{width:100%;height:5px}.update-actions{display:flex;justify-content:flex-end;gap:7px;margin-top:14px}
+.update-dialog{box-sizing:border-box;width:min(385px,calc(100vw - 24px));max-height:calc(100vh - 24px);overflow:auto;border:1px solid var(--border);border-radius:14px;background:var(--glass-solid);color:var(--text-primary);padding:17px 18px;box-shadow:var(--shadow)}
+.update-dialog::backdrop{background:#0007}.update-title-row{display:flex;justify-content:space-between;align-items:center;gap:12px}.update-title-row h2{font-size:17px;line-height:1.3;margin:0;font-weight:650}.update-close{width:28px;height:28px;display:grid;place-items:center;flex:none;border:0;border-radius:7px;background:transparent;color:var(--text-secondary);cursor:pointer;font-size:22px;line-height:1}.update-close:hover{background:var(--hover)}
+.update-versions{display:flex;align-items:center;gap:10px;padding:12px 0;border-bottom:1px solid var(--border)}.update-versions span{display:flex;flex-direction:column;gap:3px;flex:0 1 auto;padding:0;background:transparent;border:0;color:var(--text-secondary);font-size:11px;min-width:0;overflow-wrap:anywhere}.update-versions strong{font-size:15px;color:var(--text-primary);font-weight:620}.update-versions .version-arrow{font-size:17px;flex:none;color:var(--text-tertiary);padding:9px 3px 0}.update-versions .version-new strong{color:var(--accent)}
+.update-state{padding:11px 0 4px;min-height:44px}.update-dialog .update-state p{font-size:13px;line-height:1.4;overflow-wrap:anywhere;margin:0 0 5px;color:var(--text-primary);font-weight:600}.update-dialog .update-state .update-hint{font-weight:400;font-size:12px;color:var(--text-secondary);margin:0}.update-dialog .update-state .update-warning{color:var(--warning);font-weight:600}.update-dialog .update-state .update-error{color:var(--danger)}.update-progress{display:block;width:100%;height:5px;margin:9px 0 3px;accent-color:var(--accent-fill)}
+.update-details{font-size:11px;color:var(--text-secondary);margin:5px 0 0;overflow-wrap:anywhere}.update-details summary{cursor:pointer;width:max-content;max-width:100%;padding:5px 0;line-height:1.4;color:var(--accent)}.update-dialog .update-details p{font-size:11px;line-height:1.4;font-weight:400;margin:4px 0 6px;color:var(--text-secondary);max-height:85px;overflow:auto;white-space:pre-wrap}.update-details dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 10px;margin:5px 0 7px}.update-details dt{color:var(--text-secondary)}.update-details dd{margin:0;color:var(--text-primary);overflow-wrap:anywhere}
+.update-actions{display:flex;justify-content:flex-end;gap:7px;margin-top:12px;flex-wrap:wrap}.update-actions .btn{min-height:32px;max-width:100%;white-space:normal}.update-actions .primary{min-width:100px}
+@media(max-width:360px){.update-dialog{padding:14px}.update-actions .btn{flex:1}.update-versions{gap:7px}.update-versions strong{font-size:14px}}
 </style>

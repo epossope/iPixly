@@ -8,6 +8,8 @@ ManifestDPIAware true
 ; https://github.com/kichik/nsis/blob/5fc0b87b819a9eec006df4967d08e522ddd651c9/Docs/src/attributes.but#L286-L300
 ; https://github.com/tauri-apps/tauri/pull/10106
 ManifestDPIAwareness PerMonitorV2
+; Compact progress page by default, full details remain available on demand.
+ShowInstDetails hide
 
 !if "{{compression}}" == "none"
   SetCompress off

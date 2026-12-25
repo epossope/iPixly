@@ -16,9 +16,9 @@ const mock=fs.readFileSync(path.join(root,'mock-sidebar.js'),'utf8')+String.raw`
  const dto=()=>({version:m.releaseVersion,tag:'v'+m.releaseVersion,asset_name:'iPixly_'+m.releaseVersion+'_x64-setup.exe',size:1024,sha256:'a'.repeat(64)});
  window.__TAURI_INTERNALS__.invoke=async(cmd,args)=>{
   if(['check_update','download_update','install_update'].includes(cmd)){m.calls[cmd]=(m.calls[cmd]||0)+1;
-   if(cmd==='check_update'){m.checkArgs.push(args?.force===true);if(m.checkFail)throw Error('Synthetic check failed');return dto()}
-   if(cmd==='download_update'){await new Promise(r=>setTimeout(r,160));if(m.downloadFail)throw Error('Synthetic download failed');return dto()}
-   if(cmd==='install_update'){await new Promise(r=>setTimeout(r,160));if(m.installFail)throw Error('Synthetic install refused: queue active');return true}
+   if(cmd==='check_update'){m.checkArgs.push(args?.force===true);if(m.checkDelay)await new Promise(r=>setTimeout(r,m.checkDelay));if(m.checkFail)throw Error('Synthetic check failed');return dto()}
+   if(cmd==='download_update'){await new Promise(r=>setTimeout(r,m.downloadDelay||160));if(m.downloadFail)throw Error('Synthetic download failed');return dto()}
+   if(cmd==='install_update'){await new Promise(r=>setTimeout(r,m.installDelay||160));if(m.installFail)throw Error('Synthetic install refused: queue active');return true}
   }
   if(cmd==='update_install_readiness'){m.calls[cmd]=(m.calls[cmd]||0)+1;if(m.readinessFail)throw Error('Readiness temporarily unavailable');return {ready:!m.readinessReason,reason:m.readinessReason||null}}
   if(cmd==='get_import_status'&&m.importActive)return {total:10,done:2,imported:2,duplicates:0,failed:0,paused:false,running:true,errors:[]};
@@ -72,8 +72,14 @@ try{
  assert.equal(await ev("window.__mock.calls.install_update??0"),0);
  await ev("document.querySelector('[aria-label=Настройки]').click()");
  await wait("document.querySelector('.update-check-button')");
- await ev("window.__mock.checkFail=true;document.querySelector('.update-check-button').click()");
- await wait("document.querySelector('.update-dialog[open] .update-error')?.innerText.includes('Synthetic check failed')");
+ await ev("window.__mock.checkDelay=650;document.querySelector('.update-check-button').click()");
+ await wait("document.querySelector('.update-progress')");const checking=await screenshot('update-checking-dark');
+ await wait("document.querySelector('.update-status')?.innerText.includes('Установлена актуальная версия')");const currentShot=await screenshot('update-current-dark');
+ await ev("document.querySelector('.update-dialog .update-close').click();window.__mock.checkDelay=0;window.__mock.checkFail=true;document.querySelector('.update-check-button').click()");
+ await wait("document.querySelector('.update-dialog[open] .update-error')?.innerText.includes('Не удалось проверить')");
+ assert(await ev("!document.querySelector('.update-details').open&&!document.querySelector('.update-dialog').innerText.includes('Synthetic check failed')"));
+ const checkError=await screenshot('update-check-error-dark');await ev("document.querySelector('.update-details summary').click()");
+ assert(await ev("document.querySelector('.update-detail-error').innerText.includes('Synthetic check failed')"));
  assert.equal(await ev("window.__mock.checkArgs.at(-1)"),true);
  await ev("document.querySelector('.update-dialog .update-close').click()");
  await ev("window.__mock.checkFail=false;window.__mock.releaseVersion="+JSON.stringify(newer)+";document.querySelector('.update-check-button').click()");
@@ -98,44 +104,57 @@ try{
  await wait("document.querySelector('.update-actions button.primary')?.innerText==='Обновить'");
  assert.deepEqual(await ev("window.__mock.checkArgs"),[true]);
  await ev("window.__mock.downloadFail=true;(()=>{const b=[...document.querySelectorAll('.update-actions button')].find(x=>x.innerText==='Обновить');b.click();b.click()})()");
- await wait("document.querySelector('.update-error')?.innerText.includes('Synthetic download failed')");
+ await wait("document.querySelector('.update-error')?.innerText.includes('Не удалось скачать')");
+ await ev("document.querySelector('.update-details').open=true");assert(await ev("document.querySelector('.update-detail-error').innerText.includes('Synthetic download failed')"));
  assert.equal(await ev("window.__mock.calls.download_update"),1);
  assert.equal(await ev("window.__mock.calls.install_update??0"),0);
- await ev("window.__mock.downloadFail=false;document.querySelector('.update-actions button.primary').click();document.querySelector('.update-dialog .update-close').click()");
+ await ev("window.__mock.downloadFail=false;window.__mock.downloadDelay=1000;document.querySelector('.update-actions button.primary').click()");
+ await wait("document.querySelector('.update-progress')&&document.querySelector('.update-status')?.innerText.includes('Скачиваем')");const downloading=await screenshot('update-downloading-dark');
+ await ev("document.querySelector('.update-dialog .update-close').click();window.__mock.downloadDelay=0");
  await wait("document.querySelector('.update-dialog').innerText.includes('Установщик скачан и проверен')");
  assert.equal(await ev("window.__mock.calls.install_update??0"),0,'Closing dialog cancels install intent after download');
  await ev("document.querySelector('.sidebar-update').click()");
  await wait("document.querySelector('.update-dialog[open]')");
  await wait("[...document.querySelectorAll('.update-actions button')].some(x=>x.innerText==='Обновить')");
  assert.equal(await ev("window.__mock.calls.install_update??0"),0);
+ assert(await ev("!document.querySelector('.update-details').open"),'Technical details are folded on modal reopen');
  const ready=await screenshot('update-verified-install');
+ await call('Emulation.setDeviceMetricsOverride',{width:320,height:560,deviceScaleFactor:1,mobile:false});
+ await ev("document.documentElement.dataset.theme='light';document.documentElement.style.colorScheme='light'");await sleep(100);
+ assert(await ev("(()=>{let d=document.querySelector('.update-dialog'),r=d.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&d.scrollWidth<=d.clientWidth+1})()"));
+ const narrowLight=await screenshot('update-ready-light-narrow');await ev("document.querySelector('.update-details').open=true");
+ assert(await ev("document.querySelector('.update-dialog').scrollWidth<=document.querySelector('.update-dialog').clientWidth+1"));
+ const detailsLight=await screenshot('update-details-light-narrow');await ev("document.querySelector('.update-details').open=false;document.documentElement.dataset.theme='dark';document.documentElement.style.colorScheme='dark'");
+ await call('Emulation.clearDeviceMetricsOverride');
  await ev("document.querySelector('.update-dialog .update-close').click()");
  const beforeReadiness=await ev("window.__mock.calls.update_install_readiness??0");
  await sleep(2200);
  assert.equal(await ev("window.__mock.calls.update_install_readiness??0"),beforeReadiness,'No readiness polling while modal closed');
  await ev("document.querySelector('.sidebar-update').click()");
  await wait("window.__mock.calls.update_install_readiness>"+beforeReadiness);
- await ev("window.__mock.importActive=true;window.__mock.readinessReason='Synthetic receiver still active'");
- await wait("document.querySelector('.update-dialog .update-warning')&&[...document.querySelectorAll('.update-actions button')].find(x=>x.innerText==='Обновить').disabled");
+ await ev("window.__mock.importActive=true;window.__mock.readinessReason='Остановите приём по Wi-Fi'");
+ await wait("document.querySelector('.update-dialog .update-warning')?.innerText.includes('Остановите приём')&&[...document.querySelectorAll('.update-actions button')].find(x=>x.innerText==='Обновить').disabled");const blocked=await screenshot('update-blocked-dark');
  assert.equal(await ev("window.__mock.calls.install_update??0"),0);
- await ev("window.__mock.importActive=false;window.__mock.importParked=true;window.__mock.importVerifying=true;window.__mock.readinessReason='Synthetic verification still active'");
- await wait("document.querySelector('.update-dialog .update-warning')?.innerText.includes('Synthetic verification')");
+ await ev("window.__mock.importActive=false;window.__mock.importParked=true;window.__mock.importVerifying=true;window.__mock.readinessReason='Дождитесь завершения текущего файла'");
+ await wait("document.querySelector('.update-dialog .update-warning')?.innerText.includes('текущего файла')");
  await sleep(1800);
  assert(await ev("document.querySelector('.update-actions button.primary').disabled"),'A paused worker still verifying one file must block installation');
  await ev("window.__mock.importVerifying=false;window.__mock.readinessReason=null;window.__mock.importActive=true");
  await wait("!document.querySelector('.update-actions button.primary').disabled");
  assert(await ev("!document.querySelector('.update-dialog .update-warning')"),'Backend-ready parked queue does not block update even when stale UI says running');
  await ev("window.__mock.importActive=false;window.__mock.importParked=false;window.__mock.readinessReason='Synthetic temporarily stale'");
- await wait("document.querySelector('.update-dialog .update-warning')?.innerText.includes('Synthetic temporarily stale')");
+ await wait("document.querySelector('.update-dialog .update-warning')?.innerText.includes('Установка пока недоступна')");
  await ev("window.__mock.readinessFail=true");
  await wait("!document.querySelector('.update-actions button.primary').disabled");
  await ev("window.__mock.readinessFail=false;window.__mock.readinessReason=null");
  await wait("![...document.querySelectorAll('.update-actions button')].find(x=>x.innerText==='Обновить').disabled");
  await ev("window.__mock.installFail=true;[...document.querySelectorAll('.update-actions button')].find(x=>x.innerText==='Обновить').click()");
- await wait("document.querySelector('.update-error')?.innerText.includes('Synthetic install refused')");
- await ev("window.__mock.installFail=false;(()=>{const b=[...document.querySelectorAll('.update-actions button')].find(x=>x.innerText==='Обновить');b.click();b.click()})()");
+ await wait("document.querySelector('.update-error')?.innerText.includes('Не удалось начать установку')");
+ const installError=await screenshot('update-install-error-dark');await ev("document.querySelector('.update-details').open=true");assert(await ev("document.querySelector('.update-detail-error').innerText.includes('Synthetic install refused')"));
+ await ev("window.__mock.installFail=false;window.__mock.installDelay=900;(()=>{const b=[...document.querySelectorAll('.update-actions button')].find(x=>x.innerText==='Обновить');b.click();b.click()})()");
+ await wait("document.querySelector('.update-progress')&&document.querySelector('.update-status')?.innerText.includes('Запускаем')");const installing=await screenshot('update-installing-dark');
  await wait("[...document.querySelectorAll('.update-actions button')].some(x=>x.innerText==='Запущен'&&x.disabled)");
- assert.equal(await ev("window.__mock.calls.install_update"),2);
+ assert.equal(await ev("window.__mock.calls.install_update"),2);const launched=await screenshot('update-launched-dark');
  await call('Page.reload');
  await wait("document.querySelector('.sidebar-update')");
  await ev("document.querySelector('.sidebar-update').click();document.querySelector('.update-actions button.primary').click()");
@@ -146,6 +165,6 @@ try{
  assert.equal(await ev("window.__mock.calls.install_update"),1);
  console.log('PASS one explicit Update action downloads, checks readiness, installs and requests restart');
  assert.equal(errors.length,0);
- console.log('SCREENSHOTS',badge,ready);
+ console.log('SCREENSHOTS',badge,checking,currentShot,checkError,downloading,ready,narrowLight,detailsLight,blocked,installError,installing,launched);
  console.log('PASS startup old/prerelease no badge, manual error/recheck, newer badge on cold start and rail, verified download/manual installation, 84-hour due check, no restart/focus request, cached advisory manual recheck and manual force, authoritative receiver/verification block, stale-UI parked queue and idle allowed, readiness errors and closed-dialog polling, IPC failure/retry and duplicate guard, zero JS errors');
 }finally{if(ws)ws.close();chrome.kill();server.close()}
