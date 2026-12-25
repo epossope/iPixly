@@ -220,6 +220,7 @@ fn read_group(op:&Path,id:&str)->Result<GroupIntent,String>{
         i.parts.iter().filter(|p|crate::state::is_video(Path::new(&p.rel_path))).count()!=1){return Err("Некорректная запись Live Photo".into())}
     Ok(i)
 }
+pub(super) fn purge_parts(op:&Path,id:&str)->Result<Vec<super::purge::Payload>,String>{Ok(read_group(op,id)?.parts.into_iter().map(|p|super::purge::Payload{name:p.payload,rel:p.rel_path,size:p.size,sha:p.sha256,identity:(p.volume,p.file_index)}).collect())}
 fn has_payload(op:&Path,i:&GroupIntent)->bool{i.parts.iter().any(|p|!is_absent(&op.join(&p.payload)))}
 fn groups(root:&Path)->Result<Vec<GroupIntent>,String>{
     if is_absent(&root.join(TRASH)){return Ok(vec![])}
@@ -231,13 +232,13 @@ fn groups(root:&Path)->Result<Vec<GroupIntent>,String>{
         if !group_id(&id){continue}
         let Ok(_hold)=ordinary_dir(&e.path()) else{continue};
         let Ok(i)=read_group(&e.path(),&id) else{continue};
-        if has_payload(&e.path(),&i){out.push(i)}
+        if has_payload(&e.path(),&i)||purge::marked(&e.path()){out.push(i)}
     }
     Ok(out)
 }
 pub(super) fn trash_entries(root:&Path)->Result<Vec<TrashEntry>,String>{
-    let mut out=groups(root)?.into_iter().map(|g|TrashEntry{operation_id:g.operation_id,
-        rel_path:g.parts[0].rel_path.clone(),size:g.parts.iter().map(|p|p.size).sum(),file_count:g.parts.len(),is_live:g.is_live}).collect::<Vec<_>>();
+    let mut out=groups(root)?.into_iter().filter(|g|has_payload(&root.join(TRASH).join(&g.operation_id),g)).map(|g|TrashEntry{purge_started:purge::marked(&root.join(TRASH).join(&g.operation_id)),operation_id:g.operation_id.clone(),
+        rel_path:g.parts[0].rel_path.clone(),size:g.parts.iter().filter(|p|!is_absent(&root.join(TRASH).join(&g.operation_id).join(&p.payload))).map(|p|p.size).sum(),file_count:g.parts.iter().filter(|p|!is_absent(&root.join(TRASH).join(&g.operation_id).join(&p.payload))).count(),is_live:g.is_live}).collect::<Vec<_>>();
     out.sort_unstable_by(|a,b|a.rel_path.cmp(&b.rel_path));Ok(out)
 }
 fn missing_groups(a:&Archive)->Result<Vec<GroupIntent>,String>{
@@ -321,7 +322,7 @@ pub(crate) fn commit(app:&AppHandle,archive_path:&str,token:u64)->Result<Library
     Ok(result)
 }
 pub(super) fn restore_group(root:&Path,trash:&Path,id:&str)->Result<(),String>{
-    let op=trash.join(id);let held_op=ordinary_dir(&op)?;
+    let op=trash.join(id);let held_op=ordinary_dir(&op)?;if purge::marked(&op){return Err("Permanent deletion started; restoration unavailable.".into())}
     let intent=read_group(&op,id)?;
     let mut held=Vec::<(Held,bool)>::new();
     for p in &intent.parts{

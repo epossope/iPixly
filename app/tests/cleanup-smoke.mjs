@@ -18,6 +18,8 @@ const dist=path.join(root,'../dist'),mock=fs.readFileSync(path.join(root,'mock-c
    if(cmd==='cleanup_remove'){window.__mock.calls[cmd]=(window.__mock.calls[cmd]||0)+1;window.__mock.removePayload=args;const partial=window.__mock.calls[cmd]===2;return {removed:partial?args.entries.slice(0,1):[],failed:args.entries.slice(partial?1:0).map(x=>({...x,error:'synthetic stale selection'})),quarantine_path:partial?'F:/synthetic-archive/.ifoto-trash':''}}
    if(cmd==='archive_thumbnails'&&token>0&&++thumbCalls===1){window.__mock.cleanupThumbRetry=true;return args.entries.map(()=>null)}
    if(cmd==='cleanup_trash_list')return restored?[]:[{operation_id:'synthetic-op',rel_path:'imported/SYNTH_RAW.DNG',size:1234}];
+   if(cmd==='cleanup_purge_prepare'){window.__mock.purgePrepare=args;return {token:731,count:1,files:1,bytes:1234}}
+   if(cmd==='cleanup_purge_commit'){window.__mock.calls[cmd]=(window.__mock.calls[cmd]||0)+1;window.__mock.purgeCommit=args;return {purged:[],failed:[{operation_id:'synthetic-op',error:'synthetic refusal'}],bytes:0}}
    if(cmd==='cleanup_restore'){window.__mock.calls[cmd]=(window.__mock.calls[cmd]||0)+1;window.__mock.restorePayload=args;restored=true;return {restored:args.operationIds,failed:[]}}
    return base(cmd,args)
  }
@@ -104,6 +106,17 @@ try{
    await wait("document.querySelector('.trash-list input')");
    assert(await ev("!document.querySelector('.cleanup-grid')&&!document.querySelector('.cleanup-filters')"));
    await ev("document.querySelector('.trash-list input').click()");
+   await ev("document.querySelector('.trash-head .danger-action').click()");
+   await wait("document.querySelector('.trash-panel .confirm')");
+   await ev("document.querySelector('.trash-panel .confirm button').click()");
+   assert.equal(await ev("window.__mock.calls.cleanup_purge_commit||0"),0);
+   await ev("document.querySelector('.trash-head .danger-action').click()");
+   await wait("document.querySelector('.trash-panel .confirm .danger-action')");
+   await ev("document.querySelector('.trash-panel .confirm .danger-action').click()");
+   await wait("window.__mock.calls.cleanup_purge_commit===1 && document.querySelector('.trash-list input')&&!document.querySelector('.trash-list input').disabled");
+   assert(await ev("window.__mock.purgeCommit.confirm===true && window.__mock.purgeCommit.token===731 && window.__mock.purgePrepare.operationIds[0]==='synthetic-op'"));
+   await ev("document.querySelector('.trash-list input').click()");
+
    await ev("[...document.querySelectorAll('.cleanup-head button')].find(x=>x.innerText.startsWith('Восстановить')).click()");
    await wait("document.querySelector('.trash-panel .confirm')");
    await ev("document.querySelector('.trash-panel .confirm .subtle').click()");

@@ -20,7 +20,7 @@ pub struct Failure { #[serde(flatten)] entry:CleanupRef, error:String }
 #[derive(Serialize)]
 pub struct Removed { removed:Vec<CleanupRef>, failed:Vec<Failure>, quarantine_path:String }
 #[derive(Serialize)]
-pub struct TrashEntry { operation_id:String, rel_path:String, size:u64, file_count:usize, is_live:bool }
+pub struct TrashEntry { operation_id:String, rel_path:String, size:u64, file_count:usize, is_live:bool, purge_started:bool }
 #[derive(Serialize)]
 pub struct RestoreFailure { operation_id:String,error:String }
 #[derive(Serialize)]
@@ -37,6 +37,24 @@ pub struct LibraryRemoved { removed:Vec<LibraryDeleteRef>,failed:Vec<LibraryDele
 #[derive(Default)]
 pub struct LibraryDeleteState {
     #[cfg(windows)] plan:Mutex<Option<windows_impl::manual::Plan>>,
+}
+#[derive(Default)]
+pub struct TrashPurgeState { #[cfg(windows)] plan:Mutex<Option<windows_impl::purge::Plan>> }
+#[derive(Serialize)]
+pub struct PurgePreview {token:u64,count:usize,files:usize,bytes:u64}
+#[derive(Serialize)]
+pub struct Purged {purged:Vec<String>,failed:Vec<RestoreFailure>,bytes:u64}
+#[tauri::command]
+pub async fn cleanup_purge_prepare(window:WebviewWindow,app:AppHandle,archive_path:String,operation_ids:Vec<String>)->Result<PurgePreview,String>{
+ if window.label()!="main"||operation_ids.is_empty()||operation_ids.len()>MAX_SELECTION||operation_ids.iter().collect::<HashSet<_>>().len()!=operation_ids.len(){return Err("Select 1–128 distinct entries.".into())}
+ #[cfg(windows)]{tauri::async_runtime::spawn_blocking(move||windows_impl::purge::prepare(&app,&archive_path,&operation_ids)).await.map_err(|_|"Preparation interrupted")?}
+ #[cfg(not(windows))]{let _=(app,archive_path,operation_ids);Err("Windows NTFS required.".into())}
+}
+#[tauri::command]
+pub async fn cleanup_purge_commit(window:WebviewWindow,app:AppHandle,archive_path:String,token:u64,confirm:bool)->Result<Purged,String>{
+ if window.label()!="main"||!confirm{return Err("Explicit confirmation required.".into())}
+ #[cfg(windows)]{tauri::async_runtime::spawn_blocking(move||windows_impl::purge::commit(&app,&archive_path,token)).await.map_err(|_|"Purge interrupted; reopen Trash.")?}
+ #[cfg(not(windows))]{let _=(app,archive_path,token);Err("Windows NTFS required.".into())}
 }
 #[tauri::command]
 pub async fn library_delete_prepare(window:WebviewWindow,app:AppHandle,archive_path:String,entries:Vec<LibraryDeleteRef>)->Result<LibraryDeletePreview,String>{
@@ -110,6 +128,7 @@ mod windows_impl {
     use crate::cleanup::{cleanup_file_identity,cleanup_idle,deletion_candidates};
     use crate::cleanup_trash::{basename,hash,ntfs,open_rename_source,rename_no_replace,MAX_BYTES};
     pub(super) mod manual { include!("library_delete.rs"); }
+ pub(super) mod purge { include!("trash_purge.rs"); }
     use crate::recovery_commands::checked_handle;
     use ifoto_core::catalog::LibraryItem;
     use serde::{Deserialize,Serialize};
@@ -197,7 +216,7 @@ mod windows_impl {
     }
     fn journal_payload(dir:&Path,id:&str)->Result<Option<Intent>,String>{
         let _hold=ordinary_dir(dir)?;let i=read_intent(dir,id)?;let p=dir.join(&i.payload);
-        if is_absent(&p){return Ok(None)}
+        if is_absent(&p){return Ok(if purge::marked(dir){Some(i)}else{None})}
         let f=checked_handle(&p,false).map_err(io_error)?;
         if !payload_matches(&f,&i){return Err("Файл корзины изменён".into())}
         Ok(Some(i))
@@ -221,7 +240,7 @@ mod windows_impl {
         Ok(out)
     }
     pub(super) fn list(a:&Archive)->Result<Vec<TrashEntry>,String>{
-        let mut out=intents(&a.root)?.into_iter().map(|i|TrashEntry{operation_id:i.operation_id,rel_path:i.rel_path,size:i.size,file_count:1,is_live:false}).collect::<Vec<_>>();
+        let mut out=intents(&a.root)?.into_iter().filter(|i|!is_absent(&a.root.join(TRASH).join(&i.operation_id).join(&i.payload))).map(|i|TrashEntry{purge_started:purge::marked(&a.root.join(TRASH).join(&i.operation_id)),operation_id:i.operation_id,rel_path:i.rel_path,size:i.size,file_count:1,is_live:false}).collect::<Vec<_>>();
         out.extend(manual::trash_entries(&a.root)?);Ok(out)
     }
     pub(super) fn missing_assets(a:&Archive)->Result<HashSet<i64>,String>{
@@ -335,7 +354,7 @@ mod windows_impl {
     fn restore_one(root:&Path,trash:&Path,id:&str)->Result<(),String>{
         if manual::group_id(id){return manual::restore_group(root,trash,id)}
         if !valid_id(id){return Err("Неверная запись".into())}
-        let operation=trash.join(id);let _op=ordinary_dir(&operation)?;let intent=read_intent(&operation,id)?;
+        let operation=trash.join(id);let _op=ordinary_dir(&operation)?;if purge::marked(&operation){return Err("Permanent deletion started; restoration unavailable.".into())}let intent=read_intent(&operation,id)?;
         let mut f=open_rename_source(&operation.join(&intent.payload)).map_err(io_error)?;
         if !payload_matches(&f,&intent){return Err("Файл корзины изменён.".into())}
         let (size,sha)=hash(&mut f).map_err(io_error)?;

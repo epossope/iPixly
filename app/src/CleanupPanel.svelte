@@ -12,7 +12,8 @@
     const dispatch=createEventDispatcher();
     let token:number|null=null,progress:Progress|null=null,results:Candidate[]=[],offset=0,starting=false,cancelling=false,error='',generation=0;
     let filter='all',page=1,selected=new Map<string,Ref>(),confirming=false,deleting=false,details=false,removalNotice='';
-    type TrashItem={operation_id:string;rel_path:string;size:number};
+    type TrashItem={operation_id:string;rel_path:string;size:number;purge_started:boolean};
+    let purgePlan:{token:number;count:number;files:number;bytes:number}|null=null;
     let trashOpen=false,trashItems:TrashItem[]=[],trashSelection=new Set<string>(),trashBusy=false,trashConfirm=false;
     const pageSize=60;
     const labels:Record<Reason,string>={duplicate:'Точные копии',small_file:'Небольшие файлы',small_dimensions:'Маленькое разрешение',blur_hint:'Возможная нерезкость',screenshot_hint:'Возможные скриншоты',screenshot_metadata:'Скриншоты iPhone',screenshot_dimensions:'Возможные скриншоты по размеру'};
@@ -35,13 +36,13 @@
     $: complete=reviewable;
     $: selectedBytes=unique(results).filter(r=>selected.has(identity(r))).reduce((n,r)=>n+r.size,0);
     $: canRemove=deletionEnabled&&complete&&!importActive&&!deleting&&selected.size>0&&selected.size<=128&&selectedBytes<=512*1024*1024;
-    $: if(importActive||busy){confirming=false;trashConfirm=false;}
+    $: if(importActive||busy){confirming=false;trashConfirm=false;purgePlan=null;}
         $: scheduleThumbs(displayed,archive,generation,trashOpen);
     $: if(lastImportActive!==importActive){lastImportActive=importActive;if(!importActive)retryMissing();}
     function reset(){
         generation++;if(timer)clearTimeout(timer);timer=null;if(thumbTimer)clearTimeout(thumbTimer);thumbTimer=null;
         if(token!==null)void invoke('cleanup_cancel',{token}).catch(()=>{});
-        token=null;progress=null;results=[];offset=0;error='';starting=false;cancelling=false;page=1;filter='all';selected=new Map();confirming=false;thumbs={};thumbRetry.clear();trashOpen=false;trashItems=[];trashSelection=new Set();trashConfirm=false;
+        token=null;progress=null;results=[];offset=0;error='';starting=false;cancelling=false;page=1;filter='all';selected=new Map();confirming=false;thumbs={};thumbRetry.clear();trashOpen=false;trashItems=[];trashSelection=new Set();trashConfirm=false;purgePlan=null;
     }
     onDestroy(()=>{mounted=false;reset()});
     async function start(){
@@ -102,17 +103,17 @@
     }
     async function openTrash(){
         if(!archive||!deletionEnabled||trashBusy)return;
-        trashOpen=!trashOpen;trashSelection=new Set();trashConfirm=false;
+        trashOpen=!trashOpen;trashSelection=new Set();trashConfirm=false;purgePlan=null;
         if(!trashOpen)return;
         const run=generation,path=archive;trashItems=[];trashBusy=true;
         try{const rows=await invoke<TrashItem[]>('cleanup_trash_list',{archivePath:path});if(mounted&&run===generation&&path===archive)trashItems=rows}
         catch(e){if(mounted&&run===generation)error=String(e)}
         finally{trashBusy=false}
     }
-    function toggleTrash(id:string){const next=new Set(trashSelection);if(next.has(id))next.delete(id);else if(next.size<128)next.add(id);else{removalNotice="За один раз — не более 128 файлов.";return}trashSelection=next;trashConfirm=false}
+    function toggleTrash(id:string){const next=new Set(trashSelection);if(next.has(id))next.delete(id);else if(next.size<128)next.add(id);else{removalNotice="За один раз — не более 128 файлов.";return}trashSelection=next;trashConfirm=false;purgePlan=null}
     async function restoreSelected(){
-        if(!trashConfirm||!archive||!trashSelection.size||trashBusy||deleting||busy||importActive)return;
-        const run=generation,path=archive,ids=[...trashSelection];trashConfirm=false;trashBusy=true;error='';
+        if(!trashConfirm||!archive||!trashSelection.size||trashItems.some(x=>x.purge_started&&trashSelection.has(x.operation_id))||trashBusy||deleting||busy||importActive)return;
+        const run=generation,path=archive,ids=[...trashSelection];trashConfirm=false;purgePlan=null;trashBusy=true;error='';
         try{
             const r=await invoke<{restored:string[];failed:{operation_id:string;error:string}[]}>('cleanup_restore',{archivePath:path,operationIds:ids,confirm:true});
             if(!mounted||run!==generation||path!==archive)return;
@@ -122,13 +123,30 @@
         }catch(e){if(mounted&&run===generation){error=String(e);trashSelection=new Set()}}
         finally{trashBusy=false}
     }
+    async function preparePurge(){
+        if(!archive||!trashSelection.size||trashBusy||importActive||busy)return;
+        const path=archive,run=generation;trashBusy=true;trashConfirm=false;purgePlan=null;error='';
+        try{const p=await invoke<{token:number;count:number;files:number;bytes:number}>('cleanup_purge_prepare',{archivePath:path,operationIds:[...trashSelection]});
+            if(mounted&&run===generation&&archive===path&&!importActive&&!busy)purgePlan=p;
+        }catch(e){if(mounted&&run===generation)error=String(e)}finally{trashBusy=false}
+    }
+    async function purgeSelected(){
+        if(!archive||!purgePlan||trashBusy||importActive||busy)return;
+        const path=archive,run=generation,plan=purgePlan;purgePlan=null;trashBusy=true;error='';
+        try{const r=await invoke<{purged:string[];failed:{operation_id:string;error:string}[];bytes:number}>('cleanup_purge_commit',{archivePath:path,token:plan.token,confirm:true});
+            if(mounted&&run===generation&&archive===path){
+                removalNotice='Удалено объектов: '+r.purged.length+'. Удалённые данные: '+size(r.bytes)+(r.failed.length?' · Ошибок: '+r.failed.length+' ('+r.failed[0].error+')':'');
+                trashSelection=new Set();dispatch('changed');trashItems=await invoke<TrashItem[]>('cleanup_trash_list',{archivePath:path});
+            }
+        }catch(e){if(mounted&&run===generation)error=String(e)}finally{trashBusy=false}
+    }
     const number=(n:number)=>n.toLocaleString('ru-RU');
     const size=(n:number)=>n<1024?number(n)+' Б':n<1024*1024?(n/1024).toFixed(1)+' КБ':(n/(1024*1024)).toFixed(1)+' МБ';
     const reasonText=(r:Candidate)=>r.reason==='duplicate'?'Совпадают размер и SHA-256':r.reason==='small_file'?'Небольшой размер файла, качество не установлено':r.reason==='small_dimensions'?'Небольшое разрешение по метаданным':r.reason==='screenshot_metadata'?'Скриншот по метаданным iPhone':r.reason==='screenshot_hint'?'Возможный скриншот по имени':r.reason==='screenshot_dimensions'?'Возможный скриншот по разрешению':'Возможная нерезкость, требуется просмотр';
 </script>
 <section class="cleanup-panel" aria-label="Очистка медиатеки">
     <header class="cleanup-head">
-        <button class="icon-action" type="button" title={trashOpen?'Назад к анализу':'Назад в медиатеку'} aria-label={trashOpen?'Назад к анализу':'Назад в медиатеку'} disabled={deleting||trashBusy} on:click={()=>{if(trashOpen){trashOpen=false;trashConfirm=false;}else dispatch('back')}}>
+        <button class="icon-action" type="button" title={trashOpen?'Назад к анализу':'Назад в медиатеку'} aria-label={trashOpen?'Назад к анализу':'Назад в медиатеку'} disabled={deleting||trashBusy} on:click={()=>{if(trashOpen){trashOpen=false;trashConfirm=false;purgePlan=null;}else dispatch('back')}}>
             <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
         </button>
         <h1>{trashOpen?'Корзина iPixly':'Очистка медиатеки'}</h1><span class="count">{trashOpen?number(trashItems.length)+' файлов':selected.size?number(selected.size)+' выбрано':number(totalUnique)+' найдено'}</span>
@@ -142,7 +160,7 @@
         {:else}
             <button type="button" class="primary" disabled={!archive||deleting} on:click={start}>{progress?.done?'Повторить анализ':'Начать анализ'}</button>
         {/if}
-        {:else}<button type="button" disabled={trashBusy||importActive||busy||!trashSelection.size} on:click={()=>trashConfirm=true}>Восстановить ({trashSelection.size})</button>{/if}
+        {:else}<button type="button" disabled={trashBusy||importActive||busy||!trashSelection.size||trashItems.some(x=>x.purge_started&&trashSelection.has(x.operation_id))} on:click={()=>{trashConfirm=true;purgePlan=null}}>Восстановить ({trashSelection.size})</button>{/if}
     </header>
     {#if !trashOpen}
 
@@ -162,12 +180,20 @@
     {/if}
     {#if trashOpen}
         <div class="trash-panel">
-            <div class="trash-head"><span>Файлы остаются на диске и могут быть восстановлены.</span>{#if importActive||busy}<span>Для восстановления завершите очередь и анализ.</span>{/if}</div>
+            <div class="trash-head"><span>Файлы остаются на диске до окончательного удаления.</span>{#if importActive||busy}<span>Для восстановления завершите очередь и анализ.</span>{/if}</div>
             {#if removalNotice}<div class="notice">{removalNotice}</div>{/if}
             {#if error}<div class="notice error" role="alert">{error}</div>{/if}
             {#if trashConfirm}<div class="notice confirm">Вернуть {trashSelection.size} файлов на прежние места? <button type="button" class="subtle" on:click={()=>trashConfirm=false}>Отмена</button><button type="button" class="primary" disabled={importActive||busy||trashBusy} on:click={restoreSelected}>Подтвердить</button></div>{/if}
+            <div class="trash-head">
+                <button type="button" disabled={trashBusy||!trashItems.length||trashItems.length>128} on:click={()=>{trashSelection=new Set(trashItems.map(x=>x.operation_id));purgePlan=null;trashConfirm=false}}>Выбрать всё</button>
+                <button type="button" class="danger-action" disabled={!trashSelection.size||trashBusy||importActive||busy} on:click={preparePurge}>Удалить навсегда</button>
+            </div>
+            {#if purgePlan}<div class="notice confirm" role="alert">Удалить навсегда {purgePlan.count} объектов ({purgePlan.files} файлов, {size(purgePlan.bytes)})? Восстановить их будет невозможно.
+                <button type="button" on:click={()=>purgePlan=null}>Отмена</button>
+                <button type="button" class="danger-action" disabled={trashBusy||busy||importActive} on:click={purgeSelected}>Удалить безвозвратно</button>
+            </div>{/if}
             {#if trashItems.length}<div class="trash-list">{#each trashItems as item (item.operation_id)}
-                <label><input type="checkbox" checked={trashSelection.has(item.operation_id)} disabled={trashBusy} on:change={()=>toggleTrash(item.operation_id)}/><span title={item.rel_path}>{item.rel_path.split('/').pop()}</span><small>{size(item.size)}</small></label>
+                <label><input type="checkbox" checked={trashSelection.has(item.operation_id)} disabled={trashBusy} on:change={()=>toggleTrash(item.operation_id)}/><span title={item.rel_path}>{item.rel_path.split('/').pop()}</span><small>{item.purge_started?"Удаление начато · ":""}{size(item.size)}</small></label>
             {/each}</div>{:else}<span class="trash-empty">{trashBusy?'Загрузка…':'Корзина пуста.'}</span>{/if}
         </div>
     {:else}

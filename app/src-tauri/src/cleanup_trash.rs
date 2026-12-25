@@ -56,6 +56,11 @@ pub(crate) fn rename_no_replace(f:&File,dest:&File,name:&str)->std::io::Result<(
     let ok=unsafe{ptr::addr_of_mut!((*p).replace_or_flags).write(0);ptr::addr_of_mut!((*p).root_directory).write(ptr::null_mut());ptr::addr_of_mut!((*p).name_len).write(name_bytes as u32);ptr::copy_nonoverlapping(name.as_ptr(),ptr::addr_of_mut!((*p).name).cast::<u16>(),name.len());SetFileInformationByHandle(f.as_raw_handle(),FILE_RENAME_INFO,p.cast::<c_void>(),len as u32)};
     if ok==0{return Err(std::io::Error::last_os_error())}Ok(())
 }
+pub(crate) fn purge_handle(f:&File,expected:&Path)->std::io::Result<()>{
+ if final_path(f)?!=expected||file_info(f)?[10]!=1||!ntfs(f)||!f.metadata()?.is_file(){return Err(bad())}
+ let delete:u8=1;
+ if unsafe{SetFileInformationByHandle(f.as_raw_handle(),4,(&delete as *const u8).cast(),1)}==0{return Err(std::io::Error::last_os_error())}Ok(())
+}
 pub(crate) fn hash(f:&mut File)->std::io::Result<(u64,String)>{hash_bounded(f,MAX_BYTES)}
 pub(crate) fn hash_bounded(f:&mut File,max:u64)->std::io::Result<(u64,String)>{use std::io::{Seek,SeekFrom};f.seek(SeekFrom::Start(0))?;let m=f.metadata()?;if m.len()>max{return Err(bad())}let mut h=Sha256::new();let mut n=0u64;let mut buf=[0;64*1024];loop{let size=f.read(&mut buf)?;if size==0{break}n+=size as u64;if n>m.len(){return Err(bad())}h.update(&buf[..size]);}if n!=m.len()||m.modified()?!=f.metadata()?.modified()?{return Err(bad())}Ok((n,h.finalize().iter().map(|b|format!("{b:02x}")).collect()))}
 #[cfg(test)]

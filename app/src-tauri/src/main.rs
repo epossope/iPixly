@@ -62,6 +62,7 @@ fn main() {
         .manage(video_preview::ArchiveVideoState::default())
         .manage(cleanup::CleanupState::default())
         .manage(cleanup_delete::LibraryDeleteState::default())
+        .manage(cleanup_delete::TrashPurgeState::default())
         .setup(|app| {
             let opened=(||->Result<(),String>{
                 commands::initialize_install_data(app.handle())?;
@@ -180,6 +181,8 @@ fn main() {
             cleanup_delete::library_delete_commit,
             cleanup_delete::cleanup_trash_list,
             cleanup_delete::cleanup_restore,
+        cleanup_delete::cleanup_purge_prepare,
+        cleanup_delete::cleanup_purge_commit,
             commands::favorite,
             commands::hide,
             commands::get_jobs,
