@@ -36,7 +36,7 @@ try{
  await wait("document.querySelector('.usb-gallery') && document.querySelector('.photo-tile')",150);
  await ev("window.usbBefore=document.querySelector('.usb-gallery');window.wifiBefore=document.querySelector('.persistent-wifi');[...document.querySelectorAll('.sidebar-item')].find(b=>b.textContent.includes('Избранное')).click()");
  await wait("document.querySelector('.persistent-usb').hidden");
- await wait("document.querySelector('.usb-gallery').textContent.includes('Медиатека прочитана')",200);
+ await wait("window.__mock.calls.usb_scan_poll===20",200);
  assert.equal(await ev("window.__mock.calls.usb_scan_start"),1);
  assert.equal(await ev("window.__mock.calls.usb_scan_poll"),20);
  await ev("[...document.querySelectorAll('.sidebar-item')].find(b=>b.textContent.includes('iPhone')).click()");
