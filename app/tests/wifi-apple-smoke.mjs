@@ -13,7 +13,7 @@ const server=http.createServer((req,res)=>{
  let p=path.join(dist,name);
  if(!fs.existsSync(p))return res.writeHead(404).end();
  if(name==='index.html'){res.setHeader('Content-Type','text/html');res.end(fs.readFileSync(p,'utf8').replace('<head>','<head><script>'+mock+'</script>'));return}
- res.setHeader('Content-Type',name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':name.endsWith('.mp4')?'video/mp4':'application/octet-stream');res.end(fs.readFileSync(p))
+ res.setHeader('Content-Type',name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':name.endsWith('.mp4')?'video/mp4':name.endsWith('.svg')?'image/svg+xml':'application/octet-stream');res.end(fs.readFileSync(p))
 });
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const profiles=path.resolve(root,'../../target/ui-smoke'); fs.mkdirSync(profiles,{recursive:true}); const profile=fs.mkdtempSync(path.join(profiles,'wifi-apple-'));
@@ -36,13 +36,24 @@ try{
  await wait("document.querySelector('.archive-gallery')");
  assert(await ev("!Object.keys(window.__mock.calls).some(k=>k.startsWith('wifi_apple_'))"));
  await ev("[...document.querySelectorAll('.sidebar-item')].find(x=>x.innerText.includes('Приём по Wi')).click()");
- await wait("document.querySelector('.apple-diagnostic')");
+ await wait("document.querySelector('.apple-diagnostic')"); const capture=async(name)=>{const shot=await call('Page.captureScreenshot',{format:'png'});fs.writeFileSync(path.join(profile,name+'.png'),Buffer.from(shot.data,'base64'));};
+ await capture('wifi-wide');
+ await call('Emulation.setDeviceMetricsOverride',{width:720,height:760,deviceScaleFactor:1,mobile:false});
+ await ev("document.querySelector('.sidebar-theme').click()");await sleep(250);
+ assert(await ev("document.querySelector('.wifi-panel').getBoundingClientRect().right<=innerWidth && document.querySelector('.wifi-panel').scrollWidth<=document.querySelector('.wifi-panel').clientWidth+1"));
+ await capture('wifi-narrow-other-theme');
+ await call('Emulation.clearDeviceMetricsOverride');await ev("document.querySelector('.sidebar-theme').click()");
+ console.log('SCREENSHOTS '+profile);
  // The actual receive route is one click, no unnecessary option checkboxes.
  assert(await ev("!window.__mock.calls.localsend_interfaces&&!window.__mock.calls.localsend_start"));
  assert(await ev("!document.querySelector('.wifi-panel input[type=checkbox]')"));
  await ev("[...document.querySelectorAll('.wifi-panel button')].find(x=>x.innerText==='Подключиться').click()");
+ await wait("document.querySelector('.wifi-panel .pin-box')");
+ await capture('wifi-active-wide');
+ assert(await ev("!document.querySelector('.advanced').open"));
+ await ev("document.querySelector('.advanced summary').click()");
  await wait("document.querySelector('.wifi-panel').innerText.includes('192.168.50.10:53317')");
- assert(await ev("document.querySelector('.wifi-panel').innerText.includes('без порта')&&[...document.querySelectorAll('.wifi-panel code')].some(x=>x.innerText==='192.168.50.10')"));
+ assert(await ev("document.querySelector('.wifi-panel').innerText.includes('HTTPS')&&[...document.querySelectorAll('.wifi-panel code')].some(x=>x.innerText==='192.168.50.10')"));
  assert(await ev("!document.querySelector('.wifi-panel > [role=alert]')"));
  assert.equal(await ev("window.__mock.calls.localsend_start"),1);
  assert.deepEqual(await ev("window.__mock.startArgs"),{ip:'192.168.50.10',announce:true});
@@ -50,7 +61,7 @@ try{
  await wait("document.querySelector('.receive-progress')?.innerText.includes('1 из 3 файлов')");
  assert(await ev("!document.querySelector('.wifi-panel input[type=checkbox]')&&!document.querySelector('.offer')&&!window.__mock.calls.localsend_decide"));
  await ev("window.__mock.received=3");
- await wait("document.querySelector('.receive-progress')?.innerText.includes('Отправление сохранено')");
+ await wait("document.querySelector('.receive-progress')?.innerText.includes('Файлы сохранены')");
  assert.equal(await ev("window.__mock.calls.localsend_start"),1);
  assert.equal(await ev("window.__mock.calls.resume_queue??0"),0);
  await ev("[...document.querySelectorAll('.wifi-panel button')].find(x=>x.innerText==='Отключиться').click()");
@@ -59,10 +70,11 @@ try{
  assert(await ev("!document.querySelector('.apple-diagnostic').open"));
  await ev("document.querySelector('.apple-diagnostic summary').click()");
  await wait("document.querySelector('.apple-diagnostic').open");
+ await call('Emulation.setDeviceMetricsOverride',{width:720,height:760,deviceScaleFactor:1,mobile:false});await ev("document.querySelector('.sidebar-theme').click()");await sleep(250);await capture('wifi-apple-narrow');await call('Emulation.clearDeviceMetricsOverride');await ev("document.querySelector('.sidebar-theme').click()");
  assert(await ev("!Object.keys(window.__mock.calls).some(k=>k.startsWith('wifi_apple_'))"));
  assert(await ev("[...document.querySelectorAll('.apple-actions button')].find(x=>x.innerText==='Проверить').disabled"));
  await ev("[...document.querySelectorAll('.apple-actions button')].find(x=>x.innerText==='Найти iPhone').click()");
- await wait("document.querySelector('.apple-counts')?.innerText.includes('Сеть: 1')");
+ await wait("document.querySelector('.apple-counts')?.innerText.includes('Wi-Fi: 1')");
  assert.equal(await ev("window.__mock.calls.wifi_apple_discover"),1);
  assert(await ev("!window.__mock.calls.wifi_apple_arm&&!window.__mock.calls.wifi_apple_probe_selected"));
  await ev("[...document.querySelectorAll('.apple-actions button')].find(x=>x.innerText==='Подготовить').click()");
@@ -70,13 +82,13 @@ try{
  assert(await ev("document.querySelector('.apple-diagnostic').innerText.includes('5:00')||document.querySelector('.apple-diagnostic').innerText.includes('4:59')"));
  assert(await ev("!window.__mock.calls.wifi_apple_probe_selected"));
  await ev("window.__mock.stageProbe=true;[...document.querySelectorAll('.apple-actions button')].find(x=>x.innerText==='Проверить').click()");
- await wait("document.querySelector('.apple-result')?.innerText.includes('зафиксирует отключение USB')");
- await wait("document.querySelector('.apple-result')?.innerText.includes('появится в Apple Devices по Wi-Fi')");
- await wait("document.querySelector('.apple-result')?.innerText.includes('доверенное зашифрованное соединение')");
- await wait("document.querySelector('.apple-result')?.innerText.includes('доступность DCIM')");
+ await wait("document.querySelector('.apple-result')?.innerText.includes('Ждём отключения USB')");
+ await wait("document.querySelector('.apple-result')?.innerText.includes('Ищем iPhone по Wi-Fi')");
+ await wait("document.querySelector('.apple-result')?.innerText.includes('Проверяем защищённое соединение')");
+ await wait("document.querySelector('.apple-result')?.innerText.includes('Проверяем доступ к фотографиям')");
  await ev("window.__mock.stageProbe=false");
- await wait("document.querySelector('.apple-result')?.innerText.includes('Защищённый доступ подтверждён')");
- assert(await ev("document.querySelector('.apple-result').innerText.includes('Галерея и загрузка по этому пути пока не включены')"));
+ await wait("document.querySelector('.apple-result')?.innerText.includes('Связь подтверждена')");
+ assert(await ev("document.querySelector('.apple-result').innerText.includes('Передача пока недоступна')"));
  assert.equal(await ev("window.__mock.calls.wifi_apple_probe_selected"),1);
  assert(await ev("[...document.querySelectorAll('.apple-actions button')].find(x=>x.innerText==='Проверить').disabled"));
  // New explicit consent, then cancel (no probe).
@@ -94,8 +106,8 @@ try{
  await ev("window.__mock.refuse=false;window.__mock.failProof=true;[...document.querySelectorAll('.apple-actions button')].find(x=>x.innerText==='Подготовить').click()");
  await wait("[...document.querySelectorAll('.apple-actions button')].find(x=>x.innerText==='Проверить'&&!x.disabled)");
  await ev("[...document.querySelectorAll('.apple-actions button')].find(x=>x.innerText==='Проверить').click()");
- await wait("document.querySelector('.apple-result')?.innerText.includes('полностью не подтверждён')");
- assert(await ev("!document.querySelector('.apple-result').innerText.includes('Защищённый доступ подтверждён')"));
+ await wait("document.querySelector('.apple-result')?.innerText.includes('Связь не подтверждена')");
+ assert(await ev("!document.querySelector('.apple-result').innerText.includes('Связь подтверждена')"));
  // In-flight cancellation invalidates late successful response.
  await ev("window.__mock.failProof=false;window.__mock.slowProbe=true;[...document.querySelectorAll('.apple-actions button')].find(x=>x.innerText==='Подготовить').click()");
  await wait("[...document.querySelectorAll('.apple-actions button')].find(x=>x.innerText==='Проверить'&&!x.disabled)");
@@ -108,7 +120,7 @@ try{
  await ev("window.__mock.slowProbe=false;window.__mock.rejectProbe=true;[...document.querySelectorAll('.apple-actions button')].find(x=>x.innerText==='Подготовить').click()");
  await wait("[...document.querySelectorAll('.apple-actions button')].find(x=>x.innerText==='Проверить'&&!x.disabled)");
  await ev("[...document.querySelectorAll('.apple-actions button')].find(x=>x.innerText==='Проверить').click()");
- await wait("document.querySelector('.apple-diagnostic [role=alert]')?.innerText.includes('Проводное подключение')");
+ await wait("document.querySelector('.apple-diagnostic [role=alert]')?.innerText.includes('Отсоедините USB')");
  assert(await ev("[...document.querySelectorAll('.apple-actions button')].find(x=>x.innerText==='Проверить').disabled"));
  // Cancellation during native consent cannot resurrect a late grant.
  await ev("window.__mock.slowArm=true;[...document.querySelectorAll('.apple-actions button')].find(x=>x.innerText==='Подготовить').click()");
