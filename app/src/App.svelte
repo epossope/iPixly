@@ -1,4 +1,5 @@
 <script lang="ts">
+    import FriendlyError from './FriendlyError.svelte';
     import { onMount, tick } from 'svelte';
     import packageInfo from '../package.json';
     import Titlebar from './Titlebar.svelte';
@@ -820,7 +821,7 @@
         {#if decoderBootstrap==='downloading'}<div class="decoder-bootstrap" role="status">Подготавливаем воспроизведение видео…</div>{/if}
 
         {#if error}
-            <p class="error-text">{error}</p>
+            <div class="error-text"><FriendlyError message={error} fallback="Не удалось выполнить действие."/></div>
         {/if}
 
 
@@ -913,7 +914,7 @@
     <p>Выбрано объектов: {(deletePlan?.count??deleteCount).toLocaleString('ru-RU')}. Переместить их из архива в корзину iPixly? Восстановление доступно через очистку медиатеки. Файлы на iPhone не изменятся.</p>
     {#if deletePlan}<p>{deletePlan.file_count.toLocaleString('ru-RU')} файл(ов) · {fmtBytes(deletePlan.bytes)}{#if deletePlan.live_count} · Live Photo: {deletePlan.live_count}{/if}</p>{/if}
     {#if deletePreparing||deleteCommitting}<p role="status">{deletePreparing?'Проверяем выбранные объекты…':'Перемещаем в корзину…'}</p>{/if}
-    {#if deleteError}<p class="delete-error" role="alert">{deleteError}</p>{/if}
+    {#if deleteError}<div class="delete-error"><FriendlyError message={deleteError} fallback="Не удалось переместить все выбранные файлы."/></div>{/if}
     {#if deleteUnsafe&&deletePlan}<p role="status">Остановите импорт или приём по Wi-Fi перед удалением.</p>{/if}
     <div class="cancel-queue-actions"><button type="button" class="btn" bind:this={deleteKeep} disabled={deleteCommitting} on:click={closeDelete}>{deleteError&&!deletePlan?'Закрыть':'Отмена'}</button><button type="button" class="btn cancel-confirm" disabled={!deletePlan||deleteUnsafe||deletePreparing||deleteCommitting} on:click={confirmDelete}>В корзину</button></div>
 </dialog>

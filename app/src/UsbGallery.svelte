@@ -319,7 +319,7 @@
         <div class="rescan-confirm" role="status"><span>Повторное сканирование заменит текущий список, выбор и позицию прокрутки. Файлы на iPhone и ПК не изменятся.</span><button type="button" class="btn" on:click={()=>rescanConfirm=false}>Отмена</button><button type="button" class="btn primary" on:click={()=>start(false)}>Начать заново</button></div>
     {/if}
     {#if !device}
-        <div class="gallery-empty"><div class="empty-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M10 4h4M10 19h4"/></svg></div><h2>{discovering?'Ищем iPhone…':'Подключите iPhone'}</h2><p>Подключите кабель и разблокируйте iPhone. Нажмите «Доверять», если появится запрос.</p>{#if discoveryError}<div class="warn">Не удалось подключиться. <details><summary>Подробности</summary>{discoveryError}</details></div>{/if}</div>
+        <div class="gallery-empty"><div class="empty-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M10 4h4M10 19h4"/></svg></div><h2>{discovering?'Ищем iPhone…':'Подключите iPhone'}</h2><p>Подключите кабель и разблокируйте iPhone. Нажмите «Доверять», если появится запрос.</p>{#if discoveryError}<FriendlyError message={discoveryError} fallback="Не удалось подключиться к iPhone."/>{/if}</div>
     {:else if phase==='needs_raw'}
         <div class="gallery-empty"><div class="empty-icon">!</div><h2>Не удалось открыть медиатеку</h2><p>Можно открыть файлы напрямую, но среди них могут быть скрытые и недавно удалённые снимки.</p><button class="btn primary" on:click={()=>start(true)}>Показать все файлы</button></div>
     {:else}
