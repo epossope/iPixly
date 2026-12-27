@@ -1,0 +1,43 @@
+iPixly optional HEIF decoder notices / Уведомление о декодере HEIF
+
+This application uses independently licensed shared libraries libheif 1.23.7
+and libde265 1.1.3. Both libraries are licensed under GNU LGPL version 3.
+iPixly's own source is licensed separately; that license does not replace
+the licenses of these libraries or limit the recipient's LGPL rights.
+
+The exact library binaries, complete corresponding upstream source archives,
+license texts (LGPL and incorporated GPL), build recipe, manifest and source
+rebuild instructions accompany the optional native-heif module. See:
+  native-heif/libheif-1.23.7-COPYING.txt
+  native-heif/libde265-1.1.3-COPYING.txt
+  native-heif/libheif-1.23.7.tar.gz
+  native-heif/libde265-1.1.3.tar.gz
+  native-heif/build-heif-decoder.ps1
+  native-heif/manifest.json
+  native-heif/NATIVE_HEIF_DECODER.md
+
+Corresponding iPixly application source and instructions for rebuilding
+with an interface-compatible modified library must accompany the exact
+release at https://github.com/epossope/iPixly/releases (matching release
+tag/source archive, including docs/PUBLIC_HEIF_REDISTRIBUTION.md).
+This release must not be conveyed without that corresponding source route.
+
+Official library source:
+https://github.com/strukturag/libheif/releases/tag/v1.23.7
+https://github.com/strukturag/libde265/releases/tag/v1.1.3
+LGPLv3: https://www.gnu.org/licenses/lgpl-3.0.html
+GPLv3: https://www.gnu.org/licenses/gpl-3.0.html
+
+Recipients may modify these libraries and rebuild/recombine the application
+for their own use, including reverse engineering required for debugging
+those modifications, as provided by the applicable licenses. The official
+app checks exact DLL hashes to protect the decoder subprocess. A personal
+source rebuild can regenerate these pins for locally built compatible
+libraries, rather than disable runtime checking or overwrite user files.
+The official installer must not silently overwrite user-rebuilt decoder
+files. A nonmatching DLL remains on disk but will not be loaded by the
+official pinned executable; use your matching personal rebuilt executable
+or a separately authorized repair to restore the official decoder.
+
+The supplied decoder is an optional local preview renderer, not an original
+media conversion or full-resolution export. No original photo is modified.
