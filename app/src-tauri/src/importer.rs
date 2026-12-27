@@ -79,6 +79,19 @@ pub struct ImporterHandle {
 }
 
 impl ImporterHandle {
+    /// Lend the actual OS-locked archive writer file for a short trusted
+    /// native publication/checkpoint operation only. USB and Wi-Fi use this
+    /// same gate. Never relinquish the OS lock or hold it across provider
+    /// authentication, HTTPS, or media streaming. Caller still validates the
+    /// selected physical archive and the borrowed file's exact identity.
+    #[cfg(feature="experimental-cloud-sync-app")]
+    pub(crate) fn with_held_archive_lease<T>(&self, action:impl FnOnce(&std::sync::MutexGuard<'_,()>,&std::fs::File)->T)->Option<T>{
+        let _gate=self.gate.try_lock().ok()?;
+        if self.stop.load(Ordering::Acquire)||self.resetting.load(Ordering::Acquire){return None}
+        let held=self.archive_lock.lock().ok()?;
+        let file=held.as_ref()?;
+        Some(action(&_gate,file))
+    }
     /// Retire an archive under its exclusive writer gate. Stale read-only
     /// preview handles may retain this Arc; they must not retain the OS lease.
     pub fn retire_locked(&self, _gate:&std::sync::MutexGuard<'_,()>){
@@ -418,6 +431,11 @@ pub(crate) fn publish_apple_stage(job:&ifoto_core::jobs::Job,catalog:&Catalog,st
     let exclusive_stage=stage.exclusively_verified();
     let identity=if exclusive_stage&&crate::live_identity::eligible(Path::new(&f.rel)){crate::live_identity::identify(stage.path(),Path::new(&f.rel))}else{None};
     let metadata=usb_import_metadata(f);
+    // Optional metadata from the SAME exclusive verified stage; never open a
+    // source path a second time, never block publication on metadata failure.
+    let embedded=if identity.is_none()&&metadata.date_source!=Some(DateSource::AppleCapture){
+        Path::new(&f.rel).extension().and_then(|v|v.to_str()).and_then(|v|stage.embedded_capture_date(&v.to_ascii_lowercase()))
+    }else{None};
     let result=publish_verified_using(job,catalog,store,f.size,&sha,metadata,|rel|store.publish_usb_stage(&mut stage,rel));
     // Album metadata is advisory. Only bind a visible catalogued original
     // after its archive bytes have passed the normal verification or dedup path.
@@ -440,6 +458,9 @@ pub(crate) fn publish_apple_stage(job:&ifoto_core::jobs::Job,catalog:&Catalog,st
         }
         // Apple preview is ancillary, preserved only under the already-published
         // original SHA. Live uses the still's cover, not its verified motion resource.
+        if let (Some(date),Ok(Some(r)))=(embedded.as_ref(),catalog.find_resource_by_hash(&sha)){
+            let _=catalog.record_embedded_capture_date(&r,date);
+        }
         if !identity.as_ref().is_some_and(|(role,_)|*role=="motion"){
             if let Some(session)=usb_session.as_deref_mut(){session.capture_cover(&job.source_device_id,f,sha);}
         }
@@ -640,7 +661,7 @@ fn run_batch_with_usb(
             Ok(None) => break,
             Err(_) => break, // paused or a database hiccup: back to the outer loop
         };
-        let outcome = if job.source==usb::SOURCE {process_usb_claim(&job,catalog,store,usb_grants,session)}else{process_claim(&job, catalog, store, approved)};
+        let outcome = if job.is_retired_icloud(){Outcome::Fail{retryable:false,why:"Старый локальный импорт iCloud снят с поддержки".into()}}else if job.source==usb::SOURCE {process_usb_claim(&job,catalog,store,usb_grants,session)}else{process_claim(&job, catalog, store, approved)};
         match outcome {
             Outcome::Done {
                 size,

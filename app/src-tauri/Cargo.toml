@@ -2,7 +2,7 @@
 name = "ifoto-app"
 default-run = "ipixly"
 version = "0.3.4"
-description = "iPixly Tauri app — Windows media archive for iPhone"
+description = "iPixly Tauri app РІР‚вЂќ Windows media archive for iPhone"
 edition = "2024"
 license = "MIT"
 
@@ -12,6 +12,17 @@ path = "src/main.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+
+[features]
+experimental-afc-prefetch = []
+experimental-afc-dual-originals = []
+experimental-apple-graph-verified-people = ["ifoto-core/experimental-apple-graph-verified-people"]
+experimental-apple-preview-only = ["ifoto-core/experimental-apple-preview-only"]
+experimental-cloud-phone-roster = ["experimental-cloud-owner-handoff", "ifoto-core/experimental-cloud-ingestion"]
+experimental-cloud-owner-handoff = ["ifoto-core/experimental-cloud-owner-dialog"]
+experimental-cloud-owner-provider = ["experimental-cloud-owner-handoff", "ifoto-core/experimental-cloud-provider-local"]
+experimental-cloud-sync-app = ["experimental-cloud-owner-provider", "experimental-cloud-phone-roster", "ifoto-core/experimental-cloud-v4-archive", "ifoto-core/experimental-cloud-session-local-candidate", "ifoto-core/experimental-cloud-v4-session-wire"]
+experimental-cloud-sync-local-provider = ["experimental-cloud-sync-app", "ifoto-core/experimental-cloud-v4-provider-local"]
 
 [dependencies]
 tauri = { version = "2", features = ["protocol-asset", "tray-icon"] }

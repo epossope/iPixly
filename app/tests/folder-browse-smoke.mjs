@@ -50,7 +50,7 @@ try{
  assert.deepEqual(await ev("[...document.querySelectorAll('.photo-open')].map(x=>x.title)"),['ZZZ_NEWEST.JPG','NEW.JPG','LATER.MOV']);
  const beforeLarge=await ev("window.__mock.calls.list_library??0");
  await ev("window.__mock.scanning=true;window.__mock.foundOverride=50001;window.__mock.revision=4");
- await wait("document.querySelector('.browse-status')?.innerText.includes('Загружаем')");
+ await wait("document.querySelector('.browse-status')?.innerText.includes('Читаем архив')");
  await ev("window.__mock.revision=5");await sleep(1100);
  assert.equal(await ev("window.__mock.calls.list_library??0"),beforeLarge,'Large partial scan counters must not trigger full snapshots every poll');
  await ev("window.__mock.scanning=false;window.__mock.revision=6;window.__mock.unavailable=2;window.__mock.excluded=99");

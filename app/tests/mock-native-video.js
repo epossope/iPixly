@@ -20,13 +20,14 @@ case 'usb_scan_poll':{
  const media=Object.fromEntries(files.map(f=>[f.path,{favorite:false,live_photo:f.name==='USB_LIVE.JPG',companion:f.name==='USB_LIVE.JPG'?files[2].path:null,captured:Date.parse(now)/1000,timezone:0,local_iso:now}]));
  return {phase:'done',metadata_available:true,files,media,next_offset:files.length,loaded:files.length,error:null};
 }
-case 'usb_thumbnails':return args.paths.map(()=>thumb);
+case 'usb_thumbnails':if(args.token!=='synthetic-usb')throw Error('wrong scan token');return args.paths.map(()=>thumb);
 case 'usb_preview_open':{window.__mock.usbPreview=args.request;const isVideo=args.path.endsWith('.MOV');return {kind:isVideo?'video':'image',path:isVideo?'/codec-test/h264.mp4':null,data:thumb,quality:'original',message:null,companion:args.path.endsWith('USB_LIVE.JPG')?'/DCIM/100APPLE/USB_MOTION.MOV':null}}
 case 'usb_live_preview_open':window.__mock.usbLive=args.request;return {kind:'video',path:'/codec-test/h264.mp4',data:thumb,quality:'original',message:null,companion:null};
 case 'usb_preview_close':return;
 case 'native_usb_video_open':window.__mock.native.usbOpens=(window.__mock.native.usbOpens??[]);window.__mock.native.usbOpens.push(args);activeNative=args.request;nativeStatus={ready:true,paused:true,ended:false,position:0,duration:60,volume:70,error:null};return {...nativeStatus};
 case 'get_jobs':return [];
-case 'get_queue_summary':return {total:0,discovered:0,queued:0,copying:0,verifying:0,done:0,paused:0,error:0,source_unavailable:0,verified_bytes:0,known_total_bytes:0,unknown_sizes:0};
+case 'get_manual_queue_summary':
+ case 'get_queue_summary':return {total:0,discovered:0,queued:0,copying:0,verifying:0,done:0,paused:0,error:0,source_unavailable:0,verified_bytes:0,known_total_bytes:0,unknown_sizes:0};
 case 'apple_auto_status':return {available:false,can_enroll:false,devices:[],reason:null};
 case 'get_import_status':return {total:0,done:0,imported:0,duplicates:0,failed:0,paused:false,running:false,errors:[]};
 case 'archive_thumbnails':return args.entries.map(()=>window.__mock.missingLivePoster&&args.size===1600?null:thumb);

@@ -1,7 +1,7 @@
 <script lang="ts">
     import FriendlyError from './FriendlyError.svelte';
     import { invoke } from '@tauri-apps/api/core';
-    import { createEventDispatcher } from 'svelte';
+    import { createEventDispatcher,onDestroy } from 'svelte';
     export let archivePath: string;
     const dispatch = createEventDispatcher();
     type Report = {
@@ -9,7 +9,7 @@
         imported_missing:boolean; skipped_non_media:number; indexed:number; already_indexed:number; duplicates:number;
         conflicts:number; skipped_unsafe:number; unreadable:number;
     };
-    let scanning: 'browse'|'recover'|'full'|null = null;
+    let scanning: 'browse'|'recover'|'full'|'dates'|null = null;
     let report: Report | null = null;
     let error = '';
     async function browse() {
@@ -29,6 +29,28 @@
             if(result) { report=result; dispatch('done'); }
         } catch(e) { error=String(e); }
         finally { scanning=null; }
+    }
+    type DatePage={next_id:number|null;examined:number;matched:number;no_date:number;unavailable:number;too_large:number};
+    let dateReport:Omit<DatePage,'next_id'>|null=null;
+    let dateStop=false,dateComplete=false,destroyed=false;
+    onDestroy(()=>{destroyed=true;dateStop=true;});
+    async function recoverDates(){
+        if(scanning)return;
+        scanning='dates';error='';dateStop=false;dateComplete=false;
+        dateReport={examined:0,matched:0,no_date:0,unavailable:0,too_large:0};
+        let cursor=0;const root=archivePath;
+        try{
+            while(!dateStop&&!destroyed&&archivePath===root){
+                const page=await invoke<DatePage>('recover_embedded_dates_page',{archivePath:root,afterId:cursor,limit:16});
+                if(destroyed||archivePath!==root)return;
+                dateReport={examined:dateReport.examined+page.examined,matched:dateReport.matched+page.matched,no_date:dateReport.no_date+page.no_date,unavailable:dateReport.unavailable+page.unavailable,too_large:dateReport.too_large+page.too_large};
+                if(page.next_id===null){dateComplete=true;break}
+                if(page.next_id<=cursor||page.examined===0)throw new Error('Не удалось продолжить проверку дат');
+                cursor=page.next_id;
+                await new Promise(resolve=>setTimeout(resolve,250));
+            }
+        }catch(e){if(!destroyed)error=String(e)}
+        finally{scanning=null;if(!destroyed&&dateReport?.matched)dispatch('done')}
     }
 </script>
 <div class="repair">
@@ -53,6 +75,17 @@
                 {scanning==='full'?'Проверяем оригиналы…':'Проверить оригиналы…'}
             </button>
         </details>
+    </div>
+    <div class="card">
+        <h3>Даты съёмки</h3>
+        <p>Уточняет даты из метаданных уже сохранённых файлов, если дата iPhone неизвестна. Оригиналы не меняются. Проверяет только подходящие самостоятельные фото и видео.</p>
+        <button type="button" class="btn" on:click={recoverDates} disabled={!!scanning}>Восстановить даты съёмки</button>
+        {#if scanning==='dates'}
+            <button type="button" class="btn" on:click={()=>dateStop=true} disabled={dateStop}>{dateStop?'Останавливаем…':'Остановить'}</button>
+        {/if}
+        {#if dateReport}
+            <p role="status">{scanning==='dates'?'Проверяем…':dateComplete?'Проверка завершена':'Проверка прервана'} Проверено: {dateReport.examined} · Уточнено: {dateReport.matched} · Без даты: {dateReport.no_date} · Пропущено: {dateReport.unavailable+dateReport.too_large}</p>
+        {/if}
     </div>
     {#if scanning==='recover'||scanning==='full'}
         <p role="status">Оригиналы остаются на месте. Медиатеку можно просматривать в процессе проверки.</p>

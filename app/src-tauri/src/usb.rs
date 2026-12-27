@@ -82,7 +82,19 @@ fn valid_folder(s: &str) -> bool {
     s.strip_prefix("/DCIM/").is_some_and(safe_component)
 }
 
-fn valid_file(s: &str) -> bool {
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) enum DirectPathPolicy{Supported,Nested,Unsafe,UnsupportedType}
+/// Diagnostic-only classification of the exact existing policy. Never grants
+/// another path or relaxes the import's own independent validation.
+pub(crate) fn direct_path_policy(s:&str)->(DirectPathPolicy,Option<&str>){
+    let Some(rel)=s.strip_prefix("/DCIM/")else{return (DirectPathPolicy::Unsafe,None)};
+    let Some((folder,name))=rel.split_once('/')else{return (DirectPathPolicy::Unsafe,None)};
+    if name.contains('/'){return (DirectPathPolicy::Nested,None)}
+    if !safe_component(folder)||!safe_component(name){return (DirectPathPolicy::Unsafe,None)}
+    if !crate::state::is_media(Path::new(name)){return (DirectPathPolicy::UnsupportedType,Some(folder))}
+    (DirectPathPolicy::Supported,Some(folder))
+}
+pub(crate) fn valid_file(s: &str) -> bool {
     s.rsplit_once('/').is_some_and(|(parent, name)| {
         valid_folder(parent) && safe_component(name) && crate::state::is_media(Path::new(name))
     })
@@ -269,7 +281,7 @@ pub async fn scan(udid: &str, folder: &str) -> Result<UsbScan, String> {
 #[derive(Clone,Serialize,serde::Deserialize)]
 pub struct UsbCursor { pub folder:String, pub name:String }
 #[derive(Serialize)]
-pub struct UsbGallery {pub files:Vec<UsbFile>,pub next:Option<UsbCursor>,pub metadata_available:bool,pub media:std::collections::HashMap<String,GalleryMeta>,pub scanned_candidates:usize,pub excluded_or_unknown:usize,#[serde(skip)] pub observed_primary_rows:Vec<i64>}
+pub struct UsbGallery {pub files:Vec<UsbFile>,pub next:Option<UsbCursor>,pub metadata_available:bool,pub media:std::collections::HashMap<String,GalleryMeta>,pub scanned_candidates:usize,pub excluded_or_unknown:usize,#[serde(skip)] pub observed_primary_rows:Vec<i64>,#[serde(skip)] pub listed_root_entries:Vec<String>}
 #[derive(Clone,Serialize)]
 pub struct GalleryMeta {pub primary:bool,#[serde(skip)] pub db_row_id:i64,pub favorite:Option<bool>,pub live_photo:bool,pub companion:Option<String>,pub captured:Option<i64>,pub timezone:Option<i32>,pub local_iso:Option<String>}
 fn after_cursor(folder:&str,name:&str,cursor:Option<&UsbCursor>)->bool{
@@ -312,21 +324,59 @@ fn apply_capture(file:&mut UsbFile,meta:&GalleryMeta){
     let tz_offset_minutes=if captured_iso.is_some(){meta.timezone.filter(|v|v%60==0).map(|v|i64::from(v/60))}else{None};
     file.verified_metadata=Some(VerifiedUsbMetadata{captured_iso,tz_offset_minutes,favorite:meta.favorite,albums:Vec::new(),collections:Vec::new(),location:None,subtypes:Vec::new()});
 }
+fn apply_gallery_metadata(file:&mut UsbFile,m:&GalleryMeta,index:&ifoto_core::apple_metadata::PhotoIndex){
+    apply_capture(file,m);
+    if m.primary{if let Some(meta)=file.verified_metadata.as_mut(){
+        if let Some(tags)=index.user_albums(m.db_row_id){meta.albums=tags.to_vec();}
+        if let Some(tags)=index.collections(m.db_row_id){meta.collections=tags.to_vec();}
+        meta.location=index.location(m.db_row_id);
+        if let Some(subtypes)=index.media_subtypes(m.db_row_id){meta.subtypes=subtypes.to_vec();}
+    }}
+}
+/// Metadata-only inspection of a native selected primary from the current
+/// coherent PhotoIndex. DB path is a hint, never authority over the remote FS:
+/// verify exact ordinary DCIM directory and current directory listing first.
+/// At most the primary and its existing conservative Live companion.
+pub(crate) async fn priority_primary_connected(afc:&mut impl MediaSource,index:&ifoto_core::apple_metadata::PhotoIndex,primary:&str)->Result<Vec<UsbFile>,String>{
+    if !valid_file(primary)||index.excluded(primary)||!index.classify(primary).is_some_and(|a|a.path==primary&&!a.excluded){return Ok(vec![])}
+    let Some((folder,name))=primary.rsplit_once('/')else{return Ok(vec![])};
+    if !directory(&afc.stat("/DCIM").await?){return Err("DCIM is not a regular directory".into())}
+    let folder_name=folder.strip_prefix("/DCIM/").ok_or("Invalid DCIM path")?;
+    if !afc.names("/DCIM").await?.iter().any(|n|n==folder_name){return Ok(vec![])}
+    if !directory(&afc.stat(folder).await?){return Ok(vec![])}
+    let names=afc.names(folder).await?;
+    if !names.iter().any(|n|n==name){return Ok(vec![])}
+    let mut listed:Vec<String>=names.into_iter().filter(|n|safe_component(n)).map(|n|format!("{folder}/{n}")).filter(|p|valid_file(p)).collect();
+    listed.sort();listed.dedup();
+    let Some(meta)=metadata_for(index,primary,&listed).filter(|m|m.primary)else{return Ok(vec![])};
+    let info=afc.stat(primary).await?;
+    let Some(mut still)=entry(primary.to_owned(),info)else{return Ok(vec![])};
+    apply_gallery_metadata(&mut still,&meta,index);
+    let mut files=vec![still];
+    if let Some(clip)=meta.companion.as_deref().filter(|clip|listed.iter().any(|p|p==clip)){
+        if let Some(cm)=metadata_for(index,clip,&listed).filter(|m|!m.primary&&m.companion.as_deref()==Some(primary)){
+            let info=afc.stat(clip).await?;
+            if let Some(mut f)=entry(clip.to_owned(),info){apply_gallery_metadata(&mut f,&cm,index);files.push(f);}
+        }
+    }
+    Ok(files)
+}
 pub async fn gallery(udid:&str,cursor:Option<UsbCursor>,index:Option<&ifoto_core::apple_metadata::PhotoIndex>,raw:bool)->Result<UsbGallery,String>{
     if index.is_none()&&!raw{return Ok(empty_gallery())}
     let mut afc=connect(udid).await?;
     gallery_connected(&mut afc,cursor,index,raw).await
 }
-fn empty_gallery()->UsbGallery{UsbGallery{files:vec![],next:None,metadata_available:false,media:Default::default(),scanned_candidates:0,excluded_or_unknown:0,observed_primary_rows:vec![]}}
+fn empty_gallery()->UsbGallery{UsbGallery{files:vec![],next:None,metadata_available:false,media:Default::default(),scanned_candidates:0,excluded_or_unknown:0,observed_primary_rows:vec![],listed_root_entries:vec![]}}
 pub(crate) async fn gallery_connected(afc:&mut impl MediaSource,cursor:Option<UsbCursor>,index:Option<&ifoto_core::apple_metadata::PhotoIndex>,raw:bool)->Result<UsbGallery,String>{
     let metadata_available=index.is_some();
     let mut media=std::collections::HashMap::new();let mut excluded_or_unknown=0;let mut observed_primary_rows=Vec::new();
-    if !metadata_available&&!raw{return Ok(UsbGallery{files:vec![],next:None,metadata_available,media,scanned_candidates:0,excluded_or_unknown:0,observed_primary_rows})}
+    if !metadata_available&&!raw{return Ok(UsbGallery{files:vec![],next:None,metadata_available,media,scanned_candidates:0,excluded_or_unknown:0,observed_primary_rows,listed_root_entries:vec![]})}
     if cursor.as_ref().is_some_and(|c|!safe_component(&c.folder)||!safe_component(&c.name)){return Err("Invalid gallery cursor".into())}
     if !directory(&afc.stat("/DCIM").await?){return Err("DCIM is not a regular directory".into())}
     let mut dirs=afc.names("/DCIM").await?;
     dirs.retain(|n|safe_component(n)); dirs.sort(); dirs.dedup(); dirs.reverse();
     if dirs.len()>10000{return Err("Too many camera directories".into())}
+    let listed_root_entries=dirs.clone();
     let mut files=Vec::new(); let mut last=cursor.clone();
     let deadline=std::time::Instant::now()+Duration::from_secs(25);
     let mut seen=0;
@@ -345,15 +395,15 @@ pub(crate) async fn gallery_connected(afc:&mut impl MediaSource,cursor:Option<Us
             // is unsupported or later fails the regular/nonzero check.
             if let Some(asset)=index.and_then(|i|i.classify(&path)).filter(|a|!a.excluded){observed_primary_rows.push(asset.row_id);}
             if !valid_file(&path){continue}
-            if seen>0&&(seen>=500 || std::time::Instant::now()>=deadline){return Ok(UsbGallery {files,next:last,metadata_available,media,scanned_candidates:seen,excluded_or_unknown,observed_primary_rows})}
+            if seen>0&&(seen>=500 || std::time::Instant::now()>=deadline){return Ok(UsbGallery {files,next:last,metadata_available,media,scanned_candidates:seen,excluded_or_unknown,observed_primary_rows,listed_root_entries})}
             seen+=1;last=Some(UsbCursor{folder:name.clone(),name:filename});
             let m=index.and_then(|i|metadata_for(i,&path,&listed));
             if metadata_available&&m.is_none(){excluded_or_unknown+=1;continue}
             let info=afc.stat(&path).await?;
-            if let Some(mut f)=entry(path,info){if let Some(m)=m{apply_capture(&mut f,&m);if m.primary{if let (Some(meta),Some(i))=(f.verified_metadata.as_mut(),index){if let Some(tags)=i.user_albums(m.db_row_id){meta.albums=tags.to_vec();}if let Some(tags)=i.collections(m.db_row_id){meta.collections=tags.to_vec();}meta.location=i.location(m.db_row_id);if let Some(subtypes)=i.media_subtypes(m.db_row_id){meta.subtypes=subtypes.to_vec();}}}media.insert(f.path.clone(),m);}files.push(f)}
+            if let Some(mut f)=entry(path,info){if let Some(m)=m{if let Some(i)=index{apply_gallery_metadata(&mut f,&m,i);}media.insert(f.path.clone(),m);}files.push(f)}
         }
     }
-    Ok(UsbGallery {files,next:None,metadata_available,media,scanned_candidates:seen,excluded_or_unknown,observed_primary_rows})
+    Ok(UsbGallery {files,next:None,metadata_available,media,scanned_candidates:seen,excluded_or_unknown,observed_primary_rows,listed_root_entries})
 }
 const THUMB_MAX:u64=512*1024;
 fn thumbnail_path(path:&str)->Option<String>{
@@ -361,6 +411,17 @@ fn thumbnail_path(path:&str)->Option<String>{
 }
 fn valid_jpeg(bytes:&[u8])->bool{bytes.len()>=4 && bytes.starts_with(&[0xff,0xd8]) && bytes.ends_with(&[0xff,0xd9])}
 
+// A missing cache entry is ordinary; permission, timeout and transport
+// failures are terminal for this connection. Do not treat loss of trust as a
+// missing thumbnail and carry on reading other files.
+async fn thumbnail_stat(afc:&mut AfcClient,path:&str)->Result<Option<Meta>,String>{
+    use idevice::{IdeviceError,afc::errors::AfcError};
+    match tokio::time::timeout(TIMEOUT,afc.get_file_info_raw(path)).await{
+        Ok(Ok(info))=>Ok(Some(info)),
+        Ok(Err(IdeviceError::Afc(AfcError::ObjectNotFound)))=>Ok(None),
+        _=>Err("Миниатюры iPhone недоступны: проверьте подключение и доверие".into()),
+    }
+}
 // iOS-provided JPEG cache path documented in Rollport v0.5.0 phone.rs
 // (MIT). No original fallback reads: missing thumbnails remain placeholders.
 async fn thumbnail(afc:&mut AfcClient, expected:&UsbFile)->Result<Option<String>,String>{
@@ -368,25 +429,39 @@ async fn thumbnail(afc:&mut AfcClient, expected:&UsbFile)->Result<Option<String>
     let Some(path)=thumbnail_path(&expected.path) else{return Ok(None)};
     let folder=expected.path.rsplit_once('/').unwrap().0;
     check_folder(afc,folder).await?;
-    if !same_file(&timed(afc.get_file_info_raw(expected.path.clone()),"Media unavailable").await?,expected){return Ok(None)}
+    let Some(source)=thumbnail_stat(afc,&expected.path).await? else{return Ok(None)};
+    if !same_file(&source,expected){return Ok(None)}
     // Refuse a symbolic link in any component of the cache path.
     let mut prefix=String::new();
     for component in path.trim_start_matches('/').split('/').take(6){
         prefix.push('/');prefix.push_str(component);
-        let Ok(info)=timed(afc.get_file_info_raw(prefix.clone()),"Thumbnail directory unavailable").await else{return Ok(None)};
+        let Some(info)=thumbnail_stat(afc,&prefix).await? else{return Ok(None)};
         if !directory(&info){return Ok(None)}
     }
-    let Ok(info)=timed(afc.get_file_info_raw(path.clone()),"Thumbnail unavailable").await else{return Ok(None)};
+    let Some(info)=thumbnail_stat(afc,&path).await? else{return Ok(None)};
     let Some(n)=size(&info).filter(|n|*n>0 && *n<=THUMB_MAX) else{return Ok(None)};
     if !regular(&info){return Ok(None)}
-    let mut file=timed(afc.open(path,AfcFopenMode::RdOnly),"Thumbnail unavailable").await?;
-    let read=timed(file.read_n(n as usize),"Thumbnail read failed").await;
-    let close=timed(file.close(),"Thumbnail close failed").await;
-    let bytes=read?;close?;
-    if bytes.len()!=n as usize || !valid_jpeg(&bytes){return Ok(None)}
+    let mut file=timed(afc.open(path.clone(),AfcFopenMode::RdOnly),"Thumbnail unavailable").await?;
+    let read:Result<Option<Vec<u8>>,String>=async{
+        let mut bytes=Vec::with_capacity(n as usize);
+        while bytes.len()<n as usize{
+            let remaining=(n as usize-bytes.len()).min(CHUNK);
+            let part=timed(file.read_n(remaining),"Thumbnail read failed").await?;
+            if part.is_empty()||part.len()>remaining{return Ok(None)}
+            bytes.extend_from_slice(&part);
+        }
+        if !timed(file.read_n(1),"Thumbnail size check failed").await?.is_empty(){return Ok(None)}
+        Ok(Some(bytes))
+    }.await;
+    // If a transport error occurred, do not send more AFC commands.
+    let bytes=read?;
+    timed(file.close(),"Thumbnail close failed").await?;
+    let Some(bytes)=bytes else{return Ok(None)};
+    let Some(after)=thumbnail_stat(afc,&path).await? else{return Ok(None)};
+    let Some(source)=thumbnail_stat(afc,&expected.path).await? else{return Ok(None)};
+    if !same_file(&source,expected)||!regular(&after)||size(&after)!=Some(n)||mtime(&after)!=mtime(&info)||!valid_jpeg(&bytes){return Ok(None)}
     Ok(Some(format!("data:image/jpeg;base64,{}",base64::engine::general_purpose::STANDARD.encode(bytes))))
 }
-
 // Optional import-only cover retrieval. The caller owns the exact AFC connection
 // and bounds the entire operation; a transport error invalidates that connection.
 async fn cover_stat(afc:&mut AfcClient,path:String)->Result<Option<Meta>,()>{
@@ -438,12 +513,52 @@ async fn selected_cover_bytes(afc:&mut AfcClient,expected:&UsbFile)->Result<Opti
     Ok(Some(bytes))
 }
 
-pub async fn thumbnails(udid:&str, files:&[UsbFile])->Result<Vec<Option<String>>,String>{
-    if files.is_empty() || files.len()>8 {return Err("Preview batch limit".into())}
-    let mut afc=connect(udid).await?;
+/// Injectable only for deterministic tests; production uses a single AFC.
+trait ThumbnailReader{
+    fn read_thumb(&mut self,file:&UsbFile)->impl Future<Output=Result<Option<String>,String>>;
+}
+impl ThumbnailReader for AfcClient{
+    async fn read_thumb(&mut self,file:&UsbFile)->Result<Option<String>,String>{thumbnail(self,file).await}
+}
+async fn revoked(current:&impl Fn()->bool){
+    while current(){tokio::time::sleep(Duration::from_millis(100)).await}
+}
+async fn thumbnail_batch(source:&mut impl ThumbnailReader,files:&[UsbFile],current:&impl Fn()->bool,limit:Duration)->Result<Vec<Option<String>>,String>{
+    if files.is_empty()||files.len()>8{return Err("Preview batch limit".into())}
+    let deadline=tokio::time::Instant::now()+limit;
     let mut out=Vec::with_capacity(files.len());
-    for f in files {out.push(thumbnail(&mut afc,f).await?)}
+    for f in files{
+        if !current(){return Err("USB gallery replaced".into())}
+        let value=tokio::select!{
+            biased;
+            _=revoked(current)=>return Err("USB gallery replaced".into()),
+            value=tokio::time::timeout_at(deadline,source.read_thumb(f))=>value.unwrap_or_else(|_|Err("Thumbnail batch timed out".into())),
+        };
+        if !current(){return Err("USB gallery replaced".into())}
+        match value{
+            Ok(data)=>out.push(data),
+            Err(err)=>{
+                // Never reconnect or send another command within this batch.
+                // Keep already verified images in their exact input positions.
+                if !out.iter().any(Option::is_some){return Err(err)}
+                out.resize(files.len(),None);
+                return Ok(out)
+            }
+        }
+    }
     Ok(out)
+}
+pub(crate) async fn thumbnails_checked(udid:&str,files:&[UsbFile],current:impl Fn()->bool)->Result<Vec<Option<String>>,String>{
+    if files.is_empty()||files.len()>8||!current(){return Err("Preview unavailable".into())}
+    let mut afc=tokio::select!{
+        biased;
+        _=revoked(&current)=>return Err("USB gallery replaced".into()),
+        result=connect(udid)=>result?,
+    };
+    thumbnail_batch(&mut afc,files,&current,Duration::from_secs(45)).await
+}
+pub async fn thumbnails(udid:&str,files:&[UsbFile])->Result<Vec<Option<String>>,String>{
+    thumbnails_checked(udid,files,||true).await
 }
 
 /// Explicit viewer-only read. This never imports an asset or opens the phone for write.
@@ -511,6 +626,18 @@ fn same_file(info: &Meta, expected: &UsbFile) -> bool {
     regular(info) && size(info) == Some(expected.size) && mtime(info) == Some(expected.modified)
 }
 
+pub(crate) async fn validate_download_source(afc:&mut impl MediaSource,expected:&UsbFile)->Result<(),String>{
+    if !valid_file(&expected.path)||expected.size==0{return Err("Invalid Apple candidate".into())}
+    let folder = expected.path.rsplit_once('/').unwrap().0;
+    if !directory(&afc.stat("/DCIM").await?) || !directory(&afc.stat(folder).await?) {
+        return Err("Apple source directory changed".into());
+    }
+    let info=afc.stat(&expected.path).await?;
+    if !same_file(&info, expected) {
+        return Err("Оригинал изменился, выберите его снова".into());
+    }
+    Ok(())
+}
 /// Download only the user-selected original. A bounded local staging file is
 /// intentionally not a visible archive original; Store will independently
 /// hash/verify it before the catalog and queue are updated.
@@ -535,14 +662,7 @@ pub(crate) async fn download_connected(
         return Err("Недостаточно места для безопасной проверки USB-копии".into());
     }
 
-    let folder = expected.path.rsplit_once('/').unwrap().0;
-    if !directory(&afc.stat("/DCIM").await?) || !directory(&afc.stat(folder).await?) {
-        return Err("Apple source directory changed".into());
-    }
-    let info=afc.stat(&expected.path).await?;
-    if !same_file(&info, expected) {
-        return Err("Оригинал изменился, выберите его снова".into());
-    }
+    validate_download_source(afc,expected).await?;
     let mut stage = tempfile::Builder::new()
         .prefix("usb-")
         .suffix(".part")
@@ -643,6 +763,95 @@ pub fn runtime() -> Result<tokio::runtime::Runtime, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn thumbnail_fixture_files()->Vec<UsbFile>{
+        (0..4).map(|i|UsbFile{path:format!("/DCIM/100APPLE/{i}.JPG"),name:format!("{i}.JPG"),size:1,modified:1,rel:"x".into(),iso:"x".into(),verified_metadata:None}).collect()
+    }
+    struct FakeThumbnails{out:std::collections::VecDeque<Result<Option<String>,String>>,calls:usize}
+    impl ThumbnailReader for FakeThumbnails{
+        async fn read_thumb(&mut self,_:&UsbFile)->Result<Option<String>,String>{self.calls+=1;self.out.pop_front().expect("unexpected read")}
+    }
+    #[tokio::test]
+    async fn usb_thumbnail_batch_keeps_prior_success_and_never_reads_tail(){
+        let files=thumbnail_fixture_files();
+        let mut fake=FakeThumbnails{out:[Ok(None),Ok(Some("jpeg".into())),Err("trust lost".into()),Ok(Some("must not read".into()))].into(),calls:0};
+        assert_eq!(thumbnail_batch(&mut fake,&files,&||true,Duration::from_secs(1)).await.unwrap(),vec![None,Some("jpeg".into()),None,None]);
+        assert_eq!(fake.calls,3);
+        let mut fake=FakeThumbnails{out:[Ok(None),Err("trust lost".into())].into(),calls:0};
+        assert!(thumbnail_batch(&mut fake,&files,&||true,Duration::from_secs(1)).await.is_err());
+        assert_eq!(fake.calls,2);
+    }
+    #[tokio::test]
+    async fn usb_thumbnail_batch_deadline_preserves_only_complete_jpeg(){
+        struct Slow{calls:usize}
+        impl ThumbnailReader for Slow{
+            async fn read_thumb(&mut self,_:&UsbFile)->Result<Option<String>,String>{
+                self.calls+=1;
+                if self.calls>1{tokio::time::sleep(Duration::from_secs(1)).await}
+                Ok(Some("complete".into()))
+            }
+        }
+        let mut slow=Slow{calls:0};
+        let files=thumbnail_fixture_files();
+        let result=thumbnail_batch(&mut slow,&files,&||true,Duration::from_millis(20)).await.unwrap();
+        assert_eq!(result,vec![Some("complete".into()),None,None,None]);assert_eq!(slow.calls,2);
+    }
+    #[tokio::test]
+    async fn usb_thumbnail_batch_drops_results_when_revoked_and_skips_missing(){
+        let files=thumbnail_fixture_files();
+        let mut fake=FakeThumbnails{out:[Ok(None),Ok(Some("jpeg".into()))].into(),calls:0};
+        assert_eq!(thumbnail_batch(&mut fake,&files[..2],&||true,Duration::from_secs(1)).await.unwrap(),vec![None,Some("jpeg".into())]);
+        assert_eq!(fake.calls,2);
+        let mut fake=FakeThumbnails{out:[Ok(Some("jpeg".into()))].into(),calls:0};
+        let checks=std::cell::Cell::new(0);
+        let current=||{let n=checks.get();checks.set(n+1);n<2};
+        assert!(thumbnail_batch(&mut fake,&files,&current,Duration::from_secs(1)).await.is_err());
+        assert_eq!(fake.calls,1);
+    }
+    #[tokio::test]
+    async fn priority_primary_validates_current_dcim_and_live_without_reading_media(){
+        struct Fake{seen:Vec<String>,symlink:bool,missing:bool}
+        impl MediaSource for Fake{
+            async fn stat(&mut self,path:&str)->Result<Meta,String>{
+                self.seen.push(path.to_owned());
+                let mut m=Meta::new();
+                if path=="/DCIM"||path=="/DCIM/100APPLE"{
+                    m.insert("st_ifmt".into(),"S_IFDIR".into());
+                    if self.symlink&&path!="/DCIM"{m.insert("st_link_target".into(),"/outside".into());}
+                }else{
+                    m.insert("st_ifmt".into(),"S_IFREG".into());m.insert("st_size".into(),"5".into());
+                    m.insert("st_mtime".into(),"1700000000000000000".into());
+                }Ok(m)
+            }
+            async fn names(&mut self,path:&str)->Result<Vec<String>,String>{
+                self.seen.push(path.to_owned());
+                if path=="/DCIM"{Ok(vec!["100APPLE".into()])}
+                else if self.missing{Ok(vec![])}else{Ok(vec!["SYNTH_LIVE.HEIC".into(),"SYNTH_LIVE.MOV".into(),"HIDDEN.JPG".into()])}
+            }
+            async fn copy_original(&mut self,_:&str,_:u64,_:&mut tempfile::NamedTempFile)->Result<String,String>{panic!("metadata-only priority must never read an original")}
+        }
+        let dir=tempfile::tempdir().unwrap();
+        let db=dir.path().join("Photos.sqlite");
+        std::fs::write(&db,include_bytes!("test_fixtures/priority_synthetic.bin")).unwrap();
+        let index=ifoto_core::apple_metadata::read_photo_db(&db).unwrap();
+        let mut fake=Fake{seen:vec![],symlink:false,missing:false};
+        let files=priority_primary_connected(&mut fake,&index,"/DCIM/100APPLE/SYNTH_LIVE.HEIC").await.unwrap();
+        assert_eq!(files.iter().map(|f|f.path.as_str()).collect::<Vec<_>>(),vec!["/DCIM/100APPLE/SYNTH_LIVE.HEIC","/DCIM/100APPLE/SYNTH_LIVE.MOV"]);
+        assert!(files[0].verified_metadata.is_some());assert!(files[1].verified_metadata.is_none());
+        fake.seen.clear();
+        assert!(priority_primary_connected(&mut fake,&index,"/DCIM/100APPLE/HIDDEN.JPG").await.unwrap().is_empty());
+        assert!(priority_primary_connected(&mut fake,&index,"/PhotoData/secret.jpg").await.unwrap().is_empty());assert!(fake.seen.is_empty());
+        fake.symlink=true;
+        assert!(priority_primary_connected(&mut fake,&index,"/DCIM/100APPLE/SYNTH_LIVE.HEIC").await.unwrap().is_empty());
+        assert!(!fake.seen.iter().any(|p|p.ends_with(".HEIC")));fake.symlink=false;fake.missing=true;
+        assert!(priority_primary_connected(&mut fake,&index,"/DCIM/100APPLE/SYNTH_LIVE.HEIC").await.unwrap().is_empty());
+        // Same coherent PhotoIndex, earlier directory listing did not contain
+        // the file. A later exact listing may expose the still and its paired
+        // movie without changing metadata revision.
+        fake.missing=false;fake.seen.clear();
+        let late=priority_primary_connected(&mut fake,&index,"/DCIM/100APPLE/SYNTH_LIVE.HEIC").await.unwrap();
+        assert_eq!(late.iter().map(|v|v.path.as_str()).collect::<Vec<_>>(),vec!["/DCIM/100APPLE/SYNTH_LIVE.HEIC","/DCIM/100APPLE/SYNTH_LIVE.MOV"]);
+        assert!(fake.seen.iter().any(|p|p.ends_with("SYNTH_LIVE.HEIC")));
+    }
     #[test]
     fn import_chunks_use_afc_limit_without_overreading_or_changing_preview(){
         assert_eq!(CHUNK,128*1024);

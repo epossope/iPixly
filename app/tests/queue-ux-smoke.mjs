@@ -18,7 +18,8 @@ const nativeDrag=fs.readFileSync(dragPath,'utf8').replace('__TEMPLATE_os_name__'
 const dist=path.join(root,'../dist'),mock=fs.readFileSync(path.join(root,'mock.js'),'utf8')+`
 ;(()=>{const original=window.__TAURI_INTERNALS__.invoke;window.__mock.transientScanFails=0;
  let acknowledged=false,cancelled=false;const fixture={id:9001,state:'error',source:'apple_usb',transport:'apple_usb',rel_path:'imported/SYNTH_ERROR.JPG',expected_size:100,bytes_done:0,attempts:1,last_error:'Synthetic unavailable'};
- window.__TAURI_INTERNALS__.invoke=async(cmd,args)=>{if(cmd.startsWith('plugin:window|')){window.__mock.calls[cmd]=(window.__mock.calls[cmd]||0)+1;return cmd.endsWith('is_maximized')?false:null}if(cmd==='usb_scan_poll'&&window.__mock.transientScanFails<2){window.__mock.transientScanFails++;throw Error('Synthetic transient USB startup')}
+ window.__TAURI_INTERNALS__.invoke=async(cmd,args)=>{if(cmd==='get_manual_queue_summary')cmd='get_queue_summary';if(cmd==='get_manual_jobs_page')cmd='get_jobs_page';if(cmd==='archive_completed_manual_jobs')cmd='archive_completed_jobs';if(cmd.startsWith('plugin:window|')){window.__mock.calls[cmd]=(window.__mock.calls[cmd]||0)+1;return cmd.endsWith('is_maximized')?false:null}if(cmd==='usb_scan_poll'&&window.__mock.transientScanFails<2){window.__mock.transientScanFails++;throw Error('Synthetic transient USB startup')}
+ if(cmd==='resume_queue'){window.__mock.resumeCommands=(window.__mock.resumeCommands??0)+1;window.__mock.resumeWaiting=true;await new Promise(r=>setTimeout(r,900));window.__mock.resumeWaiting=false;return original(cmd,args)}
  if(cmd==='cancel_queue'){window.__mock.calls.cancel_queue=(window.__mock.calls.cancel_queue??0)+1;await new Promise(r=>setTimeout(r,150));cancelled=true;return {cancelled:5190,archived_done:0,archived_errors:1}}
  if(cmd==='get_import_status'&&cancelled){return {total:0,done:0,imported:0,duplicates:0,failed:0,paused:false,running:false,errors:[]}}
  if(cmd==='get_queue_summary'&&cancelled){return {total:0,discovered:0,queued:0,copying:0,verifying:0,done:0,paused:0,error:0,source_unavailable:0,verified_bytes:0,known_total_bytes:0,unknown_sizes:0,archived_done:161,archived_errors:1,archived_cancelled:5190}}
@@ -52,7 +53,7 @@ try{
  ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id){const p=pending.get(m.id);pending.delete(m.id);m.error?p.reject(m.error):p.resolve(m.result)}else if(m.method==='Runtime.exceptionThrown')errors.push(m.params.exceptionDetails.text)};
  const call=(method,params={})=>new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});setTimeout(()=>{if(pending.delete(id))reject(Error("CDP request timeout "+method))},10000).unref();ws.send(JSON.stringify({id,method,params}))});
  const ev=async expression=>(await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true})).result.value;
- const wait=async(expr,max=100)=>{for(let i=0;i<max;i++){if(await ev(expr))return;await sleep(100)}throw Error('timeout '+expr)};
+ const wait=async(expr,max=100)=>{for(let i=0;i<max;i++){if(await ev(expr))return;await sleep(100)}{console.log('QUEUE_DIAGNOSTIC',JSON.stringify(await ev('({mock:window.__mock,mini:document.querySelector(".queue-mini")?.innerText,dialog:document.querySelector(".cancel-queue-dialog:not(.library-delete-dialog)")?.open})')));throw Error('timeout '+expr)}};
  await call('Runtime.enable');await call('Page.enable');
  await call('Page.navigate',{url:'http://127.0.0.1:'+server.address().port+'/'});
  await wait("window.__mock?.transientScanFails===1");
@@ -103,6 +104,10 @@ try{
  await ev("window.__mock.statusDelay=700;window.__mock.queueDelay=300");
  await wait("window.__mock.statusPending>0");
  await ev("(()=>{const b=document.querySelector('.queue-toggle');b.click();b.click();b.click()})()");
+ await wait("window.__mock.resumeWaiting===true");
+ assert(await ev("document.querySelector('.queue-toggle').disabled"));
+ assert.equal(await ev("window.__mock.resumeCommands"),1);
+ assert(await ev("document.body.innerText.includes('Продолжим после текущего файла')"));
  await wait("window.__mock.calls.resume_queue===1&&document.querySelector('.queue-toggle')?.getAttribute('aria-label')==='Приостановить очередь'&&!document.querySelector('.queue-toggle').disabled");
  assert.equal(await ev("window.__mock.calls.resume_queue"),1);
  assert(await ev("document.querySelector('.big')?.innerText.replace(/\\s/g,'').includes('161из5352')"));

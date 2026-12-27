@@ -9,7 +9,8 @@ let callback=0;const callbacks=new Map(),eventHandlers=new Map();m.emit=(event,p
 const invoke=async(cmd,args={})=>{m.calls[cmd]=(m.calls[cmd]||0)+1;switch(cmd){
   case 'get_config':return config();
   case 'get_jobs':return [];
-  case 'get_queue_summary':return {total:0,archived_done:0,discovered:0,queued:0,copying:0,verifying:0,done:0,paused:0,error:0,source_unavailable:0,verified_bytes:0,known_total_bytes:0,unknown_sizes:0};
+  case 'get_manual_queue_summary':
+ case 'get_queue_summary':return {total:0,archived_done:0,discovered:0,queued:0,copying:0,verifying:0,done:0,paused:0,error:0,source_unavailable:0,verified_bytes:0,known_total_bytes:0,unknown_sizes:0};
   case 'get_import_status':return {total:0,done:0,imported:0,duplicates:0,failed:0,paused:false,running:false,errors:[]};
   case 'usb_devices':return [];
   case 'plugin:window|is_maximized':return false;

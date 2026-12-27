@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {layoutPhotos,visibleRows,sortArchiveItems,localDate} from '../src/photoLayout.ts';
+import {layoutPhotos,visibleRows,sortArchiveItems,localDate,archiveDay,archiveDateLabel,embeddedCivilDate} from '../src/photoLayout.ts';
 const items=Array.from({length:10000},(_,i)=>({id:'synthetic-'+i,name:'Photo '+i,day:new Date(Date.UTC(2026,11,23-Math.floor(i/48))).toISOString().slice(0,10),kind:i%11?'photo':'video'}));
 for(const [width,density,height] of [[1080,146,700],[1800,92,900],[800,220,600]]){
  const geometry=layoutPhotos(items,width,density);
@@ -22,3 +22,13 @@ const oldest=sortArchiveItems(shuffled,true);assert.equal(oldest.at(-1).rel_path
 assert.equal(localDate('2026-12-23',new Date(2026,11,23,12)),'Сегодня');
 assert.equal(localDate('2026-12-22',new Date(2026,11,23,12)),'Вчера');
 console.log('PASS 10k scrambled records chronological newest-first incl same-day, unknown last, today/yesterday labels; sort ms='+elapsed.toFixed(1));
+const fileTime='2026-12-31T00:00:00Z';
+const oldExif={rel_path:'old.jpg',date_source:'file_modified',taken_at_utc:fileTime,embedded_original_source:'exif_original',embedded_original_local:'2015-01-01T00:05:00',embedded_original_offset_minutes:null};
+const oldMov={rel_path:'old.mov',date_source:null,taken_at_utc:fileTime,embedded_original_source:'quicktime_creation',embedded_original_local:'2015-01-01T01:00:00',embedded_original_offset_minutes:180};
+const apple={rel_path:'apple.jpg',date_source:'apple_capture',taken_at_utc:'2014-12-31T23:30:00Z',tz_offset_minutes:180,embedded_original_source:'exif_original',embedded_original_local:'2026-01-01T00:00:00',embedded_original_offset_minutes:0};
+assert.equal(archiveDay(oldExif),'2015-01-01');assert.equal(archiveDay(oldMov),'2015-01-01');assert.equal(archiveDay(apple),'2015-01-01');
+assert.equal(embeddedCivilDate(apple),'');assert.match(archiveDateLabel(oldExif),/часовой пояс неизвестен/);
+assert.deepEqual(sortArchiveItems([oldMov,oldExif,apple]).map(v=>v.rel_path),['apple.jpg','old.mov','old.jpg']);
+assert.deepEqual(sortArchiveItems([apple,oldExif,oldMov],true).map(v=>v.rel_path),['old.jpg','old.mov','apple.jpg']);
+assert.equal(oldExif.taken_at_utc,fileTime);
+console.log('PASS embedded local civil date ordering, unknown timezone, Apple authoritative precedence, no fallback mutation');

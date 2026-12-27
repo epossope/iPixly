@@ -60,7 +60,7 @@ mod tests{
         let album=cat.create_album("Existing").unwrap();cat.add_album_assets(album,&[id]).unwrap();
         assert!(cat.link_apple_location("phone",&sha,42,0.0,0.0).unwrap());
         // Synthetic v5 equivalent, not an existing user archive.
-        cat.db.execute_batch("DROP TABLE apple_album_folders; DROP TABLE apple_album_hierarchy; DROP TABLE apple_media_subtypes; PRAGMA user_version=5;").unwrap();drop(cat);
+        cat.db.execute_batch("DROP TABLE cloud_capture_dates;DROP TABLE apple_person_face_crops;DROP TABLE embedded_capture_dates;DROP TABLE apple_album_source_fields; DROP TABLE apple_person_key_photos; DROP TABLE apple_album_folders; DROP TABLE apple_album_hierarchy; DROP TABLE apple_media_subtypes; PRAGMA user_version=5;").unwrap();drop(cat);
         let cat=Catalog::open(&path).unwrap();assert_eq!(cat.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),SCHEMA_VERSION);
         assert_eq!(cat.list_apple_locations().unwrap().len(),1);assert!(cat.album_items(album).unwrap()[0].favorite);
         assert_eq!(cat.link_apple_media_subtypes("phone",&sha,43,&["panorama"]).unwrap(),0);

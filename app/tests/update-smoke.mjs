@@ -23,7 +23,7 @@ const mock=fs.readFileSync(path.join(root,'mock-sidebar.js'),'utf8')+String.raw`
   if(cmd==='update_install_readiness'){m.calls[cmd]=(m.calls[cmd]||0)+1;if(m.readinessFail)throw Error('Readiness temporarily unavailable');return {ready:!m.readinessReason,reason:m.readinessReason||null}}
   if(cmd==='get_import_status'&&m.importActive)return {total:10,done:2,imported:2,duplicates:0,failed:0,paused:false,running:true,errors:[]};
   if(cmd==='get_import_status'&&m.importParked)return {total:10,done:2,imported:2,duplicates:0,failed:0,paused:true,running:false,errors:[]};
-  if(cmd==='get_queue_summary'&&m.importParked)return {total:10,discovered:0,queued:0,copying:0,verifying:m.importVerifying?1:0,done:2,paused:m.importVerifying?7:8,error:0,source_unavailable:0,verified_bytes:200,known_total_bytes:1000,unknown_sizes:0};
+  if((cmd==='get_queue_summary'||cmd==='get_manual_queue_summary')&&m.importParked)return {total:10,discovered:0,queued:0,copying:0,verifying:m.importVerifying?1:0,done:2,paused:m.importVerifying?7:8,error:0,source_unavailable:0,verified_bytes:200,known_total_bytes:1000,unknown_sizes:0};
   return original(cmd,args)
  };
 })();

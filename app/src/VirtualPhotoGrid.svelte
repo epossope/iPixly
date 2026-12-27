@@ -92,15 +92,17 @@
         void tick().then(()=>{if(mounted){lastRange='';sendRange(shown)}});
         return()=>{mounted=false;observer.disconnect();if(frame)cancelAnimationFrame(frame)};
     });
-    function addDragged(id:string){const tile=items.find(t=>t.id===id);if(active&&selectMode&&selectable&&!disabled&&tile&&(!tile.readonly||allowReadonlySelection)&&!selected.has(id))dispatch('toggle',id)}
+    $: dragTiles=new Map(items.map(tile=>[tile.id,tile]));
+    function setDragged(id:string,wanted:boolean){const tile=dragTiles.get(id);if(active&&selectMode&&selectable&&!disabled&&tile&&(!tile.readonly||allowReadonlySelection)&&selected.has(id)!==wanted)dispatch('toggle',id)}
     function activate(tile:PhotoTile){
         if(disabled)return;
         if(selectMode&&selectable&&(!tile.readonly||allowReadonlySelection))dispatch('toggle',tile.id);
         else dispatch('open',tile.id);
     }
+    function brokenPreview(id:string,event:Event){dispatch('broken',id);dispatch('brokenPreview',{id,src:(event.currentTarget as HTMLImageElement).src})}
 </script>
 <!-- svelte-ignore a11y-no-noninteractive-tabindex a11y-no-noninteractive-element-interactions: scroll region is intentionally keyboard-scrollable and supports explicit Delete for selection -->
-<div class="photo-scroll" class:overview={grouping!=='day'} bind:this={viewport} use:dragSelect={{enabled:active&&selectMode&&selectable&&!disabled,add:addDragged}} on:scroll={onScroll} on:keydown={regionKey} role="region" aria-label="Лента фотографий" tabindex="0">
+<div class="photo-scroll" class:overview={grouping!=='day'} style:--media-select-size={grouping==='day'?'24px':Math.min(17,Math.max(10,Math.floor((geometry.cell-4)/2)))+'px'} style:--media-select-inset={grouping==='day'?'6px':'2px'} bind:this={viewport} use:dragSelect={{enabled:active&&selectMode&&selectable&&!disabled,isSelected:id=>selected.has(id),setSelected:setDragged}} on:scroll={onScroll} on:keydown={regionKey} role="region" aria-label="Лента фотографий" tabindex="0">
     <div class="photo-canvas" style:height={geometry.height+'px'}>
         {#each shown as row (row.key)}
             {#if row.tiles}
@@ -109,7 +111,7 @@
                         <article class="photo-tile" data-drag-select={selectMode&&selectable&&(!tile.readonly||allowReadonlySelection)?tile.id:undefined} class:selecting={selectMode} class:chosen={selected.has(tile.id)}>
                             <button type="button" class="photo-open" on:click={()=>activate(tile)} on:contextmenu={e=>showMenu(tile,e)} on:keydown={e=>menuKey(tile,e)} aria-haspopup="menu" aria-label={(selectMode?'Выбрать ':'Открыть ')+tile.name} title={tile.name} {disabled}>
                                 {#if tile.preview || thumbs[tile.id]}
-                                    <img src={tile.preview??thumbs[tile.id]??''} alt={tile.name} loading="lazy" decoding="async" draggable="false" on:error={()=>dispatch('broken',tile.id)}/>
+                                    <img src={tile.preview??thumbs[tile.id]??''} alt={tile.name} loading="lazy" decoding="async" draggable="false" on:error={(e)=>brokenPreview(tile.id,e)}/>
                                 {:else}
                                     <div class="photo-fallback" class:pending={selectable&&thumbs[tile.id]===undefined}>
                                         {#if tile.kind==='video'}<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9 5 3-5 3z"/></svg>
@@ -119,12 +121,12 @@
                                 {/if}
                                 {#if tile.live}<span class="tile-badge tile-live">◎ LIVE</span>
                                 {:else if tile.kind==='video'}<span class="tile-badge">▶ Видео</span>{/if}
+                            </button>
                                 {#if tile.favorite && (tile.readonly || selectable)}
                                     <span class="tile-heart" aria-label="Избранное"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20c-1.6-1.2-7.9-5.8-8.3-9.6C3.2 7.1 5.3 5.2 8 5.2c1.7 0 3.1.9 4 2.3.9-1.4 2.3-2.3 4-2.3 2.7 0 4.8 1.9 4.3 5.2C19.9 14.2 13.6 18.8 12 20Z"/></svg></span>
                                 {/if}
-                            </button>
                             {#if selectable&&(!tile.readonly||allowReadonlySelection)}
-                                <button type="button" class="photo-check" class:with-favorite={!!tile.favorite} class:checked={selected.has(tile.id)} aria-pressed={selected.has(tile.id)} aria-label={'Выбрать '+tile.name} disabled={disabled} on:click={()=>dispatch('toggle',tile.id)}>{#if selected.has(tile.id)}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 12 4 4 8-8"/></svg>{/if}</button>
+                                <button type="button" class="photo-check media-select-check" class:checked={selected.has(tile.id)} aria-pressed={selected.has(tile.id)} aria-label={'Выбрать '+tile.name} disabled={disabled} on:click={()=>dispatch('toggle',tile.id)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 12 4 4 8-8"/></svg></button>
                             {:else if !tile.readonly&&!selectable}
                                 <button type="button" class="local-fav" class:checked={!!tile.favorite} aria-pressed={!!tile.favorite} aria-label={(tile.favorite?'Убрать из избранного ':'Добавить в избранное ')+tile.name} title={tile.favorite?'Убрать из избранного':'Добавить в избранное'} {disabled} on:click={()=>dispatch('favorite',tile.id)}>
                                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20c-1.6-1.2-7.9-5.8-8.3-9.6C3.2 7.1 5.3 5.2 8 5.2c1.7 0 3.1.9 4 2.3.9-1.4 2.3-2.3 4-2.3 2.7 0 4.8 1.9 4.3 5.2C19.9 14.2 13.6 18.8 12 20Z"/></svg>
@@ -163,11 +165,9 @@
 @media(prefers-reduced-motion:reduce){.photo-fallback.pending{animation:none}}
 .tile-badge{position:absolute;color:white;text-shadow:0 1px 4px #000;background:#10131a99;border-radius:4px;font-size:10px;font-weight:650;padding:3px 5px;pointer-events:none}
 .tile-badge{left:5px;bottom:5px}.tile-live{letter-spacing:.3px}
-.photo-check{position:absolute;right:6px;top:6px;width:24px;height:24px;border:1.5px solid #fff9;border-radius:50%;background:#12182066;color:white;font-size:15px;font-weight:650;display:grid;place-items:center;padding:0;cursor:pointer;opacity:0}
-.photo-tile:hover .photo-check,.photo-check:focus-visible, .photo-check svg{width:17px;height:17px}.photo-check.checked{opacity:1} .photo-tile:focus-within .photo-check,.photo-tile.selecting .photo-check{opacity:1}
- .photo-check svg{width:17px;height:17px}.photo-check.checked{background:var(--accent-fill);border-color:var(--accent-fill)}
-.photo-check:disabled{cursor:default}
-.tile-heart,.local-fav{position:absolute;right:5px;top:5px;width:30px;height:30px;display:grid;place-items:center;padding:0;border:0;border-radius:4px;background:none;color:white;filter:drop-shadow(0 1px 2px #000b)}
+.photo-check{opacity:0}
+.photo-tile:hover .photo-check,.photo-tile:focus-within .photo-check,.photo-tile.selecting .photo-check,.photo-check.checked{opacity:1}
+.tile-heart,.local-fav{position:absolute;left:6px;top:6px;width:24px;height:24px;display:grid;place-items:center;padding:0;border:0;border-radius:4px;background:none;color:white;filter:drop-shadow(0 1px 2px #000b)}
 .tile-heart{pointer-events:none}
 .local-fav{cursor:pointer;opacity:0}
 .local-fav svg,.tile-heart svg{width:20px;height:20px;fill:#18181840;stroke:currentColor;stroke-width:1.75;stroke-linejoin:round}
@@ -175,16 +175,12 @@
 .photo-tile:hover .local-fav,.photo-tile:focus-within .local-fav,.local-fav.checked{opacity:1}
 .local-fav:focus-visible{outline:2px solid white;outline-offset:-1px}
 .local-fav:disabled{cursor:default}
-.photo-check.with-favorite{right:auto;left:6px}
 .overview .photo-tile{border-radius:1px}
 .overview .photo-fallback svg{width:14px;height:14px}
 .overview .photo-fallback small{display:none}
 .overview .tile-badge{font-size:0;left:2px;bottom:2px;padding:2px;border-radius:2px}
 .overview .tile-badge::before{content:'▶';font-size:9px}
 .overview .tile-live::before{content:'◎'}
-.overview .tile-heart,.overview .local-fav{width:17px;height:17px;right:1px;top:1px}
-.overview .tile-heart svg,.overview .local-fav svg{width:12px;height:12px}
-.overview .photo-check{width:17px;height:17px;right:2px;top:2px}
-.overview .photo-check.with-favorite{left:2px;right:auto}
-.overview .photo-check svg{width:12px;height:12px}
+.overview .tile-heart,.overview .local-fav{width:var(--media-select-size);height:var(--media-select-size);left:var(--media-select-inset);top:var(--media-select-inset)}
+.overview .tile-heart svg,.overview .local-fav svg{width:72%;height:72%}
 </style>

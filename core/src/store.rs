@@ -97,6 +97,11 @@ pub struct VerifiedUsbStage {
 impl VerifiedUsbStage {
     pub fn path(&self)->&Path{self.path.as_ref()}
     pub fn exclusively_verified(&self)->bool{self.direct}
+    /// Read from the very handle already SHA-verified and write-locked.
+    pub fn embedded_capture_date(&mut self,extension:&str)->Option<crate::embedded_date::EmbeddedCaptureDate>{
+        if !self.exclusively_verified(){return None}
+        crate::embedded_date::extract_embedded_capture_date(&mut self.file,extension)
+    }
 }
 pub struct Store {
     root: PathBuf,
@@ -208,9 +213,12 @@ impl Store {
     /// Only same-store generated USB staging names are eligible. Verification
     /// remains independent of the AFC stream hash, including duplicate jobs.
     pub fn prepare_usb_stage(&self,stage:tempfile::NamedTempFile,size:u64,sha:&str)->Result<VerifiedUsbStage,StoreError>{
+        self.prepare_named_stage(stage,size,sha,"usb-")
+    }
+    fn prepare_named_stage(&self,stage:tempfile::NamedTempFile,size:u64,sha:&str,prefix:&str)->Result<VerifiedUsbStage,StoreError>{
         let path=stage.path().to_owned();
         if size==0||path.parent()!=Some(self.staging().as_path())||!self.ensure_directory(&self.staging(),false)?||
-            !path.file_name().and_then(|s|s.to_str()).is_some_and(|n|n.starts_with("usb-")&&n.ends_with(".part"))||
+            !path.file_name().and_then(|s|s.to_str()).is_some_and(|n|n.starts_with(prefix)&&n.ends_with(".part"))||
             path.canonicalize()?!=path{return Err(StoreError::BadPath("invalid USB stage".into()))}
         let (file,path)=stage.into_parts();
         #[cfg(windows)] let (mut file,direct)=stage_windows::lock_stage(file,&path);
@@ -270,10 +278,108 @@ impl Store {
         self.publish_checked(&mut stage.file,rel,stage.size,&stage.sha)
     }
 
+    /// Cloud role paths are never adopted by equal bytes. The current
+    /// experimental path requires an exclusive verified Windows stage handle
+    /// and held source/destination ancestors, with no weaker path fallback.
+    #[cfg(all(windows,feature="experimental-cloud-ingestion"))]
+    pub(crate) fn publish_new_cloud<R:Read>(&self,reader:R,rel:&str,size:u64,sha:&str,mut guard:impl FnMut()->bool)->Result<StoredFile,StoreError>{
+        if size==0||size==u64::MAX{return Err(StoreError::BadPath("invalid cloud size".into()))}
+        let final_path=self.resolve(rel,true)?;
+        let free=self.room();if size>free{return Err(StoreError::NoRoom{need:size,free})}
+        let dir=self.ensure_staging_dir()?;
+        let mut stage=tempfile::Builder::new().prefix("cloud-").suffix(".part").tempfile_in(&dir)?;
+        let got=std::io::copy(&mut reader.take(size+1),stage.as_file_mut())?;
+        if got!=size{return Err(StoreError::LengthMismatch{expected:size,got})}
+        stage.as_file().sync_all()?;
+        // Independent full SHA over the exact stage handle, then only
+        // exclusive direct rename; an unsupported filesystem stays unresolved.
+        let mut stage=self.prepare_named_stage(stage,size,sha,"cloud-")?;
+        if !stage.direct{return Err(std::io::Error::new(std::io::ErrorKind::Unsupported,"cloud stage is not exclusively held").into())}
+        let _source_holds=stage_windows::hold_parents(stage.path())?;
+        let _destination_holds=stage_windows::hold_parents(&final_path)?;
+        if stage_windows::final_path(&stage.file)?!=stage.path()||self.resolve(rel,true)?!=final_path{return Err(StoreError::BadPath("cloud stage changed".into()))}
+        if final_path.exists(){return Err(StoreError::OverwriteForbidden(final_path))}
+        stage_windows::make_normal(&stage.file)?;stage.file.sync_all()?;
+        if !guard(){return Err(std::io::Error::new(std::io::ErrorKind::Interrupted,"cloud publication guard revoked").into())}
+        if stage_windows::final_path(&stage.file)?!=stage.path()||self.resolve(rel,true)?!=final_path{return Err(StoreError::BadPath("cloud stage changed".into()))}
+        match stage_windows::rename(&stage.file,&final_path){
+            Ok(())=>{
+                stage.path.disable_cleanup(true);
+                stage.file.sync_all()?;
+                Ok(StoredFile{rel_path:rel.into(),size:stage.size,sha256:stage.sha.clone()})
+            },
+            Err(e)=>{if final_path.exists(){Err(StoreError::OverwriteForbidden(final_path))}else{Err(e.into())}}
+        }
+    }
+    #[cfg(all(not(windows),feature="experimental-cloud-ingestion"))]
+    pub(crate) fn publish_new_cloud<R:Read>(&self,_reader:R,_rel:&str,_size:u64,_sha:&str,_guard:impl FnMut()->bool)->Result<StoredFile,StoreError>{
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported,"cloud held stage unavailable").into())
+    }
+    /// Exact current local original verification for native cloud receipts.
+    /// Hold all ancestors and a no-write/no-delete regular file handle; no
+    /// following reparse paths or unbounded hashing without cancellation.
+    #[cfg(all(windows,feature="experimental-cloud-ingestion"))]
+    pub(crate) fn cloud_verify(&self,rel:&str,size:u64,sha:&str,cancelled:impl FnMut()->bool)->Result<Option<bool>,StoreError>{
+        Ok(self.cloud_verify_cached(rel,size,sha,None,cancelled)?.0)
+    }
+    #[cfg(all(windows,feature="experimental-cloud-ingestion"))]
+    pub(crate) fn cloud_verify_cached(&self,rel:&str,size:u64,sha:&str,prior:Option<[u8;32]>,cancelled:impl FnMut()->bool)->Result<(Option<bool>,Option<[u8;32]>),StoreError>{
+        let (exact,fingerprint,_)=self.cloud_verify_capture(rel,size,sha,prior,false,cancelled)?;Ok((exact,fingerprint))
+    }
+    #[cfg(all(windows,feature="experimental-cloud-ingestion"))]
+    pub(crate) fn cloud_verify_capture(&self,rel:&str,size:u64,sha:&str,prior:Option<[u8;32]>,parse_date:bool,mut cancelled:impl FnMut()->bool)->Result<(Option<bool>,Option<[u8;32]>,Option<crate::embedded_date::EmbeddedCaptureDate>),StoreError>{
+        use std::os::windows::fs::{OpenOptionsExt,MetadataExt};
+        let path=self.resolve(rel,false)?;
+        let meta=match std::fs::symlink_metadata(&path){
+            Ok(m)=>m,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok((None,None,None)),Err(e)=>return Err(e.into())
+        };
+        if !meta.is_file()||meta.file_attributes()&0x400!=0||meta.len()!=size{return Ok((Some(false),None,None))}
+        let _parents=stage_windows::hold_parents(&path)?;
+        let mut file=std::fs::OpenOptions::new().read(true).share_mode(1).custom_flags(0x00200000).open(&path)?;
+        let held=file.metadata()?;
+        if !held.is_file()||held.file_attributes()&0x400!=0||held.len()!=size
+            ||stage_windows::final_path(&file)?!=path{return Ok((Some(false),None,None))}
+        if cancelled(){return Err(std::io::Error::new(std::io::ErrorKind::Interrupted,"cloud verify cancelled").into())}
+        let fingerprint=stage_windows::cloud_fingerprint(&file,size);
+        if !parse_date&&fingerprint.is_some()&&fingerprint==prior{return Ok((Some(true),fingerprint,None))}
+        let mut h=Sha256::new();let mut buffer=[0;128*1024];let mut read=0u64;
+        loop{
+            if cancelled(){return Err(std::io::Error::new(std::io::ErrorKind::Interrupted,"cloud verify cancelled").into())}
+            let n=file.read(&mut buffer)?;if n==0{break}
+            read=read.checked_add(n as u64).ok_or_else(||std::io::Error::other("cloud size overflow"))?;
+            if read>size{return Ok((Some(false),None,None))}
+            h.update(&buffer[..n]);
+        }
+        if cancelled(){return Err(std::io::Error::new(std::io::ErrorKind::Interrupted,"cloud verify cancelled").into())}
+        let actual=h.finalize().iter().map(|v|format!("{v:02x}")).collect::<String>();
+        let exact=read==size&&actual==sha&&stage_windows::final_path(&file)?==path;
+        let date=if exact&&parse_date{Path::new(rel).extension().and_then(|x|x.to_str()).and_then(|ext|crate::embedded_date::extract_embedded_capture_date(&mut file,&ext.to_ascii_lowercase()))}else{None};
+        if cancelled(){return Err(std::io::Error::new(std::io::ErrorKind::Interrupted,"cloud date cancelled").into())}
+        let refreshed=stage_windows::cloud_fingerprint(&file,size);
+        Ok((Some(exact),if exact&&fingerprint==refreshed{refreshed}else{None},date))
+    }
+    #[cfg(all(not(windows),feature="experimental-cloud-ingestion"))]
+    pub(crate) fn cloud_verify(&self,_rel:&str,_size:u64,_sha:&str,_cancelled:impl FnMut()->bool)->Result<Option<bool>,StoreError>{
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported,"held cloud file unavailable").into())
+    }
+    #[cfg(all(not(windows),feature="experimental-cloud-ingestion"))]
+    pub(crate) fn cloud_verify_cached(&self,_rel:&str,_size:u64,_sha:&str,_prior:Option<[u8;32]>,_cancelled:impl FnMut()->bool)->Result<(Option<bool>,Option<[u8;32]>),StoreError>{
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported,"held cloud file unavailable").into())
+    }
+    #[cfg(all(not(windows),feature="experimental-cloud-ingestion"))]
+    pub(crate) fn cloud_verify_capture(&self,_rel:&str,_size:u64,_sha:&str,_prior:Option<[u8;32]>,_parse_date:bool,_cancelled:impl FnMut()->bool)->Result<(Option<bool>,Option<[u8;32]>,Option<crate::embedded_date::EmbeddedCaptureDate>),StoreError>{
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported,"held cloud file unavailable").into())
+    }
+    #[cfg(feature="experimental-cloud-ingestion")]
+    pub(crate) fn cloud_target_exists(&self,rel:&str)->Result<bool,StoreError>{
+        let abs=self.resolve(rel,false)?;
+        match std::fs::symlink_metadata(abs){
+            Ok(_)=>Ok(true),Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(false),Err(e)=>Err(e.into())
+        }
+    }
+
     fn publish_inner<R: Read>(&self, mut reader: R, rel_path: &str, expected_size: Option<u64>, expected_sha: Option<&str>) -> Result<StoredFile, StoreError> {
         let final_path = self.resolve(rel_path,true)?;
-        self.ensure_staging_dir()?;
-
         if let Some(expected) = expected_size {
             let free = self.room();
             if expected > free {
@@ -281,18 +387,19 @@ impl Store {
             }
         }
 
-        let temp = self.staging().join(format!(
-            "staged-{}-{}.part",
-            std::process::id(),
-            nanos()
-        ));
-        let file=std::fs::OpenOptions::new().create_new(true).write(true).open(&temp)?;
-        let published = self.stream_to(&mut reader, file, &temp, &final_path, rel_path, expected_size, expected_sha);
-        // Remove staging bytes on error and on an identical-file no-op.
-        if temp.exists() {
-            let _ = std::fs::remove_file(&temp);
-        }
-        published
+        // Windows timestamps can coincide across independent queue workers.
+        // Create exclusively on the archive volume. An idle Store can remove
+        // the empty directory before we open it, so revalidate once on ENOENT.
+        let open_stage = || -> Result<tempfile::NamedTempFile, StoreError> {
+            Ok(tempfile::Builder::new().prefix("staged-").suffix(".part")
+                .tempfile_in(self.ensure_staging_dir()?)?)
+        };
+        let stage = match open_stage() {
+            Err(StoreError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => open_stage()?,
+            other => other?,
+        };
+        let (file, temp) = stage.into_parts();
+        self.stream_to(&mut reader, file, &temp, &final_path, rel_path, expected_size, expected_sha)
     }
 
     fn stream_to<R: Read>(
@@ -387,6 +494,9 @@ mod stage_windows {
         fn ReOpenFile(handle:*mut c_void,access:u32,share:u32,flags:u32)->*mut c_void;
         fn GetFinalPathNameByHandleW(handle:*mut c_void,path:*mut u16,count:u32,flags:u32)->u32;
         fn GetFileInformationByHandle(handle:*mut c_void,info:*mut u32)->i32;
+        fn GetFileInformationByHandleEx(handle:*mut c_void,class:i32,info:*mut c_void,len:u32)->i32;
+        fn GetDriveTypeW(root:*const u16)->u32;
+        fn GetVolumeInformationByHandleW(handle:*mut c_void,name:*mut u16,name_size:u32,serial:*mut u32,max_component:*mut u32,flags:*mut u32,filesystem:*mut u16,filesystem_size:u32)->i32;
         fn SetFileInformationByHandle(handle:*mut c_void,class:i32,info:*const c_void,len:u32)->i32;
     }
     fn reopen(f:&File,access:u32,share:u32)->io::Result<File>{
@@ -420,6 +530,26 @@ mod stage_windows {
         }Ok(holds)
     }
     #[repr(C)] struct Basic{creation:i64,access:i64,write:i64,change:i64,attributes:u32}
+    #[cfg(feature="experimental-cloud-ingestion")]
+    pub(super) fn cloud_fingerprint(file:&File,size:u64)->Option<[u8;32]>{
+        use sha2::{Digest,Sha256};
+        #[repr(C)] struct Id{volume:u64,id:[u8;16]}
+        let mut info=[0u32;13];let mut id=Id{volume:0,id:[0;16]};
+        let mut basic=Basic{creation:0,access:0,write:0,change:0,attributes:0};let mut fs=[0u16;16];
+        let handle=file.as_raw_handle();
+        if unsafe{GetFileInformationByHandle(handle,info.as_mut_ptr())}==0||info[10]!=1||info[0]&(0x10|0x400)!=0
+            ||unsafe{GetFileInformationByHandleEx(handle,18,(&mut id as *mut Id).cast(),size_of::<Id>() as u32)}==0
+            ||unsafe{GetFileInformationByHandleEx(handle,0,(&mut basic as *mut Basic).cast(),size_of::<Basic>() as u32)}==0
+            ||unsafe{GetVolumeInformationByHandleW(handle,ptr::null_mut(),0,ptr::null_mut(),ptr::null_mut(),ptr::null_mut(),fs.as_mut_ptr(),fs.len() as u32)}==0
+            ||&fs[..5]!=[78,84,70,83,0]||id.volume==0||id.id==[0;16]||basic.creation<=0||basic.write<=0||basic.change<=0{return None}
+        let path=final_path(file).ok()?;let path=path.as_os_str().encode_wide().collect::<Vec<_>>();
+        // Only a local drive-qualified path, never UNC or a volume alias.
+        if path.len()<7||path[..4]!=[92,92,63,92]||path[5]!=58||path[6]!=92{return None}
+        let drive=[path[4],58,92,0];if !matches!(unsafe{GetDriveTypeW(drive.as_ptr())},2|3){return None}
+        let mut hash=Sha256::new();hash.update(b"iPixly retained cloud NTFS v1\0");hash.update(id.volume.to_le_bytes());hash.update(id.id);
+        hash.update(size.to_le_bytes());hash.update(basic.creation.to_le_bytes());hash.update(basic.write.to_le_bytes());hash.update(basic.change.to_le_bytes());
+        Some(hash.finalize().into())
+    }
     pub(super) fn make_normal(f:&File)->io::Result<()>{
         let attrs=f.metadata()?.file_attributes()&!0x100;
         let info=Basic{creation:0,access:0,write:0,change:0,attributes:if attrs==0{0x80}else{attrs}};
@@ -485,19 +615,27 @@ fn hash_of(path: &Path) -> Result<Option<(u64, String)>, StoreError> {
     Ok(Some((size, hex(&hasher.finalize()))))
 }
 
-fn nanos() -> u128 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0)
-}
-
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]
 mod tests {
+    #[cfg(all(windows,feature="experimental-cloud-ingestion"))]
+    #[test]
+    fn cloud_retained_fingerprint_rechecks_changed_and_replaced_bytes(){
+        let temp=tempfile::tempdir().unwrap();let store=Store::new(temp.path()).unwrap();
+        let path=temp.path().join("original.jpg");let bytes=b"synthetic bytes";
+        std::fs::write(&path,bytes).unwrap();
+        let sha=Sha256::digest(bytes).iter().map(|v|format!("{v:02x}")).collect::<String>();
+        let (good,first)=store.cloud_verify_cached("original.jpg",bytes.len() as u64,&sha,None,||false).unwrap();assert_eq!(good,Some(true));
+        let (good,same)=store.cloud_verify_cached("original.jpg",bytes.len() as u64,&sha,first,||false).unwrap();assert_eq!(good,Some(true));assert_eq!(same,first);
+        std::fs::write(&path,vec![0;bytes.len()]).unwrap();
+        assert_eq!(store.cloud_verify_cached("original.jpg",bytes.len() as u64,&sha,first,||false).unwrap(),(Some(false),None));
+        std::fs::rename(&path,temp.path().join("old.jpg")).unwrap();std::fs::write(&path,bytes).unwrap();
+        let (good,replacement)=store.cloud_verify_cached("original.jpg",bytes.len() as u64,&sha,first,||false).unwrap();assert_eq!(good,Some(true));
+        if first.is_some(){assert!(replacement.is_some());assert_ne!(replacement,first)}
+    }
     use super::*;
 
     fn root() -> tempfile::TempDir {
@@ -659,16 +797,18 @@ mod tests {
     }
     #[test]
     fn racing_transports_never_overwrite_original(){
-        let dir=root();let p=dir.path().to_owned();
-        let start=std::sync::Arc::new(std::sync::Barrier::new(3));
-        let launch=|bytes:&'static [u8]|{let p=p.clone();let start=start.clone();std::thread::spawn(move||{let store=Store::new(p).unwrap();start.wait();store.publish(bytes,"same.jpg",Some(bytes.len() as u64))})};
-        let a=launch(b"usb media");let b=launch(b"wifi media");start.wait();
-        let results=[a.join().unwrap(),b.join().unwrap()];
-        assert_eq!(results.iter().filter(|r|r.is_ok()).count(),1);
-        assert_eq!(results.iter().filter(|r|matches!(r,Err(StoreError::OverwriteForbidden(_)))).count(),1);
-        let data=std::fs::read(dir.path().join("same.jpg")).unwrap();
-        let winner=results.iter().find_map(|r|r.as_ref().ok()).unwrap();
-        assert_eq!(winner.sha256,hex(&Sha256::digest(&data)));
+        for _ in 0..50 {
+            let dir=root();let p=dir.path().to_owned();
+            let start=std::sync::Arc::new(std::sync::Barrier::new(3));
+            let launch=|bytes:&'static [u8]|{let p=p.clone();let start=start.clone();std::thread::spawn(move||{let store=Store::new(p).unwrap();start.wait();store.publish(bytes,"same.jpg",Some(bytes.len() as u64))})};
+            let a=launch(b"usb media");let b=launch(b"wifi media");start.wait();
+            let results=[a.join().unwrap(),b.join().unwrap()];
+            assert_eq!(results.iter().filter(|r|r.is_ok()).count(),1);
+            assert_eq!(results.iter().filter(|r|matches!(r,Err(StoreError::OverwriteForbidden(_)))).count(),1,"{results:?}");
+            let data=std::fs::read(dir.path().join("same.jpg")).unwrap();
+            let winner=results.iter().find_map(|r|r.as_ref().ok()).unwrap();
+            assert_eq!(winner.sha256,hex(&Sha256::digest(&data)));
+        }
     }
 
     #[test]

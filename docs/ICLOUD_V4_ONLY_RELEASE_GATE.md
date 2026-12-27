@@ -1,0 +1,15 @@
+# V4-only connection and local package gate
+
+Previous combined d9bf27e package contained the exact newer V4 runtime c036bce… but the compiled native activation still expected 5da912…; source and installed executable/hash inspection reproduced the root cause. The UI misinterpreted unavailable V4 as permission to mount legacy one-original V3 trial. This is a packaging and state routing defect, unrelated to Apple credentials, library contents, or archive selection.
+
+- Keep exact reviewed native active pin and test-only first-prompt pin synchronized with the builder and actual resource. `node scripts/verify-cloud-v4-local-pin.mjs` compares immutable source pins, all manifest file SHA-256/size, sorted directory and runtime tree commitments. Local Tauri overlay invokes it before frontend build. Negative previous mismatch must fail; actual new tree passes. Run again against extracted package, then compare that the compiled EXE contains the reviewed V4 pin.
+- Production Wi-Fi page connects directly to scoped V4 native owner input. No fallback for missing command, disabled feature, invalid provider package, transient errors, or unavailable selected archive. V3 trial UI file removed; V3 auth/status IPC hard-disabled when native V4 is compiled. No old successful test status may be exposed as a production connection. Explicit owner entry, separate archive/account grants, DPAPI and exact receipt requirements unchanged.
+- Verification before declaring an install ready: actual local `reviewed_v4_provider_available` accepts exact new runtime and rejects old; same session provider first owner prompt starts in zero-capability isolated Windows fixture and cancels without network or credentials; built installer extracted and exact runtime verified; actual installed app must display the V4 card and direct native entry, not an isolated test trial. No automatic entry of the owner's credentials.
+- The code entry has equal square native input cells and centered masked glyphs at 96 DPI, with bounded per-monitor DPI relayout. Hidden native test confirms six synthetic digits are centered pixel-for-pixel; real owner input untouched.
+Owner-specific aggregate omitted from public snapshot.
+
+## Current local check on 27 December 2026
+
+The previously installed d4ace0a EXE matches its own installer and c036bce runtime. The newer failures are independent of the earlier packaging mismatch. The updated checker verifies the complete package manifest SHA-256 and every tracked V4 child source against the builder in addition to native and packaged tree pins. The local runtime has 2,161 files, 206 directories and 45,785,752 bytes. The tree hash is 3d9b3bf56c1cd7eb376eb9d76bbd2e03d36a09e7addc4bf31d32bd8ecee93abd and the package manifest hash is 8e7d6487683ad81e515f64e654a33600484e036e418f122f54adfe176ea1ace2. The obsolete package must fail verification. The V4 application handler excludes the three legacy owner IPC commands. No password or session inputs are permitted in packaging tests.
+
+See [local acceptance evidence](LOCAL_ACCEPTANCE_20261227.md) for the one-login hardware gate. No release permission is implied by any synthetic pass.

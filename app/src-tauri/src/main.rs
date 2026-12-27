@@ -5,6 +5,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod embedded_date_commands;
 #[cfg(windows)] mod uninstall_data;
 mod library_search;
 mod cleanup;
@@ -25,10 +26,14 @@ mod album_commands;
 mod importer;
 mod tray_queue;
 mod state;
+#[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app"))] mod cloud_sync_runtime;
+#[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app"))] mod cloud_sync_scheduler;
+#[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app"))] mod cloud_sync_commands;
 mod usb; mod usb_session; mod live_identity; mod apple_photo_acquisition;
 #[cfg(windows)] mod wifi_apple_probe;
 #[cfg(windows)] mod wifi_apple_daemon_guard;
 #[cfg(windows)] mod apple_auto;
+#[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-owner-handoff"))] mod cloud_owner_commands;
 
 use std::sync::Mutex;
 use tauri::{Emitter, Manager};
@@ -63,6 +68,12 @@ fn main() {
         .manage(cleanup_delete::LibraryDeleteState::default())
         .manage(cleanup_delete::TrashPurgeState::default())
         .setup(|app| {
+            #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-owner-handoff"))]
+            app.manage(cloud_owner_commands::CloudOwnerState::default());
+            #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app"))]
+            app.manage(cloud_sync_runtime::CloudSyncRuntime::default());
+            #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app"))]
+            app.manage(cloud_sync_scheduler::CloudScheduler::default());
             let opened=(||->Result<(),String>{
                 commands::initialize_install_data(app.handle())?;
                 #[cfg(windows)] decoder_provision::start_bootstrap(app.handle().clone());
@@ -100,6 +111,8 @@ fn main() {
             }
             let _=tray_queue::setup(app.handle());
             apple_auto::start(app.handle().clone());
+            #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app"))]
+            cloud_sync_commands::start(app.handle().clone());
             Ok(())
         })
 
@@ -159,9 +172,18 @@ fn main() {
             commands::usb_gallery,
             lan_interfaces::apple_auto_interfaces,
             apple_auto::apple_auto_status,
+            #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-owner-handoff",not(feature="experimental-cloud-sync-app")))] cloud_owner_commands::cloud_owner_begin,
+            #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app"))] cloud_sync_commands::cloud_sync_status,
+            #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app"))] cloud_sync_commands::cloud_sync_connect,
+            #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app"))] cloud_sync_commands::cloud_sync_action,
+            #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-owner-handoff",not(feature="experimental-cloud-sync-app")))] cloud_owner_commands::cloud_owner_status,
+            #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-owner-handoff",not(feature="experimental-cloud-sync-app")))] cloud_owner_commands::cloud_owner_cancel,
             apple_auto::apple_auto_enroll,
             apple_auto::apple_auto_set_enabled,
             apple_auto::apple_auto_sync_now,
+            apple_auto::apple_auto_pause,
+            apple_auto::apple_auto_resume,
+            apple_auto::apple_auto_cancel_pass,
             apple_auto::apple_auto_open_setup,
             usb_session::usb_scan_start,
             usb_session::usb_scan_poll,
@@ -178,7 +200,9 @@ fn main() {
             commands::get_browse_status,
             commands::refresh_folder_browse,
             commands::reindex_live_page,
+            embedded_date_commands::recover_embedded_dates_page,
             album_commands::list_local_albums,
+            album_commands::list_apple_face_crops,
             album_commands::list_apple_locations,
             album_commands::list_apple_media_subtypes,
             album_commands::list_apple_album_hierarchy,
@@ -197,6 +221,7 @@ fn main() {
             cleanup_delete::library_delete_prepare,
             cleanup_delete::library_delete_commit,
             cleanup_delete::cleanup_trash_list,
+            cleanup_delete::cleanup_trash_thumbnails,
             cleanup_delete::cleanup_restore,
         cleanup_delete::cleanup_purge_prepare,
         cleanup_delete::cleanup_purge_commit,
@@ -206,6 +231,9 @@ fn main() {
             commands::get_jobs_page,
             commands::archive_completed_jobs,
             commands::get_queue_summary,
+            commands::get_manual_queue_summary,
+            commands::get_manual_jobs_page,
+            commands::archive_completed_manual_jobs,
             commands::pause_queue,
             commands::cancel_queue,
             commands::resume_queue,

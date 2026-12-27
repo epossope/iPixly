@@ -12,9 +12,29 @@ use std::{
 
 #[path = "apple_albums.rs"]
 mod apple_albums;
-pub use apple_albums::{AppleAlbumTag,AppleFolderTag};
+pub use apple_albums::{AppleAlbumTag,AppleFolderTag,AppleAlbumRawValue,AppleAlbumSourceFields};
 #[path = "apple_collections.rs"]
 mod apple_collections;
+#[path = "apple_memory_probe.rs"]
+mod apple_memory_probe;
+#[path = "apple_graph_probe.rs"]
+mod apple_graph_probe;
+#[path = "apple_cloud_identity_probe.rs"]
+mod apple_cloud_identity_probe;
+#[cfg(feature="experimental-cloud-ingestion")]
+#[path="apple_cloud_identity_roster.rs"] mod apple_cloud_identity_roster;
+#[cfg(feature="experimental-cloud-ingestion")]
+pub use apple_cloud_identity_roster::{CloudCommitmentContext,CloudIdentityRoster};
+#[cfg(feature="experimental-cloud-ingestion")]
+pub(crate) use apple_cloud_identity_roster::{CloudIdentityRow,CloudSourceRole,CloudSourceDirectory,CloudArchiveHistory,CloudJobHistory,ScopedCloudReceipt,canonical_cloud_local_uuid,cloud_archive_history,cloud_archive_history_for_scope};
+#[path = "apple_cpl_readiness_probe.rs"]
+mod apple_cpl_readiness_probe;
+#[cfg(feature = "experimental-cpl-read-plan")]
+#[path = "apple_cpl_read_plan.rs"]
+pub mod apple_cpl_read_plan;
+#[cfg(feature = "experimental-apple-preview-only")]
+#[path = "apple_preview_only.rs"]
+pub mod apple_preview_only;
 pub use apple_collections::{AppleCollectionCapabilities,AppleLocation};
 #[path = "apple_smart_collections.rs"]
 mod apple_smart_collections;
@@ -74,7 +94,22 @@ pub struct PhotoIndex {
     smart_media: apple_smart_collections::SmartMedia,
     non_dcim_db_rows:usize,
     non_dcim_visible_rows:usize,
+    non_dcim_years:BTreeMap<Option<i32>,usize>,
+    non_dcim_classes:BTreeMap<Option<i32>,NonDcimClasses>,
+    other_source_detail:OtherSourceDetail,
+    cloud_hints:BTreeMap<i64,CloudHint>,
 }
+/// Fixed directory categories, never raw paths and never an inference about
+/// iCloud/local original availability. Sync/CPL are exact segment prefixes.
+#[derive(Debug,Clone,Copy,Default,PartialEq,Eq)]
+pub struct NonDcimClasses{pub sync:usize,pub cpl:usize,pub other:usize,pub unset:usize}
+/// Disjoint partition of the existing outside_other bucket; prefix only,
+/// never evidence that a directory contains downloadable originals.
+#[derive(Debug,Clone,Copy,Default,PartialEq,Eq)]
+pub struct OtherSourceDetail{pub missing_filename:usize,pub mutations:usize,pub thumbnails:usize,pub metadata:usize,pub other_photodata:usize,pub other_root:usize}
+/// Metadata hints only; presence is not proof of cloud-only/local bytes.
+#[derive(Debug,Clone,Copy,Default,PartialEq,Eq)]
+pub struct CloudHint{pub linked:Option<bool>,pub local_state:Option<i64>}
 #[derive(Debug,Clone,Copy,Default,PartialEq,Eq)]
 pub struct PhotoCounts{
     pub dcim_db_rows:usize,pub excluded_db_rows:usize,pub visible_db_rows:usize,pub visible_live_rows:usize,
@@ -86,6 +121,11 @@ pub struct PhotoCounts{
             visible_live_rows:self.assets.values().filter(|a|!a.excluded&&a.live_photo).count(),
             non_dcim_db_rows:self.non_dcim_db_rows,non_dcim_visible_rows:self.non_dcim_visible_rows}
     }
+    /// Aggregate UTC capture years only; no paths or IDs outside DCIM.
+    pub fn non_dcim_years(&self)->&BTreeMap<Option<i32>,usize>{&self.non_dcim_years}
+    pub fn non_dcim_classes(&self)->&BTreeMap<Option<i32>,NonDcimClasses>{&self.non_dcim_classes}
+    pub fn other_source_detail(&self)->OtherSourceDetail{self.other_source_detail}
+    pub fn cloud_hint(&self,id:i64)->CloudHint{self.cloud_hints.get(&id).copied().unwrap_or_default()}
     /// Known user album membership for a visible primary Apple DB asset only.
     /// None means schema unsupported, not "no albums".
     pub fn user_albums(&self, row_id: i64) -> Option<&[AppleAlbumTag]> {
@@ -94,6 +134,11 @@ pub struct PhotoCounts{
     /// Only preexisting, contact-confirmed Apple person groups; unsupported is None.
     pub fn collections(&self,row_id:i64)->Option<&[AppleCollectionTag]>{self.existing_collections.memberships(row_id)}
     pub fn has_user_album_metadata(&self)->bool{self.user_album_memberships.is_some()}
+    /// Native local source-only crop observations, never serialized to USB DTOs.
+    pub fn face_crop_observations(&self)->Option<Vec<(String,String,crate::apple_face_crop::AppleFaceCrop)>>{self.existing_collections.face_crops()}
+    /// Native-only source key observations for recognized current groups.
+    /// Missing entry is unknown; explicit None comes from known source schema.
+    pub fn person_key_observations(&self)->Option<Vec<(String,Option<String>)>>{self.existing_collections.person_keys()}
     pub fn collection_capabilities(&self)->AppleCollectionCapabilities{self.existing_collections.capabilities()}
     pub fn media_subtypes(&self,row_id:i64)->Option<&[AppleMediaSubtype]>{self.smart_media.subtypes(row_id)}
     pub fn media_subtype_capabilities(&self)->AppleMediaCapabilities{self.smart_media.capabilities()}
@@ -201,6 +246,24 @@ fn unix_seconds(value: Option<f64>) -> Option<i64> {
     (secs as i64).checked_add(APPLE_EPOCH)
 }
 pub fn read_photo_db(path: &Path) -> Result<PhotoIndex, MetadataError> {
+    read_photo_db_impl(path,false,#[cfg(feature="experimental-cloud-ingestion")] None).map(|v|v.0)
+}
+/// Explicit local probe on the same read-only coherent source snapshot.
+/// The aggregate is never a collection-visibility decision.
+pub fn read_photo_db_with_people_diagnostics(path:&Path)->Result<(PhotoIndex,Option<BTreeMap<String,u64>>),MetadataError>{
+    read_photo_db_impl(path,true,#[cfg(feature="experimental-cloud-ingestion")] None).map(|v|(v.0,v.1))
+}
+// Feature-off native adapter entry point. Caller must supply only a coherent
+// bounded scratch copy obtained from the exact current trusted iPhone session.
+#[cfg(feature="experimental-cloud-ingestion")]
+pub fn read_photo_db_with_cloud_roster(path:&Path,ctx:&CloudCommitmentContext)->Result<(PhotoIndex,CloudIdentityRoster),MetadataError>{
+    let v=read_photo_db_impl(path,false,Some(ctx))?;Ok((v.0,v.2.ok_or(MetadataError::UnsupportedSchema)?))
+}
+#[cfg(feature="experimental-cloud-ingestion")]
+type PhotoParseResult=(PhotoIndex,Option<BTreeMap<String,u64>>,Option<CloudIdentityRoster>);
+#[cfg(not(feature="experimental-cloud-ingestion"))]
+type PhotoParseResult=(PhotoIndex,Option<BTreeMap<String,u64>>);
+fn read_photo_db_impl(path:&Path,people_probe:bool,#[cfg(feature="experimental-cloud-ingestion")] cloud_context:Option<&CloudCommitmentContext>)->Result<PhotoParseResult,MetadataError>{
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     db.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; BEGIN;")?;
     let mut table = "ZASSET";
@@ -247,7 +310,11 @@ pub fn read_photo_db(path: &Path) -> Result<PhotoIndex, MetadataError> {
     } else {
         "0"
     };
-    let sql = format!("SELECT a.Z_PK,a.ZDIRECTORY,a.ZFILENAME,a.ZHIDDEN,a.ZTRASHEDSTATE,{}, {}, {}, {zone}, {burst}, {}
+    // Return only presence and raw bounded integer state; never select the
+    // actual Cloud GUID or infer iOS-local availability from a private field.
+    let cloud=if asset.contains("ZCLOUDASSETGUID"){"CASE WHEN a.ZCLOUDASSETGUID IS NULL THEN 0 WHEN typeof(a.ZCLOUDASSETGUID)='text' AND length(a.ZCLOUDASSETGUID) BETWEEN 1 AND 512 THEN 1 ELSE NULL END"}else{"NULL"};
+    let state=if asset.contains("ZCLOUDLOCALSTATE"){"CASE WHEN typeof(a.ZCLOUDLOCALSTATE)='integer' THEN a.ZCLOUDLOCALSTATE ELSE NULL END"}else{"NULL"};
+    let sql = format!("SELECT a.Z_PK,a.ZDIRECTORY,a.ZFILENAME,a.ZHIDDEN,a.ZTRASHEDSTATE,{}, {}, {}, {zone}, {burst}, {}, {cloud}, {state}
         FROM {table} a {join} WHERE a.ZDIRECTORY LIKE 'DCIM/%' AND a.ZFILENAME IS NOT NULL",
         a("ZDATECREATED"), a("ZFAVORITE"), a("ZKINDSUBTYPE"), a("ZUUID"));
     let mut stmt = db.prepare(&sql)?;
@@ -259,6 +326,31 @@ pub fn read_photo_db(path: &Path) -> Result<PhotoIndex, MetadataError> {
     let (all,visible):(i64,i64)=db.query_row(&count_sql,[],|r|Ok((r.get(0)?,r.get(1)?)))?;
     result.non_dcim_db_rows=usize::try_from(all).map_err(|_|MetadataError::UnsupportedSchema)?;
     result.non_dcim_visible_rows=usize::try_from(visible).map_err(|_|MetadataError::UnsupportedSchema)?;
+    // No extra source reads or filename enumeration. All year buckets come
+    // from the same coherent snapshot; unknown/invalid timestamps remain unknown.
+    let date_col=a("ZDATECREATED");
+    let year_sql=format!("SELECT CASE WHEN typeof({date_col}) IN ('integer','real') AND {date_col} BETWEEN -62000000000.0 AND 252000000000.0 THEN CAST(strftime('%Y',(CASE WHEN {date_col}<CAST({date_col} AS INTEGER) THEN CAST({date_col} AS INTEGER)-1 ELSE CAST({date_col} AS INTEGER) END)+978307200,'unixepoch') AS INTEGER) ELSE NULL END AS capture_year,CASE WHEN a.ZDIRECTORY IS NULL OR a.ZDIRECTORY='' THEN 0 WHEN lower(a.ZDIRECTORY)='photodata/sync' OR lower(a.ZDIRECTORY) LIKE 'photodata/sync/%' THEN 1 WHEN lower(a.ZDIRECTORY)='photodata/cplassets' OR lower(a.ZDIRECTORY) LIKE 'photodata/cplassets/%' THEN 2 ELSE 3 END AS source_class,COUNT(*) FROM {table} a WHERE ((a.ZDIRECTORY IS NULL OR a.ZDIRECTORY NOT LIKE 'DCIM/%') OR a.ZFILENAME IS NULL) AND COALESCE(a.ZHIDDEN,0)=0 AND COALESCE(a.ZTRASHEDSTATE,0)=0 AND ({burst})=0 GROUP BY capture_year,source_class");
+    let mut year_stmt=db.prepare(&year_sql)?;
+    let mut year_rows=year_stmt.query([])?;
+    while let Some(r)=year_rows.next()?{
+        let year:Option<i32>=r.get(0)?;let class:i64=r.get(1)?;let n:i64=r.get(2)?;
+        let n=usize::try_from(n).map_err(|_|MetadataError::UnsupportedSchema)?;
+        *result.non_dcim_years.entry(year).or_default()+=n;
+        let c=result.non_dcim_classes.entry(year).or_default();
+        match class{0=>c.unset+=n,1=>c.sync+=n,2=>c.cpl+=n,3=>c.other+=n,_=>return Err(MetadataError::UnsupportedSchema)}
+
+    }
+
+    // Same visible and outside filters as the main classification. Only the
+    // previously unclassified directory bucket is divided into fixed prefixes.
+    let other_sql=format!("SELECT CASE WHEN a.ZFILENAME IS NULL OR a.ZFILENAME='' THEN 0 WHEN lower(a.ZDIRECTORY)='photodata/mutations' OR lower(a.ZDIRECTORY) LIKE 'photodata/mutations/%' THEN 1 WHEN lower(a.ZDIRECTORY)='photodata/thumbnails' OR lower(a.ZDIRECTORY) LIKE 'photodata/thumbnails/%' THEN 2 WHEN lower(a.ZDIRECTORY)='photodata/metadata' OR lower(a.ZDIRECTORY) LIKE 'photodata/metadata/%' THEN 3 WHEN lower(a.ZDIRECTORY)='photodata' OR lower(a.ZDIRECTORY) LIKE 'photodata/%' THEN 4 ELSE 5 END AS category,COUNT(*) FROM {table} a WHERE ((a.ZDIRECTORY IS NULL OR a.ZDIRECTORY NOT LIKE 'DCIM/%') OR a.ZFILENAME IS NULL) AND COALESCE(a.ZHIDDEN,0)=0 AND COALESCE(a.ZTRASHEDSTATE,0)=0 AND ({burst})=0 AND a.ZDIRECTORY IS NOT NULL AND a.ZDIRECTORY<>'' AND NOT (lower(a.ZDIRECTORY)='photodata/sync' OR lower(a.ZDIRECTORY) LIKE 'photodata/sync/%' OR lower(a.ZDIRECTORY)='photodata/cplassets' OR lower(a.ZDIRECTORY) LIKE 'photodata/cplassets/%') GROUP BY category");
+    let mut detail_stmt=db.prepare(&other_sql)?;
+    let mut details=detail_stmt.query([])?;
+    while let Some(v)=details.next()?{
+        let n=usize::try_from(v.get::<_,i64>(1)?).map_err(|_|MetadataError::UnsupportedSchema)?;
+        let d=&mut result.other_source_detail;
+        match v.get::<_,i64>(0)?{0=>d.missing_filename=n,1=>d.mutations=n,2=>d.thumbnails=n,3=>d.metadata=n,4=>d.other_photodata=n,5=>d.other_root=n,_=>return Err(MetadataError::UnsupportedSchema)}
+    }
     while let Some(row) = rows.next()? {
         let id: i64 = row.get(0)?;
         let folder: String = row.get(1)?;
@@ -291,6 +383,9 @@ pub fn read_photo_db(path: &Path) -> Result<PhotoIndex, MetadataError> {
             live_photo,
             excluded: hidden || trashed || unpicked,
         };
+        if !entry.excluded{
+            result.cloud_hints.insert(id,CloudHint{linked:bit(row.get::<_,Option<i64>>(11)?),local_state:row.get::<_,Option<i64>>(12)?});
+        }
         if let Some(key) = stem(&path) {
             *result.stem_counts.entry(key.clone()).or_default() += 1;
             if entry.excluded {
@@ -309,12 +404,32 @@ pub fn read_photo_db(path: &Path) -> Result<PhotoIndex, MetadataError> {
     result.user_album_memberships = apple_albums::read_memberships(&db, &visible);
     result.existing_collections = apple_collections::read_existing(&db,table,&visible);
     result.smart_media = apple_smart_collections::read_smart_media(&db,table,&visible);
-    Ok(result)
+    let diagnostic=if people_probe{
+        let mut report=apple_collections::people_diagnostic(&db,&result.existing_collections).unwrap_or_else(||BTreeMap::from([("people.unavailable".into(),1)]));
+        report.extend(apple_memory_probe::memory_diagnostic(&db,table,&visible).unwrap_or_else(||BTreeMap::from([("memory.unavailable".into(),1)])));
+        report.extend(apple_memory_probe::memory_presentation_diagnostic(&db).unwrap_or_else(||BTreeMap::from([("memory.presentation.unavailable".into(),1)])));
+        report.extend(apple_graph_probe::social_graph_diagnostic(&db).unwrap_or_else(||BTreeMap::from([("social_graph.unavailable".into(),1)])));
+        report.extend(apple_cloud_identity_probe::cloud_identity_diagnostic(&db,table,&visible).unwrap_or_else(||BTreeMap::from([("cloud_identity.unavailable".into(),1)])));
+        report.extend(apple_cpl_readiness_probe::cpl_original_readiness(&db,table).unwrap_or_else(||BTreeMap::from([("cpl_readiness.unavailable".into(),1)])));
+        Some(report)
+    }else{None};
+    #[cfg(feature="experimental-cloud-ingestion")]
+    {let roster=match cloud_context{Some(ctx)=>Some(apple_cloud_identity_roster::read(&db,table,ctx).ok_or(MetadataError::UnsupportedSchema)?),None=>None};Ok((result,diagnostic,roster))}
+    #[cfg(not(feature="experimental-cloud-ingestion"))]
+    Ok((result,diagnostic))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature="experimental-cloud-ingestion")]
+    #[test]
+    fn coherent_cloud_roster_and_index_share_read_only_snapshot(){
+        let (dir,p)=fixture("ZASSET");let db=Connection::open(&p).unwrap();
+        db.execute_batch("ALTER TABLE ZASSET ADD COLUMN ZUUID VARCHAR;ALTER TABLE ZASSET ADD COLUMN ZCLOUDASSETGUID VARCHAR;ALTER TABLE ZASSET ADD COLUMN ZKIND INTEGER;UPDATE ZASSET SET ZUUID=printf('aaaaaaaa-aaaa-aaaa-aaaa-%012d',Z_PK),ZCLOUDASSETGUID=printf('bbbbbbbb-bbbb-bbbb-bbbb-%012d',Z_PK),ZKIND=0,ZVISIBILITYSTATE=COALESCE(ZVISIBILITYSTATE,0);").unwrap();drop(db);
+        let before=std::fs::read(&p).unwrap();let context=CloudCommitmentContext::new(&[1;32],[2;32],[3;32]).unwrap();
+        let (index,roster)=read_photo_db_with_cloud_roster(&p,&context).unwrap();assert_eq!(roster.len(),index.counts().dcim_db_rows);assert_eq!(roster.account(),[2;32]);assert_eq!(roster.zone(),[3;32]);assert_eq!(std::fs::read(&p).unwrap(),before);drop(dir);
+    }
     #[test]
     fn coherent_database_snapshot_reads_collection_subset_and_coordinates(){
         let (dir,p)=fixture("ZASSET");let db=Connection::open(&p).unwrap();
@@ -366,12 +481,61 @@ mod tests {
         let (_dir,p)=fixture("ZASSET");
         assert!(read_photo_db(&p).unwrap().user_albums(1).is_none());
         let db=Connection::open(&p).unwrap();
-        db.execute_batch("CREATE TABLE Z_PRIMARYKEY(Z_ENT INTEGER,Z_NAME TEXT); INSERT INTO Z_PRIMARYKEY VALUES(29,'Album'),(3,'Asset'); CREATE TABLE ZGENERICALBUM(Z_PK INTEGER,ZUUID TEXT,ZTITLE TEXT,ZKIND INTEGER,ZTRASHEDSTATE INTEGER); INSERT INTO ZGENERICALBUM VALUES(7,'12345678-1234-1234-1234-123456789012','Synthetic album',2,0); CREATE TABLE Z_29ASSETS(Z_29ALBUMS INTEGER,Z_3ASSETS INTEGER); INSERT INTO Z_29ASSETS VALUES(7,1),(7,2),(7,3),(7,4),(7,5);").unwrap();
+        db.execute_batch("CREATE TABLE Z_PRIMARYKEY(Z_ENT INTEGER,Z_NAME TEXT); INSERT INTO Z_PRIMARYKEY VALUES(29,'Album'),(3,'Asset'); CREATE TABLE ZGENERICALBUM(Z_PK INTEGER PRIMARY KEY,ZUUID TEXT,ZTITLE TEXT,ZKIND INTEGER,ZTRASHEDSTATE INTEGER,ZCUSTOMSORTKEY INTEGER,ZCUSTOMSORTASCENDING INTEGER,ZISPINNED INTEGER); INSERT INTO ZGENERICALBUM VALUES(7,'12345678-1234-1234-1234-123456789012','Synthetic album',2,0,1,NULL,0); CREATE TABLE Z_29ASSETS(Z_29ALBUMS INTEGER,Z_3ASSETS INTEGER); INSERT INTO Z_29ASSETS VALUES(7,1),(7,2),(7,3),(7,4),(7,5);").unwrap();
         drop(db);let before=std::fs::read(&p).unwrap();let index=read_photo_db(&p).unwrap();
         assert_eq!(index.user_albums(1).unwrap()[0].title,"Synthetic album");
+        assert_eq!(index.user_albums(1).unwrap()[0].source_fields,AppleAlbumSourceFields{
+            custom_sort_key:Some(AppleAlbumRawValue::Integer(1)), custom_sort_ascending:Some(AppleAlbumRawValue::Null), is_pinned:Some(AppleAlbumRawValue::Integer(0))
+        });
+        // Exercise the same verified-grant API used by USB/Wi-Fi publication,
+        // on a disposable catalog only. Snapshot bytes never change.
+        let cat=crate::catalog::Catalog::open(&_dir.path().join("catalog.db")).unwrap();
+        let device=cat.device("apple_usb","synthetic",None).unwrap();
+        let asset=cat.upsert_asset(device,"synthetic-original","photo",None,None,true,false,false).unwrap();
+        let sha="a".repeat(64);
+        cat.record_resource(asset,crate::catalog::ResourceKind::Original,"imported/test.jpg",42,&sha).unwrap();
+        cat.link_apple_user_albums("synthetic",&sha,42,index.user_albums(1).unwrap()).unwrap();
+        let album=cat.albums().unwrap()[0].id;
+        let values=cat.apple_album_source_fields(album).unwrap().into_iter().map(|v|(v.source_column,v.raw_value)).collect::<BTreeMap<_,_>>();
+        assert_eq!(values["ZCUSTOMSORTKEY"],Some(1));assert_eq!(values["ZCUSTOMSORTASCENDING"],None);assert_eq!(values["ZISPINNED"],Some(0));
         assert_eq!(index.user_albums(5).unwrap().len(),1);
         for row in [2,3,4]{assert!(index.user_albums(row).unwrap().is_empty());}
         assert_eq!(std::fs::read(&p).unwrap(),before);
+    }
+    #[test]
+    fn non_dcim_years_preserve_old_dates_unknown_and_privacy(){
+        let (_dir,p)=fixture("ZASSET");
+        let db=Connection::open(&p).unwrap();
+        db.execute_batch("INSERT INTO ZASSET VALUES (7,'PhotoData/CPLAssets','synthetic-a.jpg',0,0,442763200,0,0,NULL,NULL),(8,'Outside','synthetic-b.jpg',0,0,505920800,0,0,NULL,NULL),(9,'Outside','synthetic-c.jpg',0,0,569993000,0,0,NULL,NULL),(10,'Outside','synthetic-hidden.jpg',1,0,442763200,0,0,NULL,NULL),(11,'Outside','synthetic-unknown.jpg',0,0,NULL,0,0,NULL,NULL);").unwrap();
+        drop(db);
+        let index=read_photo_db(&p).unwrap();
+        assert_eq!(index.non_dcim_years().get(&Some(2015)),Some(&1));
+        assert_eq!(index.non_dcim_years().get(&Some(2017)),Some(&1));
+        assert_eq!(index.non_dcim_years().get(&Some(2019)),Some(&1));
+        assert_eq!(index.non_dcim_years().get(&None),Some(&1));
+        assert_eq!(index.non_dcim_years().values().sum::<usize>(),index.counts().non_dcim_visible_rows);
+    }
+    #[test]
+    fn aggregate_other_source_and_cloud_presence_do_not_expose_ids_or_assert_availability(){
+        let (_dir,p)=fixture("ZASSET");let db=Connection::open(&p).unwrap();
+        db.execute_batch("ALTER TABLE ZASSET ADD COLUMN ZCLOUDASSETGUID TEXT;ALTER TABLE ZASSET ADD COLUMN ZCLOUDLOCALSTATE INTEGER;
+            UPDATE ZASSET SET ZCLOUDASSETGUID='synthetic-guid',ZCLOUDLOCALSTATE=7 WHERE Z_PK=1;
+            INSERT INTO ZASSET(Z_PK,ZDIRECTORY,ZFILENAME,ZHIDDEN,ZTRASHEDSTATE) VALUES(7,'PhotoData/Mutations/sub','s.jpg',0,0),(8,'PhotoData/Thumbnails','s.jpg',0,0),(9,'PhotoData/Metadata','s.jpg',0,0),(10,'PhotoData/MutationsBackup','s.jpg',0,0),(11,'Other','s.jpg',0,0),(12,'DCIM/100APPLE',NULL,0,0),(13,'PhotoData/Mutations','hidden.jpg',1,0),(14,'PhotoData/CPLAssets','cloud.jpg',0,0);").unwrap();
+        drop(db);let index=read_photo_db(&p).unwrap();
+        assert_eq!(index.other_source_detail(),OtherSourceDetail{missing_filename:1,mutations:1,thumbnails:1,metadata:1,other_photodata:1,other_root:1});
+        assert_eq!(index.non_dcim_classes().values().map(|c|c.other).sum::<usize>(),6);
+        assert_eq!(index.cloud_hint(1),CloudHint{linked:Some(true),local_state:Some(7)});
+        assert_eq!(index.cloud_hint(7),CloudHint::default());
+        assert!(!format!("{:?}",index.cloud_hint(1)).contains("synthetic-guid"));
+    }
+    #[test]
+    fn outside_source_classes_match_exact_segments_and_sum_without_names(){
+        let (_dir,p)=fixture("ZASSET");let db=Connection::open(&p).unwrap();
+        db.execute_batch("INSERT INTO ZASSET VALUES (7,'PhotoData/Sync','synthetic.jpg',0,0,442763200,0,0,NULL,NULL),(8,'photodata/SYNC/sub','synthetic.jpg',0,0,442763200,0,0,NULL,NULL),(9,'PhotoData/CPLAssets/sub','synthetic.jpg',0,0,442763200,0,0,NULL,NULL),(10,'PhotoData/SyncBackup','synthetic.jpg',0,0,442763200,0,0,NULL,NULL),(11,NULL,'synthetic.jpg',0,0,442763200,0,0,NULL,NULL),(12,'','synthetic.jpg',0,0,442763200,0,0,NULL,NULL),(13,'PhotoData/Sync','hidden.jpg',1,0,442763200,0,0,NULL,NULL);").unwrap();
+        drop(db);let index=read_photo_db(&p).unwrap();
+        assert_eq!(index.non_dcim_classes()[&Some(2015)],NonDcimClasses{sync:2,cpl:1,other:1,unset:2});
+        assert_eq!(index.non_dcim_years()[&Some(2015)],6);
+        assert_eq!(index.counts().non_dcim_visible_rows,6);
     }
     #[test]
     fn counts_separate_visible_resources_from_excluded_and_external_rows(){

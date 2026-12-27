@@ -1,8 +1,10 @@
 //! One-frame, local-only software render using the pinned bundled libmpv.
 //! Decode in a dedicated short-lived executable process: a native assertion cannot abort the GUI.
 use super::*;
+#[path="native_heif.rs"] mod native_heif;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::time::Instant;
+#[path="video_orientation.rs"] mod video_orientation;
 const MAX_INPUT_PIXELS: i64 = 67_108_864;
 const MAX_READ: u64 = 64 * 1024 * 1024;
 const MAX_STILL: u64 = 32 * 1024 * 1024;
@@ -10,6 +12,8 @@ const MAX_SEEKS: u32 = 1024;
 const MAX_PNG: usize = 8 * 1024 * 1024;
 const MAX_FRAME_TIME: Duration = Duration::from_secs(4);
 static FRAME_SLOT: Mutex<()> = Mutex::new(());
+static HEIF_GRID_SLOT:Mutex<()>=Mutex::new(());
+static HEIF_VIEWER_SLOT:Mutex<()>=Mutex::new(());
 
 #[repr(C)]
 struct RenderParam {
@@ -333,6 +337,10 @@ impl SoftwareDecoder {
         }
         let deadline = deadline.min(Instant::now() + MAX_FRAME_TIME);
         let format = local_format(&mut file, rel)?;
+        // The pinned libmpv software renderer ignores QuickTime display matrices.
+        // Parse the held file; apply exactly one transform after software rendering.
+        let mov=matches!(extension(rel)?,"mov"|"mp4"|"m4v");
+        let orientation=if mov {video_orientation::mov_orientation(&mut file)?} else {video_orientation::Orientation::ID};
         let len = i64::try_from(file.metadata().ok()?.len()).ok()?;
         file.seek(SeekFrom::Start(0)).ok()?;
         let ctx = unsafe { (self.api.create)() };
@@ -395,6 +403,7 @@ impl SoftwareDecoder {
         ] {
             f.opt(k, v).ok()?;
         }
+        if mov{f.opt("video-rotate","no").ok()?;}
         check(unsafe { (self.api.initialize)(ctx) }).ok()?;
         let params = [
             RenderParam {
@@ -482,9 +491,10 @@ impl SoftwareDecoder {
                             rgb.extend_from_slice(&p[..3])
                         }
                     }
+                    let (rgb,out_w,out_h)=orientation.apply_rgb(rgb,ow,oh)?;
                     let mut png = Vec::new();
                     {
-                        let mut enc = png::Encoder::new(&mut png, ow as u32, oh as u32);
+                        let mut enc = png::Encoder::new(&mut png, out_w as u32, out_h as u32);
                         enc.set_color(png::ColorType::Rgb);
                         enc.set_depth(png::BitDepth::Eight);
                         let mut writer = enc.write_header().ok()?;
@@ -527,19 +537,26 @@ fn validate_output(data:Vec<u8>,size:u32)->Option<String>{
     Some(text)
 }
 fn bundle_for_exe(exe:&Path)->Option<PathBuf>{Some(exe.parent()?.join("native-decoder"))}
+fn heif_bundle_for_exe(exe:&Path)->Option<PathBuf>{Some(exe.parent()?.join("native-heif"))}
+pub(crate) fn primary_heif_available(rel:&str)->bool{
+    extension(rel).is_some_and(native_heif::supports)&&std::env::current_exe().ok().and_then(|p|p.canonicalize().ok()).and_then(|p|heif_bundle_for_exe(&p)).is_some_and(|p|native_heif::available(&p))
+}
 /// GUI-side broker has no libmpv API handles; only the worker loads the DLL.
 pub(crate) struct ThumbnailDecoder{exe:PathBuf}
 impl ThumbnailDecoder {
     pub(crate) fn new(bundle:&Path)->Option<Self>{
         let exe=std::env::current_exe().ok()?.canonicalize().ok()?;
         let fixed=bundle_for_exe(&exe)?;
-        if bundle.canonicalize().ok()!=fixed.canonicalize().ok()||!super::decoder_present(&fixed){return None}
+        let exact=bundle==fixed||bundle.canonicalize().ok().is_some_and(|p|fixed.canonicalize().ok()==Some(p));
+        let heif=heif_bundle_for_exe(&exe).is_some_and(|p|native_heif::available(&p));
+        if !exact||!super::decoder_present(&fixed)&&!heif{return None}
         Some(Self{exe})
     }
     pub(crate) fn frame_png(&self,file:File,rel:&str,size:u32,stop:Arc<AtomicBool>,deadline:Instant)->Option<String>{
         use std::{process::{Command,Stdio},os::windows::process::CommandExt,io::Read};
-        let _one=FRAME_SLOT.try_lock().ok()?;
         let ext=extension(rel)?;
+        let slot=if primary_heif_available(rel){if size==1600{&HEIF_VIEWER_SLOT}else{&HEIF_GRID_SLOT}}else{&FRAME_SLOT};
+        let _one=slot.try_lock().ok()?;
         if !matches!(size,256|1600)||stop.load(Ordering::Acquire)||Instant::now()>=deadline{return None}
         let deadline=deadline.min(Instant::now()+Duration::from_secs(6));
         let mut child=Command::new(&self.exe).arg("--thumbnail-worker").arg(ext).arg(size.to_string())
@@ -585,8 +602,17 @@ pub(crate) fn run_thumbnail_worker(args:&[std::ffi::OsString])->i32{
         let metadata=file.metadata().ok()?;
         if !metadata.is_file()||metadata.len()==0{return None}
         let exe=std::env::current_exe().ok()?.canonicalize().ok()?;
-        let decoder=SoftwareDecoder::new(&bundle_for_exe(&exe)?)?;
-        let frame=decoder.frame_png(file,&format!("selected.{ext}"),size,Arc::new(AtomicBool::new(false)),Instant::now()+MAX_FRAME_TIME)?;
+        let heif=heif_bundle_for_exe(&exe)?;
+        let frame=if native_heif::supports(ext)&&native_heif::available(&heif){
+            native_heif::frame_png(&heif,file,size)?
+        }else{
+            let rel=format!("selected.{ext}");
+            // libmpv may show the first coded tile of a derived HEIF grid.
+            // Only an exact direct, untransformed single item is permissible.
+            if !crate::archive_preview::software_still_safe(file.try_clone().ok()?,&rel){return None}
+            let decoder=SoftwareDecoder::new(&bundle_for_exe(&exe)?)?;
+            decoder.frame_png(file,&rel,size,Arc::new(AtomicBool::new(false)),Instant::now()+MAX_FRAME_TIME)?
+        };
         if frame.len()>MAX_WIRE{return None}
         let mut out=std::io::stdout().lock();
         out.write_all(frame.as_bytes()).ok()?;out.flush().ok()?;

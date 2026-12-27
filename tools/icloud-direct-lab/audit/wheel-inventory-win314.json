@@ -1,0 +1,917 @@
+[
+  {
+    "name": "blinker",
+    "version": "1.9.0",
+    "file": "blinker-1.9.0-py3-none-any.whl",
+    "sha256": "ba0efaa9080b619ff2f3459d1d500c57bddea4a6b424b60a91141db6fd2f08bc",
+    "bytes": 8458,
+    "url": "https://files.pythonhosted.org/packages/10/cb/f2ad4230dc2eb1a74edf38f1a38b9b52277f75bef262d8908e60d957e13c/blinker-1.9.0-py3-none-any.whl",
+    "license": null,
+    "license_classifiers": [
+      "License :: OSI Approved :: MIT License"
+    ],
+    "license_files": {
+      "blinker-1.9.0.dist-info/LICENSE.txt": "9eb73a1f38597a4aa17025d2ae1be3839624c795e985d4f0e9769ce29faca467"
+    },
+    "native": [],
+    "pth": [],
+    "entry_points": [],
+    "requires_dist": [],
+    "requires_python": ">=3.9",
+    "record_entries": 7
+  },
+  {
+    "name": "certifi",
+    "version": "2026.10.23",
+    "file": "certifi-2026.10.23-py3-none-any.whl",
+    "sha256": "e9b54de76e530bb6cf0ccd036787103acb58fd42ba930ea8bf948ddbaa2f61d1",
+    "bytes": 135082,
+    "url": "https://files.pythonhosted.org/packages/32/d1/a3652fe2c19134d0d15922177821d863cbd7e842d53a21bbe7e8e3a1b5ac/certifi-2026.10.23-py3-none-any.whl",
+    "license": "MPL-2.0",
+    "license_classifiers": [
+      "License :: OSI Approved :: Mozilla Public License 2.0 (MPL 2.0)"
+    ],
+    "license_files": {
+      "certifi-2026.10.23.dist-info/licenses/LICENSE": "e93716da6b9c0d5a4a1df60fe695b370f0695603d21f6f83f053e42cfc10caf7"
+    },
+    "native": [],
+    "pth": [],
+    "entry_points": [],
+    "requires_dist": [],
+    "requires_python": ">=3.7",
+    "record_entries": 11
+  },
+  {
+    "name": "cffi",
+    "version": "2.1.1",
+    "file": "cffi-2.1.1-cp314-cp314-win_amd64.whl",
+    "sha256": "3222ba5d678f80a030e6afbcc33dc1ae5cb45facabb61cee2c7016b8432fde48",
+    "bytes": 187949,
+    "url": "https://files.pythonhosted.org/packages/a7/06/1c3e01e3ba14c39f6d10bfbac52753b7e22259e38088e5cfe1d704918690/cffi-2.1.1-cp314-cp314-win_amd64.whl",
+    "license": "MIT-0",
+    "license_classifiers": [],
+    "license_files": {
+      "cffi-2.1.1.dist-info/licenses/LICENSE": "5ba24ddc57067f9249add644c3afc41a5d6dc37e23433ef759d95df370b0af63"
+    },
+    "native": [
+      "_cffi_backend.cp314-win_amd64.pyd"
+    ],
+    "pth": [],
+    "entry_points": [
+      "cffi-2.1.1.dist-info/entry_points.txt"
+    ],
+    "requires_dist": [
+      "pycparser; implementation_name != \"PyPy\""
+    ],
+    "requires_python": ">=3.10",
+    "record_entries": 30
+  },
+  {
+    "name": "charset-normalizer",
+    "version": "3.5.3",
+    "file": "charset_normalizer-3.5.3-cp314-cp314-win_amd64.whl",
+    "sha256": "b66a0e045cf859d7418f26a554509b65f21ebb6d90a95152460781939e8264f4",
+    "bytes": 218705,
+    "url": "https://files.pythonhosted.org/packages/a0/4e/0d31216be12c3146dd282b043957805d4dda8806cd7b99c90273d251f0f2/charset_normalizer-3.5.3-cp314-cp314-win_amd64.whl",
+    "license": "MIT",
+    "license_classifiers": [],
+    "license_files": {
+      "charset_normalizer-3.5.3.dist-info/licenses/LICENSE": "18577485d3704f1a479ded8e573c0976cfed315fd2fd17983fa988da4c2f70d1"
+    },
+    "native": [
+      "charset_normalizer/cd.cp314-win_amd64.pyd",
+      "charset_normalizer/md.cp314-win_amd64.pyd"
+    ],
+    "pth": [],
+    "entry_points": [
+      "charset_normalizer-3.5.3.dist-info/entry_points.txt"
+    ],
+    "requires_dist": [],
+    "requires_python": ">=3.7",
+    "record_entries": 20
+  },
+  {
+    "name": "click",
+    "version": "8.5.1",
+    "file": "click-8.5.1-py3-none-any.whl",
+    "sha256": "8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37",
+    "bytes": 126163,
+    "url": "https://files.pythonhosted.org/packages/31/7d/164b7ffc8624fe9efb4221bf9af485d5c1e41b9ae118045d2b6dc5457d8b/click-8.5.1-py3-none-any.whl",
+    "license": "BSD-3-Clause",
+    "license_classifiers": [],
+    "license_files": {
+      "click-8.5.1.dist-info/licenses/LICENSE.txt": "9a8ad106a394e853bfe21f42f4e72d592819a22805d991b5f3275029292b658d"
+    },
+    "native": [],
+    "pth": [],
+    "entry_points": [],
+    "requires_dist": [],
+    "requires_python": ">=3.10",
+    "record_entries": 21
+  },
+  {
+    "name": "colorama",
+    "version": "0.4.6",
+    "file": "colorama-0.4.6-py2.py3-none-any.whl",
+    "sha256": "4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6",
+    "bytes": 25335,
+    "url": "https://files.pythonhosted.org/packages/d1/d6/3965ed04c63042e047cb6a3e6ed1a63a35087b6a609aa3a15ed8ac56c221/colorama-0.4.6-py2.py3-none-any.whl",
+    "license": null,
+    "license_classifiers": [
+      "License :: OSI Approved :: BSD License"
+    ],
+    "license_files": {
+      "colorama-0.4.6.dist-info/licenses/LICENSE.txt": "cac35c02686e5d04a5a7140bfb3b36e73aed496656e891102e428886d7930318"
+    },
+    "native": [],
+    "pth": [],
+    "entry_points": [],
+    "requires_dist": [],
+    "requires_python": "!=3.0.*,!=3.1.*,!=3.2.*,!=3.3.*,!=3.4.*,!=3.5.*,!=3.6.*,>=2.7",
+    "record_entries": 16
+  },
+  {
+    "name": "cryptography",
+    "version": "51.0.1",
+    "file": "cryptography-51.0.1-cp311-abi3-win_amd64.whl",
+    "sha256": "4cff43c6fde29acf0466adca952a9be5832e08fc4486d2e2bc500578b15c4854",
+    "bytes": 3968981,
+    "url": "https://files.pythonhosted.org/packages/18/83/bf4889a36372945397435ab22b9129de03c8c3c6ae5f511fdb160e97797f/cryptography-51.0.1-cp311-abi3-win_amd64.whl",
+    "license": "Apache-2.0 OR BSD-3-Clause",
+    "license_classifiers": [],
+    "license_files": {
+      "cryptography-51.0.1.dist-info/licenses/LICENSE": "3e0c7c091a948b82533ba98fd7cbb40432d6f1a9acbf85f5922d2f99a93ae6bb",
+      "cryptography-51.0.1.dist-info/licenses/LICENSE.APACHE": "aac73b3148f6d1d7111dbca32099f68d26c644c6813ae1e4f05f6579aa2663fe",
+      "cryptography-51.0.1.dist-info/licenses/LICENSE.BSD": "602c4c7482de6479dd2e9793cda275e5e63d773dacd1eca689232ab7008fb4fb"
+    },
+    "native": [
+      "cryptography/hazmat/bindings/_rust.pyd"
+    ],
+    "pth": [],
+    "entry_points": [],
+    "requires_dist": [
+      "cffi>=2.0.0 ; platform_python_implementation != 'PyPy'",
+      "cffi>=2.1.1 ; python_full_version >= '3.15' and platform_python_implementation != 'PyPy'",
+      "typing-extensions>=4.13.2 ; python_full_version < '3.11'",
+      "bcrypt>=3.1.5 ; extra == 'ssh'"
+    ],
+    "requires_python": ">=3.9, !=3.9.0, !=3.9.1",
+    "record_entries": 120
+  },
+  {
+    "name": "fido2",
+    "version": "2.2.1",
+    "file": "fido2-2.2.1-py3-none-any.whl",
+    "sha256": "ed397da981b9ab133da6ead7309e41f924b566b749956129efe286fae097749f",
+    "bytes": 238354,
+    "url": "https://files.pythonhosted.org/packages/71/84/198d99c3312557ef6121cf78c38281efe9b3bc88cba0e2c05446f38a024d/fido2-2.2.1-py3-none-any.whl",
+    "license": "See packaged license files (not normalized SPDX)",
+    "license_classifiers": [
+      "License :: OSI Approved :: BSD License",
+      "License :: OSI Approved :: Apache Software License",
+      "License :: OSI Approved :: Mozilla Public License 2.0 (MPL 2.0)"
+    ],
+    "license_files": {
+      "fido2-2.2.1.dist-info/licenses/COPYING": "3f32bbc57de1cb9c191b1898d8e47f866f206604e08ff1b39a3ea7a2c98452de",
+      "fido2-2.2.1.dist-info/licenses/COPYING.APLv2": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "fido2-2.2.1.dist-info/licenses/COPYING.MPLv2": "fab3dd6bdab226f1c08630b1dd917e11fcb4ec5e1e020e2c16f83a0a13863e85"
+    },
+    "native": [],
+    "pth": [],
+    "entry_points": [],
+    "requires_dist": [
+      "cryptography (>=2.6,!=35,<52)",
+      "pyscard (>=1.9,<3) ; extra == \"pcsc\""
+    ],
+    "requires_python": ">=3.10, <4",
+    "record_entries": 47
+  },
+  {
+    "name": "Flask",
+    "version": "3.1.3",
+    "file": "flask-3.1.3-py3-none-any.whl",
+    "sha256": "f4bcbefc124291925f1a26446da31a5178f9483862233b23c0c96a20701f670c",
+    "bytes": 103424,
+    "url": "https://files.pythonhosted.org/packages/7f/9c/34f6962f9b9e9c71f6e5ed806e0d0ff03c9d1b0b2340088a0cf4bce09b18/flask-3.1.3-py3-none-any.whl",
+    "license": "BSD-3-Clause",
+    "license_classifiers": [],
+    "license_files": {
+      "flask-3.1.3.dist-info/licenses/LICENSE.txt": "489a8e1108509ed98a37bb983e11e0f7e1d31f0bd8f99a79c8448e7ff37d07ea"
+    },
+    "native": [],
+    "pth": [],
+    "entry_points": [
+      "flask-3.1.3.dist-info/entry_points.txt"
+    ],
+    "requires_dist": [
+      "blinker>=1.9.0",
+      "click>=8.1.3",
+      "importlib-metadata>=3.6.0; python_version < '3.10'",
+      "itsdangerous>=2.2.0",
+      "jinja2>=3.1.2",
+      "markupsafe>=2.1.1",
+      "werkzeug>=3.1.0",
+      "asgiref>=3.2 ; extra == \"async\"",
+      "python-dotenv ; extra == \"dotenv\""
+    ],
+    "requires_python": ">=3.9",
+    "record_entries": 30
+  },
+  {
+    "name": "icloudpd",
+    "version": "1.36.2",
+    "file": "icloudpd-1.36.2-py3-none-any.whl",
+    "sha256": "2aedf3bd1957fbfc4363339263f2a2502796f89ebda02772300b52a0fe894bc4",
+    "bytes": 266885,
+    "url": "https://github.com/icloud-photos-downloader/icloud_photos_downloader/releases/download/v1.36.2/icloudpd-1.36.2-py3-none-any.whl",
+    "license": "MIT",
+    "license_classifiers": [],
+    "license_files": {
+      "icloudpd-1.36.2.dist-info/licenses/LICENSE.md": "bb04f6adb55cf312f3f5fefc559bf332bc8fb2bd680e309041449c18644ae385"
+    },
+    "native": [],
+    "pth": [],
+    "entry_points": [
+      "icloudpd-1.36.2.dist-info/entry_points.txt"
+    ],
+    "requires_dist": [
+      "requests==2.34.2",
+      "schema==0.7.8",
+      "tqdm==4.70.1",
+      "piexif==1.1.3",
+      "urllib3==2.8.0",
+      "typing_extensions==4.16.0",
+      "Flask==3.1.3",
+      "waitress==3.0.2",
+      "tzlocal==5.4.5",
+      "pytz==2026.5",
+      "tzdata==2026.5",
+      "certifi==2026.10.23",
+      "keyring==25.7.0",
+      "keyrings-alt==5.0.2",
+      "srp==1.0.22",
+      "fido2==2.2.1"
+    ],
+    "requires_python": "<3.16,>=3.11",
+    "record_entries": 79
+  },
+  {
+    "name": "idna",
+    "version": "3.22",
+    "file": "idna-3.22-py3-none-any.whl",
+    "sha256": "31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4",
+    "bytes": 70668,
+    "url": "https://files.pythonhosted.org/packages/30/a7/caf58945e4b58d65a2e1600a58874c054186ed409c4ea39de423a0862dcb/idna-3.22-py3-none-any.whl",
+    "license": "BSD-3-Clause",
+    "license_classifiers": [],
+    "license_files": {
+      "idna-3.22.dist-info/licenses/LICENSE.md": "1a9a4f0e3d479a27240ddd59a9137a66ab4a0f9dfdc8ca6188cc0bfd85187f04"
+    },
+    "native": [],
+    "pth": [],
+    "entry_points": [
+      "idna-3.22.dist-info/entry_points.txt"
+    ],
+    "requires_dist": [
+      "ruff >= 0.16.0 ; extra == \"all\"",
+      "mypy >= 1.11.2 ; extra == \"all\"",
+      "ty >= 0.0.37 ; extra == \"all\"",
+      "pytest >= 8.3.2 ; extra == \"all\"",
+      "hypothesis >= 6.141.1 ; extra == \"all\"",
+      "coverage >= 7.10.0 ; extra == \"all\""
+    ],
+    "requires_python": ">=3.10",
+    "record_entries": 15
+  },
+  {
+    "name": "itsdangerous",
+    "version": "2.2.0",
+    "file": "itsdangerous-2.2.0-py3-none-any.whl",
+    "sha256": "c6242fc49e35958c8b15141343aa660db5fc54d4f13a1db01a3f5891b98700ef",
+    "bytes": 16234,
+    "url": "https://files.pythonhosted.org/packages/04/96/92447566d16df59b2a776c0fb82dbc4d9e07cd95062562af01e408583fc4/itsdangerous-2.2.0-py3-none-any.whl",
+    "license": null,
+    "license_classifiers": [
+      "License :: OSI Approved :: BSD License"
+    ],
+    "license_files": {
+      "itsdangerous-2.2.0.dist-info/LICENSE.txt": "63af09891b6be8ad1a4252ed43af0f4efba7fc948e228367bed7f3c5ae0b09d7"
+    },
+    "native": [],
+    "pth": [],
+    "entry_points": [],
+    "requires_dist": [],
+    "requires_python": ">=3.8",
+    "record_entries": 12
+  },
+  {
+    "name": "jaraco.classes",
+    "version": "3.4.0",
+    "file": "jaraco.classes-3.4.0-py3-none-any.whl",
+    "sha256": "f662826b6bed8cace05e7ff873ce0f9283b5c924470fe664fff1c2f00f581790",
+    "bytes": 6777,
+    "url": "https://files.pythonhosted.org/packages/7f/66/b15ce62552d84bbfcec9a4873ab79d993a1dd4edb922cbfccae192bd5b5f/jaraco.classes-3.4.0-py3-none-any.whl",
+    "license": null,
+    "license_classifiers": [
+      "License :: OSI Approved :: MIT License"
+    ],
+    "license_files": {
+      "jaraco.classes-3.4.0.dist-info/LICENSE": "86da0f01aeae46348a3c3d465195dc1ceccde79f79e87769a64b8da04b2a4741"
+    },
+    "native": [],
+    "pth": [],
+    "entry_points": [],
+    "requires_dist": [
+      "more-itertools",
+      "sphinx >=3.5 ; extra == 'docs'",
+      "jaraco.packaging >=9.3 ; extra == 'docs'",
+      "rst.linker >=1.9 ; extra == 'docs'",
+      "furo ; extra == 'docs'",
+      "sphinx-lint ; extra == 'docs'",
+      "jaraco.tidelift >=1.4 ; extra == 'docs'",
+      "pytest >=6 ; extra == 'testing'",
+      "pytest-checkdocs >=2.4 ; extra == 'testing'",
+      "pytest-cov ; extra == 'testing'",
+      "pytest-mypy ; extra == 'testing'",
+      "pytest-enabler >=2.2 ; extra == 'testing'",
+      "pytest-ruff >=0.2.1 ; extra == 'testing'"
+    ],
+    "requires_python": ">=3.8",
+    "record_entries": 9
+  },
+  {
+    "name": "jaraco.context",
+    "version": "6.1.2",
+    "file": "jaraco_context-6.1.2-py3-none-any.whl",
+    "sha256": "bf8150b79a2d5d91ae48629d8b427a8f7ba0e1097dd6202a9059f29a36379535",
+    "bytes": 7871,
+    "url": "https://files.pythonhosted.org/packages/f2/58/bc8954bda5fcda97bd7c19be11b85f91973d67a706ed4a3aec33e7de22db/jaraco_context-6.1.2-py3-none-any.whl",
+    "license": "MIT",
+    "license_classifiers": [],
+    "license_files": {
+      "jaraco_context-6.1.2.dist-info/licenses/LICENSE": "9755a18519666e5f0f4cae3daad3d7012bcae48a600b31237d75e9fe134e6683"
+    },
+    "native": [],
+    "pth": [],
+    "entry_points": [],
+    "requires_dist": [
+      "backports.tarfile; python_version < \"3.12\"",
+      "pytest!=8.1.*,>=6; extra == \"test\"",
+      "jaraco.test>=5.6.0; extra == \"test\"",
+      "portend; extra == \"test\"",
+      "sphinx>=3.5; extra == \"doc\"",
+      "jaraco.packaging>=9.3; extra == \"doc\"",
+      "rst.linker>=1.9; extra == \"doc\"",
+      "furo; extra == \"doc\"",
+      "sphinx-lint; extra == \"doc\"",
+      "jaraco.tidelift>=1.4; extra == \"doc\"",
+      "pytest-checkdocs>=2.14; extra == \"check\"",
+      "pytest-ruff>=0.2.1; sys_platform != \"cygwin\" and extra == \"check\"",
+      "pytest-cov; extra == \"cover\"",
+      "pytest-enabler>=3.4; extra == \"enabler\"",
+      "pytest-mypy>=1.0.1; platform_python_implementation != \"PyPy\" and extra == \"type\""
+    ],
+    "requires_python": ">=3.10",
+    "record_entries": 6
+  },
+  {
+    "name": "jaraco.functools",
+    "version": "4.6.0",
+    "file": "jaraco_functools-4.6.0-py3-none-any.whl",
+    "sha256": "99e3dc0060c5cbe8fcd1cdb36258e2a65ca40f1566b2033b12abb1bb44dd3c30",
+    "bytes": 11677,
+    "url": "https://files.pythonhosted.org/packages/02/36/ecc85bc96c273dc8a11273ed4782272975e6338d4a3e9228621175edf0e3/jaraco_functools-4.6.0-py3-none-any.whl",
+    "license": "MIT",
+    "license_classifiers": [],
+    "license_files": {
+      "jaraco_functools-4.6.0.dist-info/licenses/LICENSE": "9755a18519666e5f0f4cae3daad3d7012bcae48a600b31237d75e9fe134e6683"
+    },
+    "native": [],
+    "pth": [],
+    "entry_points": [],
+    "requires_dist": [
+      "more_itertools",
+      "pytest!=8.1.*,>=6; extra == \"test\"",
+      "jaraco.classes; extra == \"test\"",
+      "sphinx>=3.5; extra == \"doc\"",
+      "jaraco.packaging>=9.3; extra == \"doc\"",
+      "rst.linker>=1.9; extra == \"doc\"",
+      "furo; extra == \"doc\"",
+      "sphinx-lint; extra == \"doc\"",
+      "jaraco.tidelift>=1.4; extra == \"doc\"",
+      "pytest-checkdocs>=2.14; extra == \"check\"",
+      "pytest-ruff>=0.2.1; sys_platform != \"cygwin\" and extra == \"check\"",
+      "pytest-cov; extra == \"cover\"",
+      "pytest-enabler>=3.4; extra == \"enabler\"",
+      "pytest-mypy>=1.0.1; platform_python_implementation != \"PyPy\" and extra == \"type\""
+    ],
+    "requires_python": ">=3.10",
+    "record_entries": 9
+  },
+  {
+    "name": "Jinja2",
+    "version": "3.1.6",
+    "file": "jinja2-3.1.6-py3-none-any.whl",
+    "sha256": "85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67",
+    "bytes": 134899,
+    "url": "https://files.pythonhosted.org/packages/62/a1/3d680cbfd5f4b8f15abc1d571870c5fc3e594bb582bc3b64ea099db13e56/jinja2-3.1.6-py3-none-any.whl",
+    "license": null,
+    "license_classifiers": [
+      "License :: OSI Approved :: BSD License"
+    ],
+    "license_files": {
+      "jinja2-3.1.6.dist-info/licenses/LICENSE.txt": "3b49dcee4105eb37bac10faf1be260408fe85d252b8e9df2e0979fc1e094437b"
+    },
+    "native": [],
+    "pth": [],
+    "entry_points": [
+      "jinja2-3.1.6.dist-info/entry_points.txt"
+    ],
+    "requires_dist": [
+      "MarkupSafe>=2.0",
+      "Babel>=2.7 ; extra == \"i18n\""
+    ],
+    "requires_python": ">=3.7",
+    "record_entries": 30
+  },
+  {
+    "name": "keyring",
+    "version": "25.7.0",
+    "file": "keyring-25.7.0-py3-none-any.whl",
+    "sha256": "be4a0b195f149690c166e850609a477c532ddbfbaed96a404d4e43f8d5e2689f",
+    "bytes": 39160,
+    "url": "https://files.pythonhosted.org/packages/81/db/e655086b7f3a705df045bf0933bdd9c2f79bb3c97bfef1384598bb79a217/keyring-25.7.0-py3-none-any.whl",
+    "license": "MIT",
+    "license_classifiers": [],
+    "license_files": {
+      "keyring-25.7.0.dist-info/licenses/LICENSE": "5a57cb4db85e2a2dd88c290628908add57e3451449e0a9a71fdfb38776fd759d"
+    },
+    "native": [],
+    "pth": [],
+    "entry_points": [
+      "keyring-25.7.0.dist-info/entry_points.txt"
+    ],
+    "requires_dist": [
+      "pywin32-ctypes>=0.2.0; sys_platform == \"win32\"",
+      "SecretStorage>=3.2; sys_platform == \"linux\"",
+      "jeepney>=0.4.2; sys_platform == \"linux\"",
+      "importlib_metadata>=4.11.4; python_version < \"3.12\"",
+      "jaraco.classes",
+      "jaraco.functools",
+      "jaraco.context",
+      "pytest!=8.1.*,>=6; extra == \"test\"",
+      "pyfakefs; extra == \"test\"",
+      "sphinx>=3.5; extra == \"doc\"",
+      "jaraco.packaging>=9.3; extra == \"doc\"",
+      "rst.linker>=1.9; extra == \"doc\"",
+      "furo; extra == \"doc\"",
+      "sphinx-lint; extra == \"doc\"",
+      "jaraco.tidelift>=1.4; extra == \"doc\"",
+      "pytest-checkdocs>=2.4; extra == \"check\"",
+      "pytest-ruff>=0.2.1; sys_platform != \"cygwin\" and extra == \"check\"",
+      "pytest-cov; extra == \"cover\"",
+      "pytest-enabler>=3.4; extra == \"enabler\"",
+      "pytest-mypy>=1.0.1; extra == \"type\"",
+      "pygobject-stubs; extra == \"type\"",
+      "shtab; extra == \"type\"",
+      "types-pywin32; extra == \"type\"",
+      "shtab>=1.1.0; extra == \"completion\""
+    ],
+    "requires_python": ">=3.9",
+    "record_entries": 36
+  },
+  {
+    "name": "keyrings.alt",
+    "version": "5.0.2",
+    "file": "keyrings.alt-5.0.2-py3-none-any.whl",
+    "sha256": "6be74693192f3f37bbb752bfac9b86e6177076b17d2ac12a390f1d6abff8ac7c",
+    "bytes": 17930,
+    "url": "https://files.pythonhosted.org/packages/4a/0d/9c59313ab43d0858a9a665e80763bd830dc78d5f379afc3815e123c486c2/keyrings.alt-5.0.2-py3-none-any.whl",
+    "license": null,
+    "license_classifiers": [
+      "License :: OSI Approved :: MIT License"
+    ],
+    "license_files": {
+      "keyrings.alt-5.0.2.dist-info/LICENSE": "86da0f01aeae46348a3c3d465195dc1ceccde79f79e87769a64b8da04b2a4741"
+    },
+    "native": [],
+    "pth": [],
+    "entry_points": [
+      "keyrings.alt-5.0.2.dist-info/entry_points.txt"
+    ],
+    "requires_dist": [
+      "jaraco.classes",
+      "jaraco.context",
+      "sphinx >=3.5 ; extra == 'doc'",
+      "jaraco.packaging >=9.3 ; extra == 'doc'",
+      "rst.linker >=1.9 ; extra == 'doc'",
+      "furo ; extra == 'doc'",
+      "sphinx-lint ; extra == 'doc'",
+      "jaraco.tidelift >=1.4 ; extra == 'doc'",
+      "pytest !=8.1.*,>=6 ; extra == 'test'",
+      "pytest-checkdocs >=2.4 ; extra == 'test'",
+      "pytest-cov ; extra == 'test'",
+      "pytest-mypy ; extra == 'test'",
+      "pytest-enabler >=2.2 ; extra == 'test'",
+      "keyring >=20 ; extra == 'test'",
+      "pycryptodomex ; extra == 'test'",
+      "pycryptodome ; extra == 'test'",
+      "gdata ; (python_version == \"2.7\") and extra == 'test'",
+      "python-keyczar ; (python_version == \"2.7\") and extra == 'test'",
+      "pytest-ruff >=0.2.1 ; (sys_platform != \"cygwin\") and extra == 'test'"
+    ],
+    "requires_python": ">=3.8",
+    "record_entries": 16
+  },
+  {
+    "name": "MarkupSafe",
+    "version": "3.0.4",
+    "file": "markupsafe-3.0.4-cp314-cp314-win_amd64.whl",
+    "sha256": "c1bc67752d5f21013cfe430df4062441714eab79f65a6a05e01505957e9c35fe",
+    "bytes": 14501,
+    "url": "https://files.pythonhosted.org/packages/80/f0/5792ff768a410f93ee3f84fc19345295ffc352d2c936b424cb37e514714c/markupsafe-3.0.4-cp314-cp314-win_amd64.whl",
+    "license": "BSD-3-Clause",
+    "license_classifiers": [],
+    "license_files": {
+      "markupsafe-3.0.4.dist-info/licenses/LICENSE.txt": "4631ec0db5fd90a547e336817264c6798214338146f8ac94b4a57f96ee8c9ec4"
+    },
+    "native": [
+      "markupsafe/_speedups.cp314-win_amd64.pyd"
+    ],
+    "pth": [],
+    "entry_points": [],
+    "requires_dist": [],
+    "requires_python": ">=3.9",
+    "record_entries": 10
+  },
+  {
+    "name": "more-itertools",
+    "version": "11.2.1",
+    "file": "more_itertools-11.2.1-py3-none-any.whl",
+    "sha256": "35a7377edd1dd6608dcb2cdf534ded55ea32d49448875ad042cd3f879fb1ded0",
+    "bytes": 74405,
+    "url": "https://files.pythonhosted.org/packages/5d/57/3c4b1c6f2e0cc29ba023802458ea3d2a996f87085559e4a5f2192d549532/more_itertools-11.2.1-py3-none-any.whl",
+    "license": "MIT",
+    "license_classifiers": [],
+    "license_files": {
+      "more_itertools-11.2.1.dist-info/licenses/LICENSE": "09f1c8c9e941af3e584d59641ea9b87d83c0cb0fd007eb5ef391a7e2643c1a46"
+    },
+    "native": [],
+    "pth": [],
+    "entry_points": [],
+    "requires_dist": [],
+    "requires_python": ">=3.11",
+    "record_entries": 10
+  },
+  {
+    "name": "piexif",
+    "version": "1.1.3",
+    "file": "piexif-1.1.3-py2.py3-none-any.whl",
+    "sha256": "3bc435d171720150b81b15d27e05e54b8abbde7b4242cddd81ef160d283108b6",
+    "bytes": 20691,
+    "url": "https://files.pythonhosted.org/packages/2c/d8/6f63147dd73373d051c5eb049ecd841207f898f50a5a1d4378594178f6cf/piexif-1.1.3-py2.py3-none-any.whl",
+    "license": "MIT",
+    "license_classifiers": [
+      "License :: OSI Approved :: MIT License"
+    ],
+    "license_files": {
+      "piexif-1.1.3.dist-info/LICENSE.txt": "c9d2e27b56e1c47bb99ffac43d61077019dc54015d5e34d0e84411cce3d1bbde"
+    },
+    "native": [],
+    "pth": [],
+    "entry_points": [],
+    "requires_dist": [],
+    "requires_python": ">=2.7, !=3.0.*, !=3.1.*, !=3.2.*, !=3.3.*, !=3.4.*",
+    "record_entries": 15
+  },
+  {
+    "name": "pycparser",
+    "version": "3.12",
+    "file": "pycparser-3.12-py3-none-any.whl",
+    "sha256": "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e",
+    "bytes": 62600,
+    "url": "https://files.pythonhosted.org/packages/b6/ae/315bbeee126a769cbde43cf4908acb4b40408d8bf8bbf334dd7368d8dadf/pycparser-3.12-py3-none-any.whl",
+    "license": "BSD-3-Clause",
+    "license_classifiers": [],
+    "license_files": {
+      "pycparser-3.12.dist-info/licenses/LICENSE": "0a9e78156ae8b96caf1b4f11ac2df424b83de29736f9e757630548a6272fdf90"
+    },
+    "native": [],
+    "pth": [],
+    "entry_points": [],
+    "requires_dist": [],
+    "requires_python": ">=3.11",
+    "record_entries": 12
+  },
+  {
+    "name": "pytz",
+    "version": "2026.5",
+    "file": "pytz-2026.5-py2.py3-none-any.whl",
+    "sha256": "e658af3757f9e26a9d25dd2aff38335acd92bc9104f890a894b2c1ba28311b03",
+    "bytes": 506342,
+    "url": "https://files.pythonhosted.org/packages/4f/ef/c66110d46fb800dda0bf33164182dfadabe26a90e4476844d502a23dca8e/pytz-2026.5-py2.py3-none-any.whl",
+    "license": "MIT",
+    "license_classifiers": [
+      "License :: OSI Approved :: MIT License"
+    ],
+    "license_files": {
+      "pytz-2026.5.dist-info/LICENSE.txt": "be8b1a37ebe26c592a90f6c0eb33103a7f383ce2f4d7498c0af9a526990a07b8"
+    },
+    "native": [],
+    "pth": [],
+    "entry_points": [],
+    "requires_dist": [],
+    "requires_python": null,
+    "record_entries": 615
+  },
+  {
+    "name": "pywin32-ctypes",
+    "version": "0.2.3",
+    "file": "pywin32_ctypes-0.2.3-py3-none-any.whl",
+    "sha256": "8a1513379d709975552d202d942d9837758905c8d01eb82b8bcc30918929e7b8",
+    "bytes": 30756,
+    "url": "https://files.pythonhosted.org/packages/de/3d/8161f7711c017e01ac9f008dfddd9410dff3674334c233bde66e7ba65bbf/pywin32_ctypes-0.2.3-py3-none-any.whl",
+    "license": "BSD-3-Clause",
+    "license_classifiers": [],
+    "license_files": {
+      "pywin32_ctypes-0.2.3.dist-info/LICENSE.txt": "dfa83b3e2709adfcdb838d9ad55823ca674abb780e60563d9dd9544ccbf785e9"
+    },
+    "native": [],
+    "pth": [],
+    "entry_points": [],
+    "requires_dist": [],
+    "requires_python": ">=3.6",
+    "record_entries": 38
+  },
+  {
+    "name": "requests",
+    "version": "2.34.2",
+    "file": "requests-2.34.2-py3-none-any.whl",
+    "sha256": "2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0",
+    "bytes": 73075,
+    "url": "https://files.pythonhosted.org/packages/a0/f4/c67b0b3f1b9245e8d266f0f112c500d50e5b4e83cb6f3b71b6528104182a/requests-2.34.2-py3-none-any.whl",
+    "license": "Apache-2.0",
+    "license_classifiers": [
+      "License :: OSI Approved :: Apache Software License"
+    ],
+    "license_files": {
+      "requests-2.34.2.dist-info/licenses/LICENSE": "09e8a9bcec8067104652c168685ab0931e7868f9c8284b66f5ae6edae5f1130b",
+      "requests-2.34.2.dist-info/licenses/NOTICE": "f5110972dedad2b4e9d314518daf3b7d72d6e02e499acd802181de6f74571dcc"
+    },
+    "native": [],
+    "pth": [],
+    "entry_points": [],
+    "requires_dist": [
+      "charset_normalizer<4,>=2",
+      "idna<4,>=2.5",
+      "urllib3<3,>=1.26",
+      "certifi>=2023.5.7",
+      "PySocks!=1.5.7,>=1.5.6; extra == \"socks\"",
+      "chardet<8,>=3.0.2; extra == \"use-chardet-on-py3\""
+    ],
+    "requires_python": ">=3.10",
+    "record_entries": 25
+  },
+  {
+    "name": "schema",
+    "version": "0.7.8",
+    "file": "schema-0.7.8-py2.py3-none-any.whl",
+    "sha256": "00bd977fadc7d9521bf289850cd8a8aa5f4948f575476b8daaa5c1b57af2dce1",
+    "bytes": 19108,
+    "url": "https://files.pythonhosted.org/packages/c9/75/aad85817266ac5285c93391711d231ca63e9ae7d42cd3ca37549e24ebe52/schema-0.7.8-py2.py3-none-any.whl",
+    "license": "MIT",
+    "license_classifiers": [
+      "License :: OSI Approved :: MIT License"
+    ],
+    "license_files": {
+      "schema-0.7.8.dist-info/licenses/LICENSE-MIT": "f4360ca8f779e6a673cd2882f73419bc2c5f74184fd9db91d2e86a368cc04e0b"
+    },
+    "native": [],
+    "pth": [],
+    "entry_points": [],
+    "requires_dist": [
+      "contextlib2>=0.5.5; python_version < \"3.3\""
+    ],
+    "requires_python": null,
+    "record_entries": 6
+  },
+  {
+    "name": "six",
+    "version": "1.17.0",
+    "file": "six-1.17.0-py2.py3-none-any.whl",
+    "sha256": "4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274",
+    "bytes": 11050,
+    "url": "https://files.pythonhosted.org/packages/b7/ce/149a00dd41f10bc29e5921b496af8b574d8413afcd5e30dfa0ed46c2cc5e/six-1.17.0-py2.py3-none-any.whl",
+    "license": "MIT",
+    "license_classifiers": [
+      "License :: OSI Approved :: MIT License"
+    ],
+    "license_files": {
+      "six-1.17.0.dist-info/LICENSE": "4375ba20e2b9c6c4e7cad2940a628fd90e95cc3d50ee92aae755715d8ba1fbd0"
+    },
+    "native": [],
+    "pth": [],
+    "entry_points": [],
+    "requires_dist": [],
+    "requires_python": ">=2.7, !=3.0.*, !=3.1.*, !=3.2.*",
+    "record_entries": 5
+  },
+  {
+    "name": "srp",
+    "version": "1.0.22",
+    "file": "srp-1.0.22-py3-none-any.whl",
+    "sha256": "35aa8af053285a35683eb37182dcb2e46dbd85c7075d28e139f200d6bf16ea43",
+    "bytes": 25347,
+    "url": "https://files.pythonhosted.org/packages/89/75/5352c3ebd26e7d119042ae8de07354435a19c77fa2b44058fa97a1416783/srp-1.0.22-py3-none-any.whl",
+    "license": "MIT",
+    "license_classifiers": [
+      "License :: OSI Approved :: BSD License"
+    ],
+    "license_files": {
+      "srp-1.0.22.dist-info/LICENSE": "3717bd0aaf73e3ec56ee6b03a338cea487d5f8bc6e73108bc83a476ee4f84495"
+    },
+    "native": [],
+    "pth": [],
+    "entry_points": [],
+    "requires_dist": [
+      "six"
+    ],
+    "requires_python": null,
+    "record_entries": 11
+  },
+  {
+    "name": "tqdm",
+    "version": "4.70.1",
+    "file": "tqdm-4.70.1-py3-none-any.whl",
+    "sha256": "c293e525e6fef9c20e8728fd4612df02a0aa31bb5fe91ecd93e123b1b7bffa73",
+    "bytes": 80199,
+    "url": "https://files.pythonhosted.org/packages/a7/03/921a3d3c75785aca9ebfbfcabfbc3a1be12e2ab5265deb026d55a5a3f83e/tqdm-4.70.1-py3-none-any.whl",
+    "license": "MPL-2.0 AND MIT",
+    "license_classifiers": [],
+    "license_files": {
+      "tqdm-4.70.1.dist-info/licenses/LICENCE": "fcff87c3a47ce8028a8512aa182d4fcf0ad1c90544ee75cf9b343684cac194de"
+    },
+    "native": [],
+    "pth": [],
+    "entry_points": [
+      "tqdm-4.70.1.dist-info/entry_points.txt"
+    ],
+    "requires_dist": [
+      "colorama; platform_system == \"Windows\"",
+      "requests; extra == \"discord\"",
+      "envwrap; extra == \"discord\"",
+      "slack-sdk; extra == \"slack\"",
+      "envwrap; extra == \"slack\"",
+      "requests; extra == \"telegram\"",
+      "envwrap; extra == \"telegram\"",
+      "ipywidgets>=6; extra == \"notebook\""
+    ],
+    "requires_python": ">=3.8",
+    "record_entries": 38
+  },
+  {
+    "name": "typing_extensions",
+    "version": "4.16.0",
+    "file": "typing_extensions-4.16.0-py3-none-any.whl",
+    "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
+    "bytes": 45571,
+    "url": "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl",
+    "license": "PSF-2.0",
+    "license_classifiers": [],
+    "license_files": {
+      "typing_extensions-4.16.0.dist-info/licenses/LICENSE": "3b2f81fe21d181c499c59a256c8e1968455d6689d269aa85373bfb6af41da3bf"
+    },
+    "native": [],
+    "pth": [],
+    "entry_points": [],
+    "requires_dist": [],
+    "requires_python": ">=3.9",
+    "record_entries": 4
+  },
+  {
+    "name": "tzdata",
+    "version": "2026.5",
+    "file": "tzdata-2026.5-py2.py3-none-any.whl",
+    "sha256": "b683bd1b6659ddcd810ff02ad09ba821d4bf1065072805063eb35c49617905ac",
+    "bytes": 347996,
+    "url": "https://files.pythonhosted.org/packages/94/21/1e5995a1c920cce14e4bffae20c665ec10e7ed03ab25e006cd741092b718/tzdata-2026.5-py2.py3-none-any.whl",
+    "license": "Apache-2.0",
+    "license_classifiers": [],
+    "license_files": {
+      "tzdata-2026.5.dist-info/licenses/LICENSE": "df58f69ea88683035d720b5375bcef0cf5aeaa98a1d098d572e0992c378deb46",
+      "tzdata-2026.5.dist-info/licenses/licenses/LICENSE_APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    },
+    "native": [],
+    "pth": [],
+    "entry_points": [],
+    "requires_dist": [],
+    "requires_python": ">=2",
+    "record_entries": 632
+  },
+  {
+    "name": "tzlocal",
+    "version": "5.4.5",
+    "file": "tzlocal-5.4.5-py3-none-any.whl",
+    "sha256": "ecab534f6d65d9deb4c4ea52c121ab6dd5958e9b878e71dcb102578269752454",
+    "bytes": 18215,
+    "url": "https://files.pythonhosted.org/packages/7b/c1/9be4e1a8a30db8729a86628073910e56f85aaf8a659e053f376a2e6ea5a8/tzlocal-5.4.5-py3-none-any.whl",
+    "license": "MIT",
+    "license_classifiers": [],
+    "license_files": {
+      "tzlocal-5.4.5.dist-info/licenses/LICENSE.txt": "d99ab209aeb16aad2c25c90ffd83c1a981e290ffff76a420a2ab03e03f041b8c"
+    },
+    "native": [],
+    "pth": [],
+    "entry_points": [],
+    "requires_dist": [
+      "tzdata; platform_system == \"Windows\"",
+      "pytest>=4.3; extra == \"testing\"",
+      "pytest-mock>=3.3; extra == \"testing\"",
+      "pytest-cov; extra == \"testing\"",
+      "check_manifest; extra == \"testing\"",
+      "pyroma; extra == \"testing\"",
+      "ruff; extra == \"testing\"",
+      "zest.releaser; extra == \"devenv\""
+    ],
+    "requires_python": ">=3.10",
+    "record_entries": 10
+  },
+  {
+    "name": "urllib3",
+    "version": "2.8.0",
+    "file": "urllib3-2.8.0-py3-none-any.whl",
+    "sha256": "0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3",
+    "bytes": 135717,
+    "url": "https://files.pythonhosted.org/packages/92/9d/c4e665119135114480843e7ab388fa94d8480650450e6f8e26b70d323a4c/urllib3-2.8.0-py3-none-any.whl",
+    "license": "MIT",
+    "license_classifiers": [],
+    "license_files": {
+      "urllib3-2.8.0.dist-info/licenses/LICENSE.txt": "130e3a64d5fdd5d096a752694634a7d9df284469de86e5732100268041e3d686"
+    },
+    "native": [],
+    "pth": [],
+    "entry_points": [],
+    "requires_dist": [
+      "brotli>=1.2.0; (platform_python_implementation == 'CPython') and extra == 'brotli'",
+      "brotlicffi>=1.2.0.0; (platform_python_implementation != 'CPython') and extra == 'brotli'",
+      "h2<5,>=4; extra == 'h2'",
+      "pysocks!=1.5.7,<2.0,>=1.5.6; extra == 'socks'",
+      "backports-zstd>=1.0.0; (python_version < '3.14') and extra == 'zstd'"
+    ],
+    "requires_python": ">=3.10",
+    "record_entries": 41
+  },
+  {
+    "name": "waitress",
+    "version": "3.0.2",
+    "file": "waitress-3.0.2-py3-none-any.whl",
+    "sha256": "c56d67fd6e87c2ee598b76abdd4e96cfad1f24cacdea5078d382b1f9d7b5ed2e",
+    "bytes": 56232,
+    "url": "https://files.pythonhosted.org/packages/8d/57/a27182528c90ef38d82b636a11f606b0cbb0e17588ed205435f8affe3368/waitress-3.0.2-py3-none-any.whl",
+    "license": "ZPL 2.1",
+    "license_classifiers": [
+      "License :: OSI Approved :: Zope Public License"
+    ],
+    "license_files": {
+      "waitress-3.0.2.dist-info/LICENSE.txt": "3e671db11df687516cc1db5b3d65e4aa383eaca3c20cea3faf53a0f7335d0a3c"
+    },
+    "native": [],
+    "pth": [],
+    "entry_points": [
+      "waitress-3.0.2.dist-info/entry_points.txt"
+    ],
+    "requires_dist": [
+      "Sphinx >=1.8.1 ; extra == 'docs'",
+      "docutils ; extra == 'docs'",
+      "pylons-sphinx-themes >=1.0.9 ; extra == 'docs'",
+      "pytest ; extra == 'testing'",
+      "pytest-cov ; extra == 'testing'",
+      "coverage >=7.6.0 ; extra == 'testing'"
+    ],
+    "requires_python": ">=3.9.0",
+    "record_entries": 21
+  },
+  {
+    "name": "Werkzeug",
+    "version": "3.1.9",
+    "file": "werkzeug-3.1.9-py3-none-any.whl",
+    "sha256": "6392e50c78460ba618e5b21f08a71f59c99ce99cdc6cf6e3dd7e6ccca8754fab",
+    "bytes": 228700,
+    "url": "https://files.pythonhosted.org/packages/a1/38/df03f564f43cec2684823f3cccae1a652ee7face1cbaa76fb223096e64d7/werkzeug-3.1.9-py3-none-any.whl",
+    "license": "BSD-3-Clause",
+    "license_classifiers": [],
+    "license_files": {
+      "werkzeug/debug/shared/ICON_LICENSE.md": "0e103a6358149792707e0d0d14df518f8556213b7cb54c7422f7467f4bb1f7eb",
+      "werkzeug-3.1.9.dist-info/licenses/LICENSE.txt": "3b49dcee4105eb37bac10faf1be260408fe85d252b8e9df2e0979fc1e094437b"
+    },
+    "native": [],
+    "pth": [],
+    "entry_points": [],
+    "requires_dist": [
+      "markupsafe>=2.1.1",
+      "watchdog>=2.3 ; extra == \"watchdog\""
+    ],
+    "requires_python": ">=3.9",
+    "record_entries": 62
+  }
+]

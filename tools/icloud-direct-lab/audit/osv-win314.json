@@ -1,0 +1,291 @@
+{
+  "source": "https://api.osv.dev/v1/querybatch",
+  "query": {
+    "queries": [
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "icloudpd"
+        },
+        "version": "1.36.2"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "certifi"
+        },
+        "version": "2026.10.23"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "fido2"
+        },
+        "version": "2.2.1"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "flask"
+        },
+        "version": "3.1.3"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "keyring"
+        },
+        "version": "25.7.0"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "keyrings-alt"
+        },
+        "version": "5.0.2"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "piexif"
+        },
+        "version": "1.1.3"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "pytz"
+        },
+        "version": "2026.5"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "requests"
+        },
+        "version": "2.34.2"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "urllib3"
+        },
+        "version": "2.8.0"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "schema"
+        },
+        "version": "0.7.8"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "srp"
+        },
+        "version": "1.0.22"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "tqdm"
+        },
+        "version": "4.70.1"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "typing-extensions"
+        },
+        "version": "4.16.0"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "tzdata"
+        },
+        "version": "2026.5"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "tzlocal"
+        },
+        "version": "5.4.5"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "waitress"
+        },
+        "version": "3.0.2"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "charset-normalizer"
+        },
+        "version": "3.5.3"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "cryptography"
+        },
+        "version": "51.0.1"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "idna"
+        },
+        "version": "3.22"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "blinker"
+        },
+        "version": "1.9.0"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "cffi"
+        },
+        "version": "2.1.1"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "click"
+        },
+        "version": "8.5.1"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "itsdangerous"
+        },
+        "version": "2.2.0"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "jinja2"
+        },
+        "version": "3.1.6"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "markupsafe"
+        },
+        "version": "3.0.4"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "pywin32-ctypes"
+        },
+        "version": "0.2.3"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "werkzeug"
+        },
+        "version": "3.1.9"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "colorama"
+        },
+        "version": "0.4.6"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "jaraco-classes"
+        },
+        "version": "3.4.0"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "jaraco-context"
+        },
+        "version": "6.1.2"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "jaraco-functools"
+        },
+        "version": "4.6.0"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "more-itertools"
+        },
+        "version": "11.2.1"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "pycparser"
+        },
+        "version": "3.12"
+      },
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "six"
+        },
+        "version": "1.17.0"
+      }
+    ]
+  },
+  "result": {
+    "results": [
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {}
+    ]
+  }
+}

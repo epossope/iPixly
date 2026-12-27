@@ -974,4 +974,4 @@ mod tests {
 }
 
 #[path="native_thumbnail.rs"] mod native_thumbnail;
-pub(crate) use native_thumbnail::{ThumbnailDecoder, supports as thumbnail_supports, run_thumbnail_worker};
+pub(crate) use native_thumbnail::{ThumbnailDecoder, supports as thumbnail_supports, run_thumbnail_worker, primary_heif_available};

@@ -68163,3 +68163,7 @@ SOFTWARE.
 
 
 Optional libmpv v0.42.0 is not shipped in this public installer. Separate upstream release: https://github.com/mpv-player/mpv/releases/tag/v0.42.0 . It is provided under its own license and not under iPixly's MIT terms.
+
+DNG embedded-preview format interpretation
+This product includes DNG technology under license by Adobe.
+Adobe DNG specification 1.7.1.0: https://helpx.adobe.com/camera-raw/digital-negative.html

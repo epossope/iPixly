@@ -23,7 +23,8 @@ case 'usb_scan_cancel':return;
 case 'usb_scan_poll':return {phase:'done',metadata_available:true,files:[],media:{},next_offset:0,loaded:0,error:null,counts:{loaded_resources:0,loaded_photos:0,loaded_videos:0,loaded_live_candidates:0,loaded_items:0,scanned_candidates:0,excluded_or_unknown:1,visible_db_rows:1,visible_db_missing:1,excluded_db_rows:0,non_dcim_visible_rows:0}};
 case 'pick_folder':return 'F:/synthetic-archive-new';
 case 'set_archive':return {archive:args.path,metadata_path:'F:/synthetic-meta',install_path:String.fromCharCode(92,92,63,92)+'F:'+String.fromCharCode(92)+'synthetic-install',free_bytes:1e9,room:1e9,paused:false};
-case 'get_queue_summary':return {total:0,discovered:0,queued:0,copying:0,verifying:0,done:0,paused:0,error:0,source_unavailable:0,verified_bytes:0,known_total_bytes:0,unknown_sizes:0};
+case 'get_manual_queue_summary':
+ case 'get_queue_summary':return {total:0,discovered:0,queued:0,copying:0,verifying:0,done:0,paused:0,error:0,source_unavailable:0,verified_bytes:0,known_total_bytes:0,unknown_sizes:0};
 case 'get_import_status':return {total:0,done:0,imported:0,duplicates:0,failed:0,paused:false,running:false,errors:[]};
 case 'archive_thumbnails':{
  for(const row of args.entries)window.__mock.thumbnailAttempts[row.rel_path]=(window.__mock.thumbnailAttempts[row.rel_path]??0)+1;

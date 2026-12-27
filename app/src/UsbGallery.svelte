@@ -32,16 +32,29 @@
     let pollTimer:ReturnType<typeof setTimeout>|undefined,thumbTimer:ReturnType<typeof setTimeout>|undefined;
     let scanStartedAt=0;
     let thumbs:Record<string,string|null>={},wanted:string[]=[],thumbBusy=false;
-    const cache=new Map<string,string|null>();const CACHE_LIMIT=192;
+    const cache=new Map<string,string|null>();const retries=new Map<string,{attempts:number;due:number}>();const CACHE_LIMIT=192;
     let viewerId='',viewerRequest='',viewerImage:string|null=null,viewerVideo:string|null=null,viewerPoster:string|null=null,viewerFallback:string|null=null;
     let viewerBusy=false,viewerQuality='',viewerMessage='',viewerCompanion:string|null=null,playingLive=false;
     let previewGeneration=0;
     let rescanConfirm=false,deleteDialog=false,deleteBusy=false,deleteMessage="",deleteState="",deleteTicket=0;
     type DeleteCapability={state:string;driver_delete:boolean|null;message:string};
     const video=(f:UsbFile)=>/\.(mov|mp4|m4v|avi|webm)$/i.test(f.name);
-    function matches(f:UsbFile,filter:string){const m=metaMap.get(f.path);return filter==='all'||(filter==='photo'?!video(f):filter==='video'?video(f):filter==='favorite'?m?.favorite===true:m?.live_photo===true)}
+    // A reciprocal unindexed MOV is a resource candidate, not a second
+    // Apple logical object. Embedded UUID verification remains backend-only.
+    function candidateMotion(f:UsbFile){
+        const m=metaMap.get(f.path),still=m?.companion?fileMap.get(m.companion):undefined;
+        const mate=still?metaMap.get(still.path):undefined;
+        return m?.primary===false&&m.live_photo===true&&/\.mov$/i.test(f.name)&&!!still&&!video(still)&&mate?.primary===true&&mate.live_photo===true&&mate.companion===f.path;
+    }
+    function matches(f:UsbFile,filter:string){
+        if(filter==='files')return true;
+        if(candidateMotion(f))return false;
+        const m=metaMap.get(f.path),live=m?.primary!==false&&m?.live_photo===true&&!video(f);
+        return filter==='all'||(filter==='photo'?!video(f):filter==='video'?video(f):filter==='favorite'?m?.favorite===true:live);
+    }
     function day(f:UsbFile){const m=metaMap.get(f.path);return (m?.local_iso??(m?.captured!=null?new Date(m.captured*1000).toISOString():f.iso)).slice(0,10)}
-    function toTiles(list:UsbFile[]):PhotoTile[]{return list.map(f=>({id:f.path,name:f.name,day:day(f),kind:video(f)?'video':'photo',live:metaMap.get(f.path)?.live_photo,favorite:metaMap.get(f.path)?.favorite===true,size:f.size,label:video(f)?'Видео':'Фото'}))}
+    function toTiles(list:UsbFile[]):PhotoTile[]{return list.map(f=>({id:f.path,name:f.name,day:day(f),kind:video(f)?'video':'photo',live:metaMap.get(f.path)?.primary!==false&&metaMap.get(f.path)?.live_photo===true&&!video(f),favorite:metaMap.get(f.path)?.favorite===true,size:f.size,label:video(f)?'Видео':'Фото'}))}
+    $: logicalCount=files.filter(f=>matches(f,'all')).length;
     $: filtered=files.filter(f=>matches(f,filter));
     $: tiles=toTiles(filtered);
     $: scanning=phase==='metadata'||phase==='scanning'||(phase==='done'&&offset<loaded);
@@ -56,8 +69,8 @@
         if(old)void invoke('usb_scan_cancel',{token:old}).catch(()=>{});
     }
     function reset(){
-        files=[];fileMap.clear();metaMap.clear();offset=0;loaded=0;metadata=null;selected=new Set();allMode=false;selectMode=false;filter='all';
-        cache.clear();thumbs={};wanted=[];error='';queuedCount=0;preparedCount=0;importTotal=0;counts=null;collectionCapabilities=null;showScanDetails=false;
+        files=[];fileMap.clear();metaMap.clear();offset=0;loaded=0;metadata=null;selected=new Set();allMode=false;selectMode=false;filter='all';includeLiveVideos=true;
+        cache.clear();retries.clear();thumbs={};wanted=[];error='';queuedCount=0;preparedCount=0;importTotal=0;counts=null;collectionCapabilities=null;showScanDetails=false;
     }
     function reconcile(list:string[]){
         if(disposed||importing)return;
@@ -98,7 +111,7 @@
                 for(const f of r.files)fileMap.set(f.path,f);
                 for(const [p,m] of Object.entries(r.media))metaMap.set(p,m);
                 files=Array.from(fileMap.values()).sort((a,b)=>(metaMap.get(b.path)?.captured??b.modified/1e9)-(metaMap.get(a.path)?.captured??a.modified/1e9)||a.path.localeCompare(b.path));
-                if(allMode)selected=new Set([...selected,...r.files.filter(f=>matches(f,filter)).map(f=>f.path)]);
+                if(allMode)selected=new Set([...selected,...files.filter(f=>matches(f,filter)).map(f=>f.path)]);
             }
             if(r.error)error=r.error;
             else if(phase==='cancelled')error='Сканирование остановлено. Список сохранён; для продолжения пересканируйте iPhone.';
@@ -111,19 +124,31 @@
     function toggle(id:string){if(importing)return;allMode=false;const next=new Set(selected);if(next.has(id))next.delete(id);else next.add(id);selected=next}
     function selectAll(){selectMode=true;selected=new Set([...selected,...filtered.map(f=>f.path)]);allMode=!allLoaded&&scanning}
     function clear(){selected=new Set();allMode=false;selectMode=false}
-    function addLiveCompanions(){if(importing)return;const next=new Set(selected);for(const id of selected){const mate=metaMap.get(id)?.companion;if(mate&&fileMap.has(mate))next.add(mate)}selected=next;allMode=false}
+    let includeLiveVideos=true;
+    function expandedSelection(ids:string[],include:boolean){
+        const next=new Set(ids);
+        if(include)for(const id of ids){const m=metaMap.get(id),mate=m?.companion?fileMap.get(m.companion):undefined;if(m?.primary===true&&mate&&candidateMotion(mate))next.add(mate.path)}
+        return [...next];
+    }
+    $: selectedFiles=files.length?expandedSelection([...selected],includeLiveVideos):[...selected];
+    $: fileCount=selectedFiles.length;
     function range(ids:string[]){wanted=ids.slice(0,160);clearTimeout(thumbTimer);if(active)thumbTimer=setTimeout(()=>void pumpThumbs(),50)}
     async function pumpThumbs(){
         if(thumbBusy||disposed||!active||!token||phase==='cancelled'||!(metadata===true||raw))return;
         const gen=generation,chosen=device;
-        const ids=wanted.filter(id=>!cache.has(id)).slice(0,8);
-        if(!ids.length)return;
+        const now=performance.now();
+        const ids=wanted.filter(id=>!cache.has(id)&&(retries.get(id)?.due??0)<=now).slice(0,8);
+        if(!ids.length){
+            const due=wanted.filter(id=>!cache.has(id)).map(id=>retries.get(id)?.due??now);
+            if(due.length){clearTimeout(thumbTimer);thumbTimer=setTimeout(()=>void pumpThumbs(),Math.max(50,Math.min(...due)-now))}
+            return;
+        }
         thumbBusy=true;
         try{
-            const images=await invoke<(string|null)[]>('usb_thumbnails',{device:chosen,paths:ids});
+            const images=await invoke<(string|null)[]>('usb_thumbnails',{device:chosen,token,paths:ids});
             if(disposed||gen!==generation)return;
-            for(let i=0;i<ids.length;i++)cache.set(ids[i],images[i]??null);
-        }catch{if(gen===generation&&!disposed)for(const id of ids)cache.set(id,null)}
+            for(let i=0;i<ids.length;i++)rememberThumb(ids[i],images[i]??null);
+        }catch{if(gen===generation&&!disposed)for(const id of ids)rememberThumb(id,null,true)}
         finally{
             thumbBusy=false;
             if(!disposed&&gen===generation){
@@ -136,11 +161,16 @@
             if(!disposed&&active){clearTimeout(thumbTimer);thumbTimer=setTimeout(()=>void pumpThumbs(),40)}
         }
     }
+    function rememberThumb(id:string,value:string|null,transport=false){
+        if(value){cache.set(id,value);retries.delete(id);return}
+        const attempts=(retries.get(id)?.attempts??0)+1;
+        if(attempts>=(transport?3:2)){cache.set(id,null);retries.delete(id);return}
+        retries.set(id,{attempts,due:performance.now()+750*attempts});
+        while(retries.size>CACHE_LIMIT){const old=retries.keys().next().value;if(!old)break;retries.delete(old)}
+    }
     $: if(active&&mayPreview&&wanted.length){void pumpThumbs()}
     $: if(!active){closeViewer();closeDelete();rescanConfirm=false;clearTimeout(thumbTimer)}
-    function retryAfterDecoder(){for(const [id,value] of cache){if(value===null)cache.delete(id)}thumbs=Object.fromEntries(cache);if(active)void pumpThumbs();}
-    $: if(decoderBootstrap==='ready')retryAfterDecoder();
-    function brokenThumb(id:string){cache.set(id,null);thumbs=Object.fromEntries(cache)}
+    function brokenThumb(id:string){cache.set(id,null);retries.delete(id);thumbs=Object.fromEntries(cache)}
     function requestId(){return typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(16)),(b,i)=>([4,6,8,10].includes(i)?'-':'')+(i===6?((b&15)|64):i===8?((b&63)|128):b).toString(16).padStart(2,'0')).join('')}
     let viewerCompatTried=false,autoLivePending=false;
     function closeRequest(){const old=viewerRequest;viewerRequest='';previewGeneration++;if(old)void invoke('usb_preview_close',{request:old}).catch(()=>{})}
@@ -224,7 +254,6 @@
             finally{
             if(pgen===previewGeneration){
                 viewerBusy=false;
-                if(autoLivePending&&path===viewerId){autoLivePending=false;if(autoplayLive&&viewerCompanion&&!playingLive&&gen===generation)void toggleLive()}
             }
         }
             if(pgen!==previewGeneration)return;
@@ -254,7 +283,7 @@
     }
     function contextActions(id:string){
         return [{id:'open',label:'Открыть'}, {id:'select',label:selected.has(id)?'Снять выбор':'Выбрать'},
-            {id:'import',label:'Импортировать этот файл',disabled:!archiveReady||phase==='cancelled'}];
+            {id:'import',label:filter==='files'?'Импортировать файл':'Импортировать объект',disabled:!archiveReady||phase==='cancelled'}];
     }
     function contextAction({id,action}:{id:string;action:string}){
         if(importing||!active||!fileMap.has(id))return;
@@ -264,7 +293,7 @@
     }
     async function enqueue(only?:string[]){
         if(!(only?.length??selected.size)||importing||!archiveReady||phase==='cancelled'||(!only&&allMode&&scanning))return;
-        const chosen=device,gen=generation,paths=only??[...selected],request=requestId();
+        const chosen=device,gen=generation,paths=expandedSelection(only??[...selected],includeLiveVideos&&(!only||filter!=='files')),request=requestId();
         if(paths.length>100000){error='Выберите не более 100 000 найденных файлов за один импорт.';return}
         importing=true;dispatch('busy',true);queuedCount=0;preparedCount=0;importTotal=paths.length;error='';
         dispatch('preparing',{active:true,total:importTotal,prepared:preparedCount,committed:queuedCount});
@@ -292,16 +321,16 @@
         }finally{if(unlisten)void Promise.resolve(unlisten()).catch(()=>{});importing=false;dispatch('busy',false);dispatch('preparing',{active:false,total:importTotal,prepared:preparedCount,committed:queuedCount});reconcile(devices)}
     }
     function keydown(e:KeyboardEvent){if(active&&e.key==='Escape'){if(deleteDialog){e.preventDefault();closeDelete()}else if(rescanConfirm){e.preventDefault();rescanConfirm=false}}}
-    onDestroy(()=>{disposed=true;stopScan();cache.clear();thumbs={}})
+    onDestroy(()=>{disposed=true;stopScan();cache.clear();retries.clear();thumbs={}})
 </script>
 <svelte:window on:keydown={keydown}/>
 <div class="usb-gallery">
     <header class="gallery-head">
-        <div class="usb-title"><span class:online={!!device} class="status-dot" title={device?'iPhone подключён по USB':'iPhone не подключён'}></span><h1>Фото с iPhone</h1><span class="usb-count">{device?(allLoaded?files.length.toLocaleString('ru-RU'):'Найдено '+files.length.toLocaleString('ru-RU')):''}</span></div>
+        <div class="usb-title"><span class:online={!!device} class="status-dot" title={device?'iPhone подключён по USB':'iPhone не подключён'}></span><h1>Фото с iPhone</h1><span class="usb-count">{device?(allLoaded?logicalCount.toLocaleString('ru-RU'):'Найдено '+logicalCount.toLocaleString('ru-RU')):''}</span></div>
         <div class="head-controls">
             {#if device && phase!=='needs_raw'}
                 <div class="segments" role="group" aria-label="Фильтр медиафайлов">
-                    {#each [{id:'all',label:'Все'},{id:'photo',label:'Фото'},{id:'video',label:'Видео'},...(metadata?[{id:'live',label:'Live'},{id:'favorite',label:'Избранное'}]:[])] as f}
+                    {#each [{id:'all',label:'Все'},{id:'photo',label:'Фото'},{id:'video',label:'Видео'},...(metadata?[{id:'live',label:'Live'},{id:'favorite',label:'Избранное'},{id:'files',label:'Файлы'}]:[])] as f}
                         <button type="button" class:active={filter===f.id} aria-pressed={filter===f.id} on:click={()=>setFilter(f.id)}>{f.label}</button>
                     {/each}
                 </div>
@@ -326,13 +355,13 @@
 
         {#if scanning||raw||error}
             <div class="gallery-info" class:warn={!!error||raw}>
-                {#if scanning}<i class="spin"></i> {phase==='metadata'?'Загружаем альбомы…':'Найдено '+files.length.toLocaleString('ru-RU')+' файлов'}{/if}
+                {#if scanning}<i class="spin"></i> {phase==='metadata'?'Загружаем альбомы…':'Найдено '+logicalCount.toLocaleString('ru-RU')+' объектов'}{/if}
                 {#if raw}<span>Все файлы · скрытые и удалённые могут отображаться</span>{/if}
                 {#if error}<FriendlyError message={error} fallback="Не удалось прочитать фото с iPhone."/>{/if}
             </div>
         {/if}
         {#if selectMode||selected.size}
-            <div class="selection-bar"><strong>{selected.size.toLocaleString('ru-RU')} выбрано</strong><button type="button" on:click={selectAll} disabled={importing||!filtered.length}>{allLoaded?'Выбрать все':'Выбрать все найденные'}</button><button type="button" on:click={clear} disabled={importing}>Снять выбор</button>{#if metadata&&[...selected].some(id=>!!metaMap.get(id)?.companion&&!selected.has(metaMap.get(id)?.companion??'')&&fileMap.has(metaMap.get(id)?.companion??''))}<button type="button" on:click={addLiveCompanions} disabled={importing}>Добавить видео Live</button>{/if}{#if allMode&&scanning}<span>Новые подходящие файлы тоже выбираются.</span>{/if}
+            <div class="selection-bar"><strong>{selected.size.toLocaleString('ru-RU')} выбрано</strong><button type="button" on:click={selectAll} disabled={importing||!filtered.length}>{allLoaded?'Выбрать все':'Выбрать все найденные'}</button><button type="button" on:click={clear} disabled={importing}>Снять выбор</button>{#if metadata&&selected.size}<label title="Видео-кандидаты Live: связь оригиналов проверяется отдельно"><input type="checkbox" bind:checked={includeLiveVideos} disabled={importing}/> Включить видео Live</label>{#if fileCount!==selected.size}<span>{fileCount.toLocaleString('ru-RU')} файлов к импорту</span>{/if}{/if}{#if allMode&&scanning}<span>Новые подходящие файлы тоже выбираются.</span>{/if}
                 {#if selected.size}<button type="button" class="btn delete-action" disabled={importing} on:click={checkDelete} title="Проверка возможности удаления без изменения iPhone"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg>Удалить с iPhone</button>{/if}<button type="button" class="btn primary import-action" disabled={!selected.size||importing||!archiveReady||phase==='cancelled'||(allMode&&scanning)} on:click={()=>enqueue()}>{importing?(queuedCount?'Записано '+queuedCount+' / '+importTotal:'Подготовка '+preparedCount+' / '+importTotal):allMode&&scanning?'Ожидаем всю медиатеку…':'Импортировать выбранное'}</button>
             </div>
         {/if}
@@ -358,11 +387,11 @@
                 {#if counts.visible_db_missing!=null}<div><dt>Не сопоставлено с доступными файлами</dt><dd>{counts.visible_db_missing.toLocaleString('ru-RU')}</dd></div>{/if}                {#if counts.visible_db_not_listed!=null}<div><dt>Из них нет в USB-списке папок камеры</dt><dd>{counts.visible_db_not_listed.toLocaleString('ru-RU')}</dd></div>{/if}{#if counts.visible_db_listed_not_importable!=null}<div><dt>Из них в списке есть, но не готовы к импорту</dt><dd>{counts.visible_db_listed_not_importable.toLocaleString('ru-RU')}</dd></div>{/if}
                 <div><dt>Скрытые, удалённые или исключённые записи</dt><dd>{(counts.excluded_db_rows??0).toLocaleString('ru-RU')}</dd></div>{#if (counts.non_dcim_visible_rows??0)>0}<div><dt>Видимых записей за пределами папок камеры</dt><dd>{(counts.non_dcim_visible_rows??0).toLocaleString('ru-RU')}</dd></div>{/if}{/if}</dl>
                 {#if collectionCapabilities}<dl aria-label="Поддерживаемые данные iPhone"><div><dt>Альбомы</dt><dd>{collectionCapabilities.user_albums?"Доступны":"Не подтверждены"}</dd></div><div><dt>Подтверждённые имена людей</dt><dd>{collectionCapabilities.persons?"Доступны":"Не подтверждены"}</dd></div><div><dt>Координаты и типы медиа</dt><dd>{collectionCapabilities.coordinates&&collectionCapabilities.media_subtypes?"Доступны":collectionCapabilities.coordinates||collectionCapabilities.media_subtypes?"Частично":"Не подтверждены"}</dd></div><div><dt>Порядок коллекций, воспоминания</dt><dd>{collectionCapabilities.album_order&&collectionCapabilities.memories?"Доступны":"Не подтверждены"}</dd></div></dl>{/if}
-                <p>Live Photo может состоять из двух файлов. Записи Apple не всегда указывают на доступные по USB оригиналы: возможны облачное хранение, другие папки, неподдерживаемый формат или несопоставленные пути. Эти цифры не доказывают потерю данных и не суммируются как количество фотографий.</p>
+                <p>Live Photo показывается одной карточкой по записи Apple. Предполагаемые видео-компоненты доступны в фильтре «Файлы»; связь проверяется по идентификаторам оригиналов при просмотре и импорте. Записи Apple не всегда указывают на доступные по USB оригиналы: возможны облачное хранение, другие папки, неподдерживаемый формат или несопоставленные пути. Эти цифры не доказывают потерю данных и не суммируются как количество фотографий.</p>
                 {#if (counts.visible_db_missing??0)>0||(counts.non_dcim_visible_rows??0)>0}<p>Чтобы получить максимально полный архив, убедитесь, что оригиналы загружены на iPhone, разблокируйте его и при необходимости повторите сканирование. Проверка не удаляет фотографии.</p>{/if}
             </section>
         {/if}
-        <footer class="gallery-footer"><span>{filtered.length.toLocaleString('ru-RU')} {filter==='all'?'объектов':'в фильтре'}</span><span>{scanning?'Загрузка…':allLoaded?'Список загружен':phase==='error'||phase==='cancelled'?'Частичный список':''}</span>{#if counts}<button class="scan-details-toggle" class:warn={!scanning&&((counts.visible_db_missing??0)>0||(counts.non_dcim_visible_rows??0)>0)} aria-expanded={showScanDetails} on:click={()=>showScanDetails=!showScanDetails}>{!scanning&&((counts.visible_db_missing??0)>0||(counts.non_dcim_visible_rows??0)>0)?'Не все записи доступны':'Подробности'} <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/></svg></button>{/if}</footer>
+        <footer class="gallery-footer"><span>{filtered.length.toLocaleString('ru-RU')} {filter==='files'?'файлов':filter==='all'?'объектов':'в фильтре'}</span><span>{scanning?'Загрузка…':allLoaded?'Список загружен':phase==='error'||phase==='cancelled'?'Частичный список':''}</span>{#if counts}<button class="scan-details-toggle" class:warn={!scanning&&((counts.visible_db_missing??0)>0||(counts.non_dcim_visible_rows??0)>0)} aria-expanded={showScanDetails} on:click={()=>showScanDetails=!showScanDetails}>{!scanning&&((counts.visible_db_missing??0)>0||(counts.non_dcim_visible_rows??0)>0)?'Не все записи доступны':'Подробности'} <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/></svg></button>{/if}</footer>
     {/if}
 </div>
 {#if active && deleteDialog}

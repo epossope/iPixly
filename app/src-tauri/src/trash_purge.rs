@@ -32,6 +32,21 @@ fn valid_marker(op:&Path,m:&Manifest)->Result<bool,String>{
     Ok(true)
 }
 pub(super) fn marked(op:&Path)->bool{!is_absent(&op.join(MARKER))}
+/// Read-only exact per-resource evidence. A durable marker must match the
+/// complete journal, not merely exist. Extant payloads require original
+/// NTFS identity and size; absent payloads require the exact purge marker.
+pub(super) fn removal_evidence(op:&Path,id:&str)->Option<Vec<(Payload,crate::cleanup_delete::IntentionalRemoval)>>{
+    use crate::cleanup_delete::IntentionalRemoval::{InTrash,Purged};
+    let manifest=manifest(op,id).ok()?;let started=valid_marker(op,&manifest).ok()?;
+    let mut out=Vec::new();
+    for part in manifest.parts{
+        let path=op.join(&part.name);
+        if is_absent(&path){if started{out.push((part,Purged))}continue}
+        let Ok(file)=checked_handle(&path,false)else{continue};let Ok(meta)=file.metadata()else{continue};
+        if cleanup_file_identity(&file)==Some(part.identity)&&meta.len()==part.size&&meta.file_attributes()&(0x2|0x4|0x400)==0{out.push((part,InTrash))}
+    }
+    Some(out)
+}
 fn remaining(op:&Path,m:&Manifest)->Result<Vec<usize>,String>{
     let started=valid_marker(op,m)?;
     let mut out=Vec::new();
@@ -145,7 +160,10 @@ mod tests{
         let (_d,root,id)=fixture();let trash=root.join(TRASH);
         fs::write(root.join("a.jpg"),b"new original").unwrap();
         let plan=select(&root,&[id.clone()]).unwrap();let bytes=plan[0].manifest.parts[0].size;
+        assert_eq!(removal_evidence(&trash.join(&id),&id).unwrap()[0].1,crate::cleanup_delete::IntentionalRemoval::InTrash);
         assert_eq!(purge_one(&trash,&plan[0],usize::MAX).unwrap(),(bytes,true));
+        assert_eq!(removal_evidence(&trash.join(&id),&id).unwrap()[0].1,crate::cleanup_delete::IntentionalRemoval::Purged);
+        fs::write(trash.join(&id).join(MARKER),b"invalid marker").unwrap();assert!(removal_evidence(&trash.join(&id),&id).is_none());
         assert_eq!(fs::read(root.join("a.jpg")).unwrap(),b"new original");
         assert!(trash.join(&id).join(MARKER).is_file());assert!(select(&root,&[id]).is_err());
     }

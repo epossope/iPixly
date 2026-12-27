@@ -13,7 +13,7 @@ let n=0;const invoke=async(cmd,args={})=>{const m=window.__mock;m.calls[cmd]=(m.
  case 'usb_devices':return ['synthetic-device'];
  case 'usb_scan_start':n=0;return {token:'synthetic-token'};
  case 'usb_scan_poll':{n++;const start=args.offset,end=Math.min(TOTAL,start+args.limit),files=[],media={};for(let i=start;i<end;i++){const row=f(i);files.push(row);media[row.path]={favorite:i%9===0,live_photo:i%13===0,companion:null,captured:Date.parse(row.iso)/1000,timezone:0,local_iso:row.iso};}return {phase:end===TOTAL?'done':'scanning',metadata_available:true,files,media,next_offset:end,loaded:TOTAL,error:null};}
- case 'usb_thumbnails':return args.paths.map(p=>thumb(Number(p.match(/SYNTH_(\d+)/)[1])));
+ case 'usb_thumbnails':if(args.token!=='synthetic-token')throw Error('wrong scan token');return args.paths.map(p=>thumb(Number(p.match(/SYNTH_(\d+)/)[1])));
  case 'usb_preview_open':return {kind:'image',path:null,data:thumb(10),quality:'thumbnail',message:null,companion:null};
  case 'usb_delete_capability':return {state:'synthetic',driver_delete:null,message:'Проверка синтетического устройства; ничего не удалено.'};
  case 'usb_preview_close':m.previewClosed.push(args.request);return;

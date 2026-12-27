@@ -1,0 +1,11 @@
+# Native iCloud connect V2 (local review only)
+
+The default/public application remains provider-disabled. The reviewed local package supports both the previous exact-reference V1 trial and a new strictly separate V2 connection. V2 requires no photo, date, or file picker: only a native explicit owner sign-in grant, private authenticated pipe, and optional trusted-device verification code. The same pinned in-memory provider client performs the authenticated PrimarySync index-state and visible-primary-logical-object count requests exactly once. No album enumeration, media query, download, archive write, upload, deletion, account repair or persistent password/session is authorized by V2. A zero library count is valid. The count is not a count of physical original resource files.
+
+Wire header magic IPX1, version 2, existing sequencing/frame bounds; first child HELLO selects version and locks it for life. V2 payload exactly 40 bytes (32 byte nonzero operation nonce, nonzero little-endian u64 epoch). ACK, prompts and result payloads retain existing numerical values. COUNT result has count-present flag even when zero; VALIDATE and FETCH are refused at frame validation. CLOSE and CANCEL remain available. The client remains in memory until explicit close or bounded deadline; no additional count, auth or grant replay. On failure, only finite phase/state results leave the worker.
+
+Offline tests on the exact activated runtime use mocked pinned authentication including SRP/2FA, one authenticated client, exact count, empty library, replay refusal and no media path. No real account or Apple network test performed. Actual owner login, automatic download, persistent protected session and verified provenance remain separate milestones.
+
+CloudKit fileChecksum is an opaque upload signature per Apple CloudKit Web Services Types. Do not interpret it as a raw SHA-1/SHA-256 digest. Any later single automatic staging operation needs separate exact authenticated asset/master/original role, sterile HTTPS and complete object length/type checks, local held-file SHA-256 and an explicit distinction from independent original-equivalence proof. No unrestricted sync is enabled.
+
+Build uses the existing local-only resource profile and native flags; exact source manifest and runtime tree pins updated. Public packaging remains unchanged.

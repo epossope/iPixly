@@ -21,12 +21,12 @@ enum Bar {None,Normal,Paused,Error,Indeterminate}
 #[derive(Clone,Debug,PartialEq,Eq)]
 struct Display {tooltip:String,label:&'static str,enabled:bool,bar:Bar,percent:u64}
 fn display(s:Option<&QueueSummary>,paused:bool,resetting:bool,wifi:bool)->Display{
-    let idle=Display{tooltip:"iPixly — нет активной очереди".into(),label:"Пауза",enabled:false,bar:Bar::None,percent:0};
-    if wifi{return Display{tooltip:"iPixly — приём по Wi-Fi".into(),bar:Bar::Indeterminate,..idle}}
-    let Some(s)=s else{return idle};
+    let idle=Display{tooltip:"iPixly — нет активной очереди".into(),label:"Пауза ручного импорта",enabled:false,bar:Bar::None,percent:0};
+    let wifi_idle=if wifi{Display{tooltip:"iPixly — приём по Wi-Fi".into(),bar:Bar::Indeterminate,..idle.clone()}}else{idle.clone()};
+    let Some(s)=s else{return wifi_idle};
     let pending=s.discovered.saturating_add(s.queued).saturating_add(s.copying).saturating_add(s.verifying).saturating_add(s.paused);
     let errors=s.error.saturating_add(s.source_unavailable);
-    if pending==0&&errors==0{return idle}
+    if pending==0&&errors==0{return wifi_idle}
     // The progress percentage counts successfully settled + failed records,
     // not invented bytes; label separately identifies completed and errors.
     let total=s.total.max(s.done.saturating_add(errors).saturating_add(pending));
@@ -35,14 +35,14 @@ fn display(s:Option<&QueueSummary>,paused:bool,resetting:bool,wifi:bool)->Displa
     let title=if resetting{"Сброс очереди"}else if paused&&pending>0{"Пауза"}else if pending>0{"Импорт"}else{"Есть ошибки"};
     let tooltip=format!("iPixly — {title}: {settled}/{total} ({percent}%), успешно: {}, ошибок: {errors}",s.done);
     let bar=if resetting{Bar::Indeterminate}else if pending>0&&paused{Bar::Paused}else if pending>0{Bar::Normal}else{Bar::Error};
-    Display{tooltip,label:if paused{"Возобновить"}else{"Пауза"},enabled:pending>0&&!resetting,bar,percent}
+    Display{tooltip,label:if paused{"Продолжить ручной импорт"}else{"Пауза ручного импорта"},enabled:pending>0&&!resetting,bar,percent}
 }
 fn snapshot(app:&AppHandle)->Option<Display>{
     let st=app.try_state::<Mutex<AppState>>()?;
     let g=st.try_lock().ok()?;
     let wifi=app.try_state::<crate::apple_auto::AutoState>().is_some_and(|a|a.busy());
     if let (Some(a),Some(w))=(&g.archive,&g.importer){
-        let summary=a.jobs.queue_summary().ok()?;
+        let summary=a.jobs.manual_queue_summary().ok()?;
         let paused=w.paused.load(Ordering::Acquire);
         Some(display(Some(&summary),paused,w.resetting.load(Ordering::Acquire),wifi))
     }else{Some(display(None,false,false,wifi))}
@@ -61,7 +61,7 @@ fn toggle(app:&AppHandle)->Result<(),String>{
     if paused{
         // Exact same fresh USB validation as the open window. If the scan is
         // absent/expired, open the window rather than bypassing source grants.
-        let result=crate::commands::resume_queue(state,app.state::<crate::usb_session::UsbSessionState>())?;
+        let result=crate::commands::resume_queue_blocking(app)?;
         let result=serde_json::to_value(result).map_err(|_|"Статус очереди недоступен")?;
         if let Some(n)=result.get("unavailable").and_then(|n|n.as_u64()).filter(|n|*n>0){
             inform(app,format!("Недоступно файлов: {n}. Готовые файлы не затронуты. Проверьте подключение iPhone и очередь."));
@@ -89,6 +89,10 @@ pub(crate) fn request_close(app:&AppHandle){
     });
 }
 fn close_safely(app:&AppHandle)->Result<(),String>{
+    #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app"))]
+    let cloud=app.state::<crate::cloud_sync_runtime::CloudSyncRuntime>();
+    #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app"))]
+    let _cloud_inhibit=cloud.inhibit(true)?;
     let auto=app.state::<crate::apple_auto::AutoState>();let _auto=auto.inhibit_close()?;
     let state=app.state::<Mutex<AppState>>();
     let owner={
@@ -104,6 +108,8 @@ fn close_safely(app:&AppHandle)->Result<(),String>{
     // terminate the process or force-close the window if the lease is busy.
     let deadline=Instant::now()+Duration::from_secs(30);
     loop{
+        #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app"))]
+        if cloud.busy(){if Instant::now()>=deadline{return Err("Дождитесь завершения синхронизации iCloud".into())}std::thread::sleep(Duration::from_millis(100));continue}
         if auto.busy(){if Instant::now()>=deadline{return Err("Дождитесь завершения автоимпорта iPhone".into())}std::thread::sleep(Duration::from_millis(100));continue}
         if let Ok(g)=state.try_lock(){
             let same=match (&owner,&g.importer){(None,None)=>true,(Some(a),Some(b))=>Arc::ptr_eq(a,b),_=>false};
@@ -180,7 +186,7 @@ mod tests{
         let s=QueueSummary{total:10,done:4,error:1,queued:5,..Default::default()};
         let d=display(Some(&s),false,false,false);
         assert_eq!(d.percent,50);assert_eq!(d.bar,Bar::Normal);assert!(d.enabled);assert!(d.tooltip.contains("5/10"));assert!(d.tooltip.contains("успешно: 4"));assert!(d.tooltip.contains("ошибок: 1"));
-        let p=display(Some(&s),true,false,false);assert_eq!(p.bar,Bar::Paused);assert_eq!(p.label,"Возобновить");
+        let p=display(Some(&s),true,false,false);assert_eq!(p.bar,Bar::Paused);assert_eq!(p.label,"Продолжить ручной импорт");
         assert!(!display(Some(&s),false,true,false).enabled);
     }
     #[test]fn idle_wifi_no_fake_progress(){

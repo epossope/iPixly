@@ -45,7 +45,7 @@ body{font-size:13px;font-weight:400;font-variant-numeric:tabular-nums}
 }
 #app .layout .archive-count,#app .layout .usb-count,#app .layout .cleanup-head .count{font-size:11px;color:var(--text-secondary)}
 /* Control families: outlined secondary, solid primary, icon-only hover, segmented. */
-#app .layout .btn,#app .layout .select-action,#app .layout .cleanup-panel button:not(.photo):not(.check),#app .layout .collections button:not(.collection-card):not(.album-card):not(.date-card),#app .layout .wifi-panel button,#app .layout .retry-button{
+#app .layout .btn,#app .layout .select-action,#app .layout .cleanup-panel button:not(.photo):not(.check),#app .layout .collections button:not(.collection-card):not(.album-card):not(.date-card):not(.photo-open):not(.media-select-check):not(.local-fav),#app .layout .wifi-panel button:not(.dialog-close),#app .layout .retry-button{
  min-height:var(--ui-control);padding:5px 10px;border-radius:var(--ui-radius);font-size:12px;line-height:1.2;box-shadow:none;transition:background .12s
 }
 #app .layout .icon-action,#app .layout .collections .icon-button,#app .layout .queue-cancel{width:var(--ui-control);height:var(--ui-control);padding:5px;display:grid;place-items:center;border:0;background:transparent;color:var(--text-secondary);border-radius:var(--ui-radius)}
@@ -85,6 +85,7 @@ body{font-size:13px;font-weight:400;font-variant-numeric:tabular-nums}
 #app .layout .album-grid{grid-template-columns:repeat(auto-fill,minmax(108px,132px));gap:10px}
 #app .layout .album-card{border-radius:7px;padding:4px 4px 6px}
 #app .layout .album-art{border:0;border-radius:6px;background:var(--bg-grid)}
+#app .layout .album-art.person-art{border-radius:50%;aspect-ratio:1;width:min(100%,83px)}
 #app .layout .date-card{background:var(--bg-secondary);border:0;border-radius:6px;min-height:30px}
 #app .layout .detail-head .filters{border:0;background:transparent;gap:5px;padding:0}
 #app .layout .detail-head .filters input{width:130px}
@@ -141,7 +142,7 @@ dialog::backdrop,.capability-backdrop{background:#0007}
 .photo-context.photo-context{border-radius:8px;backdrop-filter:none;background:var(--glass-solid);box-shadow:var(--shadow)}
 .photo-context button{min-height:30px;padding:5px 9px;border-radius:5px}
 #app .photo-viewer .viewer-bar{background:var(--glass-solid);border-color:var(--border-subtle);height:var(--ui-header)}
-#app .photo-viewer .icon-button{width:32px;height:32px;border-radius:7px}
+#app .photo-viewer .icon-button:not(.live-play){width:32px;height:32px;border-radius:7px}
 #app .photo-viewer .viewer-delete{color:var(--danger)}
 #app .photo-viewer .viewer-stage{background:var(--media-bg)}
 #app .photo-viewer .viewer-info{background:var(--bg-primary)}
@@ -162,9 +163,9 @@ dialog::backdrop,.capability-backdrop{background:#0007}
  #app .layout .queue-panel .filters{flex-wrap:wrap}
  #app .photo-viewer .viewer-bar{padding-inline:6px;grid-template-columns:auto minmax(0,1fr) auto}
  #app .photo-viewer .viewer-actions{gap:0}
- #app .photo-viewer .icon-button{width:28px}
+ #app .photo-viewer .icon-button:not(.live-play){width:28px}
 }
 @media(prefers-reduced-motion:reduce){#app .layout button{transition:none}}
 @media(forced-colors:active){#app .layout .sidebar-item.active,#app .layout .filters button.active,#app .layout .segments button.active{outline:1px solid Highlight}}
 
-#app .layout .scan-details-close svg,#app .layout .dialog-top button svg{width:18px;height:18px;display:block}
+#app .layout .scan-details-close svg,#app .layout .dialog-top button:not(.dialog-close) svg{width:18px;height:18px;display:block}

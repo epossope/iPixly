@@ -358,7 +358,9 @@
 .icon-button.active{color:var(--accent);background:var(--selection)}.icon-button.heart.active{color:#d96b7d;background:transparent}.icon-button.heart.active svg{fill:currentColor}
 .viewer-back svg{width:21px;height:21px}
 .viewer-arrow{height:30px;width:30px}
-.live-play{display:flex;width:auto;gap:4px;padding:0 7px;height:30px;font-size:10px;letter-spacing:.35px;font-weight:600}.live-play svg{width:17px;height:17px}.live-play.active{color:var(--warning);background:var(--warning-bg)}
+.live-play{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;flex:none;width:64px;min-width:64px;height:28px;gap:4px;padding:0 6px;border-radius:14px;font-size:10px;line-height:1;letter-spacing:.3px;font-weight:650;white-space:nowrap}
+.live-play svg{width:17px;height:17px;flex:none}.live-play span{display:block;line-height:1;white-space:nowrap}
+.live-play.active,.live-play.active:hover:not(:disabled){color:var(--warning);background:var(--warning-bg)}
 .viewer-info{flex:none;background:var(--bg-secondary);border-bottom:1px solid var(--border);display:flex;justify-content:center;gap:30px;padding:9px 16px;min-height:48px;overflow:hidden}
 .viewer-info>div{display:flex;flex-direction:column;gap:3px;min-width:0;font-size:12px}.viewer-info-name{max-width:45%}.viewer-info strong{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.viewer-info span{font-size:10px;color:var(--text-secondary)}
 .viewer-stage{flex:1;min-height:0;min-width:0;position:relative;display:grid;place-items:center;padding:8px 20px;overflow:auto;background:#101010}
@@ -385,7 +387,7 @@
 .compact-play{border:1px solid #ffffff19;border-radius:8px;color:#f6f7fa;background:#282c34;padding:6px 11px;font-size:12px;cursor:pointer}
 .compact-play:hover{background:#373737}
 .viewer-message{color:#a6a6a8;font-size:11px}
-@media(max-width:650px){.viewer-bar{padding:0 5px}.viewer-actions{gap:0}.icon-button{width:29px;height:31px}.viewer-navigation{gap:0}.live-play{width:auto;font-size:9px;padding:0 5px}.viewer-info{gap:12px}.browser-transport{gap:5px}.browser-transport .volume{width:46px}}
+@media(max-width:650px){.viewer-bar{padding:0 5px}.viewer-actions{gap:0}.icon-button{width:29px;height:31px}.viewer-navigation{gap:0}.live-play{width:58px;min-width:58px;font-size:9px;padding:0 5px}.viewer-info{gap:12px}.browser-transport{gap:5px}.browser-transport .volume{width:46px}}
 .decoder-install{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:center;max-width:min(720px,100%);color:#e5e5e7}
 .decoder-action:disabled,.decoder-manual:disabled,.decoder-zip button:disabled{opacity:.5;cursor:default}
 .decoder-manual{border:0;background:transparent;color:#aebfdf;font-size:11px;cursor:pointer;padding:5px}

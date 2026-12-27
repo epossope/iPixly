@@ -10,6 +10,17 @@ static NEXT_TOKEN:AtomicU64=AtomicU64::new(1);
 pub struct UsbSessionState(Arc<Mutex<Registry>>,Arc<Mutex<()>>);
 impl UsbSessionState{pub fn io_gate(&self)->Arc<Mutex<()>>{self.1.clone()}}
 impl UsbSessionState{
+    /// Exact current scan identity, in addition to the importer's device/path
+    /// allowlist. Stale pages cannot read a replacement scan of the same phone.
+    pub(crate) fn thumbnail_grant(&self,worker:&Arc<ImporterHandle>,token:&str,device:&str,paths:&[String])->Result<(Vec<UsbFile>,Arc<AtomicBool>),String>{
+        let r=self.0.lock().map_err(|_|"USB session unavailable")?;
+        let s=r.scan.as_ref().filter(|s|matches(s,token)&&s.device==device&&Arc::ptr_eq(&s.worker,worker)).ok_or("USB gallery replaced")?;
+        if paths.is_empty()||paths.len()>8||paths.iter().any(|p|!s.paths.contains(p)){return Err("File not in current USB scan".into())}
+        Ok((worker.usb_preview_files(device,paths)?,s.cancel.clone()))
+    }
+    pub(crate) fn thumbnail_grant_current(&self,worker:&Arc<ImporterHandle>,token:&str,device:&str,cancel:&Arc<AtomicBool>)->bool{
+        self.0.lock().ok().and_then(|r|r.scan.as_ref().map(|s|matches(s,token)&&s.device==device&&Arc::ptr_eq(&s.worker,worker)&&Arc::ptr_eq(&s.cancel,cancel))).unwrap_or(false)
+    }
     /// Hold registry while the caller matches and commits a resumed queue.
     /// A replaced/cancelled scan or archive switch cannot race validation.
     pub(crate) fn wifi_selection(&self,worker:&Arc<ImporterHandle>)->Result<WifiSelection,String>{
@@ -131,7 +142,7 @@ fn finish(reg:&Arc<Mutex<Registry>>,token:&str,phase:&'static str,error:Option<S
 }
 async fn cancelled(flag:&AtomicBool){
     while !flag.load(Ordering::Acquire){tokio::time::sleep(std::time::Duration::from_millis(150)).await;}
-}fn scan_loop(reg:Arc<Mutex<Registry>>,token:String,device:String,worker:Arc<ImporterHandle>,cancel:Arc<AtomicBool>,raw:bool,io_gate:Arc<Mutex<()>>)->Result<(),String>{
+}fn scan_loop(reg:Arc<Mutex<Registry>>,token:String,device:String,worker:Arc<ImporterHandle>,cancel:Arc<AtomicBool>,raw:bool,io_gate:Arc<Mutex<()>>,meta:std::path::PathBuf)->Result<(),String>{
     let rt=usb::runtime()?;
     let acquired=if raw{None}else{
         let _io=io_gate.lock().map_err(|_|"USB connection unavailable")?;
@@ -151,6 +162,13 @@ async fn cancelled(flag:&AtomicBool){
         s.metadata_available=Some(acquired.is_some());s.db_counts=acquired.as_ref().map(|i|i.counts());s.collection_capabilities=acquired.as_ref().map(|i|CollectionCapabilities::from_index(i));
         if acquired.is_none()&&!raw{s.phase="needs_raw";return Ok(())}
         s.phase="scanning";
+    }
+    if let (Some(index),Ok(_gate))=(acquired.as_ref(),worker.gate.try_lock()){
+        if !cancel.load(Ordering::Acquire)&&!worker.stop.load(Ordering::Acquire){
+            if let (Some(keys),Some(crops),Ok(catalog))=(index.person_key_observations(),index.face_crop_observations(),ifoto_core::catalog::Catalog::open(&meta.join("catalog.db"))){
+                let _=catalog.reconcile_apple_person_representatives(&device,&keys,&crops);
+            }
+        }
     }
     let mut cursor=None;
     loop{
@@ -189,6 +207,10 @@ async fn cancelled(flag:&AtomicBool){
 #[tauri::command]
 pub fn usb_scan_start(app:AppHandle,state:State<'_,Mutex<AppState>>,sessions:State<'_,UsbSessionState>,device:String,raw:bool)->Result<ScanStarted,String>{
     let worker=get_worker(&state)?;
+    let meta={let g=state.lock().map_err(|_|"Archive unavailable")?;
+        if !g.importer.as_ref().is_some_and(|w|Arc::ptr_eq(w,&worker)){return Err("Archive changed".into())}
+        g.archive.as_ref().ok_or("Archive unavailable")?.meta.clone()
+    };
     let token=NEXT_TOKEN.fetch_add(1,Ordering::Relaxed).to_string();
     let cancel=Arc::new(AtomicBool::new(false));
     {
@@ -200,7 +222,7 @@ pub fn usb_scan_start(app:AppHandle,state:State<'_,Mutex<AppState>>,sessions:Sta
     }
     let reg=sessions.0.clone();let id=token.clone();let io_gate=sessions.io_gate();
     if std::thread::Builder::new().name("ifoto-usb-scan".into()).spawn(move||{
-        if let Err(e)=scan_loop(reg.clone(),id.clone(),device,worker,cancel,raw,io_gate){finish(&reg,&id,"error",Some(e))}
+        if let Err(e)=scan_loop(reg.clone(),id.clone(),device,worker,cancel,raw,io_gate,meta){finish(&reg,&id,"error",Some(e))}
     }).is_err(){finish(&sessions.0,&token,"error",Some("Could not start USB scan".into()))}
     Ok(ScanStarted{token})
 }
@@ -386,6 +408,33 @@ pub fn usb_preview_close(app:AppHandle,sessions:State<'_,UsbSessionState>,reques
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn usb_thumbnail_grant_requires_current_token_device_and_exact_file(){
+        let root=tempfile::tempdir().unwrap();
+        let worker=crate::importer::spawn_parked_importer_at(|_|{},root.path().to_path_buf(),root.path().join(".ifoto"),vec![]).unwrap();
+        let file=UsbFile{path:"/DCIM/100APPLE/A.JPG".into(),name:"A.JPG".into(),size:1,modified:1,rel:"imported/A.JPG".into(),iso:"x".into(),verified_metadata:None};
+        let device="aabb".to_string();
+        worker.remember_usb_gallery(device.clone(),&[file.clone()],false).unwrap();
+        let state=UsbSessionState::default();
+        let cancel=Arc::new(AtomicBool::new(false));
+        state.0.lock().unwrap().scan=Some(Scan{token:"original".into(),device:device.clone(),worker:worker.clone(),cancel:cancel.clone(),wifi_replaced:Arc::new(AtomicBool::new(false)),phase:"done",metadata_available:Some(true),error:None,files:vec![file.clone()],media:HashMap::new(),paths:HashSet::from([file.path.clone()]),db_counts:None,collection_capabilities:None,scanned_candidates:1,excluded_or_unknown:0,observed_primary_rows:HashSet::new()});
+        let wanted=[file.path.clone()];
+        let (files,grant)=state.thumbnail_grant(&worker,"original",&device,&wanted).unwrap();
+        assert_eq!(files[0].path,file.path);
+        assert!(state.thumbnail_grant_current(&worker,"original",&device,&grant));
+        assert!(state.thumbnail_grant(&worker,"old",&device,&wanted).is_err());
+        assert!(state.thumbnail_grant(&worker,"original","ccdd",&wanted).is_err());
+        assert!(state.thumbnail_grant(&worker,"original",&device,&["/PhotoData/secret.JPG".into()]).is_err());
+        assert!(state.thumbnail_grant(&worker,"original",&device,&[]).is_err());
+        cancel.store(true,Ordering::Release);
+        assert!(!state.thumbnail_grant_current(&worker,"original",&device,&grant));
+        assert!(state.thumbnail_grant(&worker,"original",&device,&wanted).is_err());
+        let mut r=state.0.lock().unwrap();let scan=r.scan.as_mut().unwrap();scan.cancel=Arc::new(AtomicBool::new(false));scan.token="replacement".into();drop(r);
+        assert!(!state.thumbnail_grant_current(&worker,"original",&device,&grant));
+        assert!(state.thumbnail_grant(&worker,"replacement",&device,&wanted).is_ok());
+        let gate=worker.gate.lock().unwrap();worker.retire_locked(&gate);
+        assert!(state.thumbnail_grant(&worker,"replacement",&device,&wanted).is_err());
+    }
     #[test]
     fn count_resources_and_apple_rows_separately(){
         let f=|path:&str|UsbFile{path:path.into(),name:path.rsplit('/').next().unwrap().into(),size:1,modified:1,rel:"x".into(),iso:"x".into(),verified_metadata:None};

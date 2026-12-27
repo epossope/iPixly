@@ -17,7 +17,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 #[path = "albums.rs"]
 mod albums;
-pub use albums::{Album,AppleCollectionKind,AppleCollectionTag};
+pub use albums::{Album,AppleCollectionKind,AppleCollectionTag,ApplePersonKeyPhoto,AppleAlbumFieldObservation};
+pub(crate) use albums::GRAPH_VERIFIED_UNNAMED_LABEL;
 #[path = "recovery.rs"]
 mod recovery;
 pub use recovery::{RecoveredOriginal, RecoveryCounts};
@@ -34,7 +35,8 @@ pub use media_subtypes::AppleMediaSubtypeItem;
 mod hierarchy;
 pub use hierarchy::{AppleAlbumFolder,AppleAlbumHierarchy};
 
-pub const SCHEMA_VERSION: i64 = 7;
+#[path = "embedded_evidence.rs"] mod embedded_evidence;
+pub const SCHEMA_VERSION: i64 = 12;
 
 #[derive(Debug)]
 pub enum CatalogError {
@@ -110,6 +112,9 @@ pub struct LibraryItem {
     /// None for legacy/uncertain values; do not treat file mtime as a capture date.
     pub date_source: Option<String>,
     pub tz_offset_minutes: Option<i64>,
+    pub embedded_original_local: Option<String>,
+    pub embedded_original_offset_minutes: Option<i64>,
+    pub embedded_original_source: Option<String>,
     /// UTC catalog insertion time, not when the media was captured.
     pub imported_at: String,
     pub resource_kind: String,
@@ -138,6 +143,9 @@ CREATE TABLE live_identity(
 CREATE INDEX live_identity_key ON live_identity(content_key,role);
 "#;
 // No backfill: schema v1-v3 dates mixed capture and file modification.
+// Exact authenticated CPLAsset.assetDate claim, distinct from EXIF and
+// direct phone metadata. No fabricated local timezone or filesystem time.
+const SCHEMA_V12: &str = "CREATE TABLE cloud_capture_dates(resource_id INTEGER PRIMARY KEY REFERENCES resources(id) ON DELETE CASCADE,asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,source_sha TEXT NOT NULL,source_size INTEGER NOT NULL,source_version TEXT NOT NULL,capture_utc_ms INTEGER NOT NULL CHECK(capture_utc_ms>=-62135596800000 AND capture_utc_ms<253402300800000),capture_utc TEXT NOT NULL CHECK(length(capture_utc)=24));";
 const SCHEMA_V4: &str = "ALTER TABLE assets ADD COLUMN date_source TEXT CHECK(date_source IN ('apple_capture','file_modified'));";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,6 +222,17 @@ impl Catalog {
             tx.execute_batch(hierarchy::SCHEMA_V7)?;
             tx.pragma_update(None, "user_version", 7)?;
         }
+        if version < 8 {
+            tx.execute_batch(albums::SCHEMA_V8)?;
+            tx.pragma_update(None, "user_version", 8)?;
+        }
+        if version < 9 {
+            tx.execute_batch(albums::SCHEMA_V9)?;
+            tx.pragma_update(None,"user_version",9)?;
+        }
+        if version < 10 { tx.execute_batch(embedded_evidence::SCHEMA_V10)?; tx.pragma_update(None,"user_version",10)?; }
+        if version < 11 { tx.execute_batch(albums::SCHEMA_V11)?; tx.pragma_update(None,"user_version",11)?; }
+        if version < 12 { tx.execute_batch(SCHEMA_V12)?; tx.pragma_update(None,"user_version",12)?; }
         tx.commit()?;
         Ok(Self { db })
     }
@@ -222,6 +241,16 @@ impl Catalog {
     /// for automatic import. Manual browsing and imports remain unchanged.
     pub fn has_foreign_apple_device(&self, device_id: &str) -> Result<bool, CatalogError> {
         self.db.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE source IN ('apple_usb','apple_wifi') AND source_device_id<>?1)",params![device_id],|r|r.get(0)).map_err(CatalogError::from)
+    }
+    #[cfg(feature="experimental-cloud-ingestion")]
+    pub(crate) fn cloud_metadata_matches(&self,expected:&Path)->bool{
+        expected.is_file()&&expected.canonicalize().ok().is_some_and(|want|
+            self.db.path().and_then(|s|Path::new(s).canonicalize().ok())==Some(want))
+    }
+    #[cfg(feature="experimental-cloud-ingestion")]
+    pub(crate) fn has_foreign_cloud_owner(&self,owner:&str)->Result<bool,CatalogError>{
+        self.db.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE source='icloud_native' AND source_device_id<>?1)",
+            [owner],|r|r.get(0)).map_err(CatalogError::from)
     }
     /// Register or find a source device. `source` is the transport
     /// (`apple_usb`, `apple_wifi`, `localsend`, `safari`); `source_device_id`
@@ -352,6 +381,229 @@ impl Catalog {
             .map_err(CatalogError::from)
     }
 
+    #[cfg(feature="experimental-cloud-ingestion")]
+    pub(crate) fn cloud_init(&self)->Result<(),CatalogError>{
+        self.db.execute_batch("CREATE TABLE IF NOT EXISTS cloud_ingested_role(
+            role_key TEXT PRIMARY KEY,scope_key TEXT NOT NULL,evidence TEXT NOT NULL,source_version TEXT NOT NULL,
+            proof_tier TEXT NOT NULL CHECK(proof_tier IN ('independent_sha256','authenticated_transport')),
+            disposition TEXT NOT NULL CHECK(disposition IN ('published_original','content_alias')),
+            resource_id INTEGER REFERENCES resources(id) ON DELETE SET NULL,
+            rel_path TEXT NOT NULL,size INTEGER NOT NULL,sha TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS cloud_retained_fingerprint(role_key TEXT PRIMARY KEY REFERENCES cloud_ingested_role(role_key) ON DELETE CASCADE,source_version TEXT NOT NULL,sha TEXT NOT NULL,fingerprint BLOB NOT NULL);
+            CREATE TABLE IF NOT EXISTS cloud_date_examined(role_key TEXT PRIMARY KEY REFERENCES cloud_ingested_role(role_key) ON DELETE CASCADE,source_version TEXT NOT NULL,sha TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS cloud_resource_sha_lower ON resources(lower(sha256));
+            CREATE INDEX IF NOT EXISTS cloud_resource_rel ON resources(rel_path)")?;
+        Ok(())
+    }
+    #[cfg(feature="experimental-cloud-ingestion")]
+    pub(crate) fn cloud_still_receipt(&self,scope:&str,role:&str,epoch:u64)->Result<Option<crate::cloud_reconciliation::ingestion::Record>,CatalogError>{
+        use crate::cloud_reconciliation::ingestion::{Record,ProofTier,ReceiptDisposition};
+        if self.cloud_still_asset(scope,role)?.is_none(){return Ok(None)}
+        Ok(Some(self.db.query_row("SELECT evidence,source_version,rel_path,size,sha FROM cloud_ingested_role
+            WHERE scope_key=?1 AND role_key=?2 AND proof_tier='authenticated_transport' AND disposition='published_original'",
+            params![scope,role],|r|Ok(Record{scope_key:scope.to_owned(),role_key:role.to_owned(),epoch,
+                evidence:r.get(0)?,source_version:r.get(1)?,rel:r.get(2)?,size:u64::try_from(r.get::<_,i64>(3)?).map_err(|_|rusqlite::Error::InvalidQuery)?,sha:r.get(4)?,
+                live_still:None,uuid:None,tier:ProofTier::AuthenticatedTransport,disposition:ReceiptDisposition::PublishedOriginal}))?))
+    }
+    #[cfg(feature="experimental-cloud-ingestion")]
+    fn cloud_still_asset(&self,scope:&str,role:&str)->Result<Option<i64>,CatalogError>{
+        use rusqlite::OptionalExtension;
+        Ok(self.db.query_row("SELECT a.id FROM cloud_ingested_role c JOIN resources x ON x.id=c.resource_id
+            JOIN assets a ON a.id=x.asset_id JOIN devices d ON d.id=a.device_id
+            WHERE c.role_key=?1 AND c.scope_key=?2 AND c.disposition='published_original'
+            AND c.proof_tier='authenticated_transport' AND x.kind='original' AND x.size=c.size AND x.sha256=c.sha
+            AND x.rel_path=c.rel_path AND a.hidden=0 AND a.deleted_in_source=0 AND a.kind='photo'
+            AND a.asset_uuid='cloud-role-'||c.role_key AND d.source='icloud_native' AND d.source_device_id=c.scope_key",
+            params![role,scope],|row|row.get(0)).optional()?)
+    }
+    #[cfg(feature="experimental-cloud-ingestion")]
+    pub(crate) fn cloud_can_attach_motion(&self,photo:&crate::cloud_reconciliation::ingestion::Record)->Result<bool,CatalogError>{
+        if photo.live_still.is_some()||self.cloud_alias_prior(photo)?!=Some(true){return Ok(false)}
+        let Some(id)=self.cloud_still_asset(&photo.scope_key,&photo.role_key)? else{return Ok(false)};
+        Ok(!self.db.query_row("SELECT EXISTS(SELECT 1 FROM resources WHERE asset_id=?1 AND kind!='original')",[id],|row|row.get::<_,bool>(0))?)
+    }
+    #[cfg(feature="experimental-cloud-ingestion")]
+    pub(crate) fn cloud_alias(&self,r:&crate::cloud_reconciliation::ingestion::Record)->Result<Option<bool>,CatalogError>{
+        use rusqlite::OptionalExtension;
+        Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM resources x JOIN assets a ON a.id=x.asset_id
+            WHERE x.id=c.resource_id AND a.hidden=0 AND a.deleted_in_source=0 AND x.rel_path=c.rel_path AND x.size=c.size AND x.sha256=c.sha
+            AND ((?10 IS NULL AND x.kind='original') OR (?10 IS NOT NULL AND x.kind='live_video' AND a.asset_uuid='cloud-role-'||?10)))
+            AND c.scope_key=?2 AND c.evidence=?3 AND c.rel_path=?4 AND c.size=?5 AND c.sha=?6 AND c.source_version=?7 AND c.proof_tier=?8 AND c.disposition=?9
+            FROM cloud_ingested_role c WHERE role_key=?1",
+            params![r.role_key,r.scope_key,r.evidence,r.rel,r.size as i64,r.sha,r.source_version,r.tier.code(),r.disposition.code(),r.live_still],|row|row.get(0)).optional()?)
+    }
+    #[cfg(feature="experimental-cloud-ingestion")]
+    pub(crate) fn cloud_alias_prior(&self,r:&crate::cloud_reconciliation::ingestion::Record)->Result<Option<bool>,CatalogError>{
+        use rusqlite::OptionalExtension;
+        Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM resources x JOIN assets a ON a.id=x.asset_id
+            WHERE x.id=c.resource_id AND a.hidden=0 AND a.deleted_in_source=0 AND x.rel_path=c.rel_path AND x.size=c.size AND x.sha256=c.sha
+            AND ((?9 IS NULL AND x.kind='original') OR (?9 IS NOT NULL AND x.kind='live_video' AND a.asset_uuid='cloud-role-'||?9)))
+            AND c.scope_key=?2 AND c.source_version=?3 AND c.rel_path=?4 AND c.size=?5 AND c.sha=?6 AND c.proof_tier=?7 AND c.disposition=?8
+            FROM cloud_ingested_role c WHERE role_key=?1",
+            params![r.role_key,r.scope_key,r.source_version,r.rel,r.size as i64,r.sha,r.tier.code(),r.disposition.code(),r.live_still],|row|row.get(0)).optional()?)
+    }
+    /// A fingerprint is solely a local optimization of an exact durable
+    /// receipt, never evidence of an independent provider digest.
+    #[cfg(feature="experimental-cloud-ingestion")]
+    pub(crate) fn cloud_retained_fingerprint(&self,r:&crate::cloud_reconciliation::ingestion::Record)->Result<Option<[u8;32]>,CatalogError>{
+        use rusqlite::OptionalExtension;
+        let raw:Option<Vec<u8>>=self.db.query_row("SELECT fingerprint FROM cloud_retained_fingerprint WHERE role_key=?1 AND source_version=?2 AND sha=?3",
+            params![r.role_key,r.source_version,r.sha],|row|row.get(0)).optional()?;
+        Ok(raw.and_then(|v|v.try_into().ok()))
+    }
+    #[cfg(feature="experimental-cloud-ingestion")]
+    pub(crate) fn cloud_save_fingerprint(&self,r:&crate::cloud_reconciliation::ingestion::Record,fingerprint:Option<[u8;32]>)->Result<(),CatalogError>{
+        if self.cloud_alias_prior(r)?!=Some(true){return Err(rusqlite::Error::InvalidQuery.into())}
+        if let Some(fingerprint)=fingerprint{
+            self.db.execute("INSERT INTO cloud_retained_fingerprint VALUES(?1,?2,?3,?4) ON CONFLICT(role_key) DO UPDATE SET source_version=excluded.source_version,sha=excluded.sha,fingerprint=excluded.fingerprint",
+                params![r.role_key,r.source_version,r.sha,&fingerprint[..]])?;
+        }else{self.db.execute("DELETE FROM cloud_retained_fingerprint WHERE role_key=?1",[&r.role_key])?;}
+        Ok(())
+    }
+    /// Bounded metadata-only census. An orphan logical asset can represent
+    /// historical removal and must not create a false never-saved conclusion.
+    #[cfg(feature="experimental-cloud-ingestion")]
+    pub(crate) fn cloud_history_resources(&self)->Result<Option<Vec<(String,u64,String)>>,CatalogError>{
+        if self.db.query_row("SELECT EXISTS(SELECT 1 FROM assets a WHERE NOT EXISTS(SELECT 1 FROM resources r WHERE r.asset_id=a.id))",[],|r|r.get::<_,bool>(0))?{return Ok(None)}
+        let mut q=self.db.prepare("SELECT rel_path,size,sha256 FROM resources LIMIT 100001")?;let mut rs=q.query([])?;let mut out=Vec::new();
+        while let Some(r)=rs.next()?{if out.len()==100000{return Ok(None)}let rel:String=r.get(0)?;let size:i64=r.get(1)?;let sha:String=r.get(2)?;if size<=0||sha.len()!=64||!sha.bytes().all(|b|b.is_ascii_hexdigit()){return Ok(None)}out.push((rel,size as u64,sha.to_ascii_lowercase()));}
+        Ok(Some(out))
+    }
+    /// Exact durable alias metadata and subset whose physical resource still
+    /// exists in the catalog. Tombstoned alias is retained in history but not
+    /// counted as a current file; inconsistent live aliases fail closed.
+    #[cfg(feature="experimental-cloud-ingestion")]
+    pub(crate) fn cloud_scope_alias_history(&self,device:&str,scope:&str)->Result<Option<(std::collections::BTreeSet<crate::apple_metadata::ScopedCloudReceipt>,Vec<crate::apple_metadata::ScopedCloudReceipt>)>,CatalogError>{
+        use crate::apple_metadata::ScopedCloudReceipt;
+        let mut all=std::collections::BTreeSet::new();let mut present=Vec::new();
+        if !self.db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='cloud_ingested_role')",[],|r|r.get::<_,bool>(0))?{return Ok(Some((all,present)))}
+        let mut q=self.db.prepare("SELECT c.role_key,c.scope_key,c.evidence,c.source_version,c.proof_tier,c.rel_path,c.size,c.sha,c.resource_id,EXISTS(SELECT 1 FROM resources r JOIN assets a ON a.id=r.asset_id JOIN devices d ON d.id=a.device_id WHERE r.id=c.resource_id AND r.rel_path=c.rel_path AND r.size=c.size AND r.sha256=c.sha AND (
+            (r.kind='original' AND (c.disposition='content_alias' OR (c.disposition='published_original' AND a.asset_uuid='cloud-role-'||c.role_key AND ((d.source=?1 AND d.source_device_id=?2) OR (d.source='icloud_native' AND d.source_device_id=c.scope_key)))))
+            OR (r.kind='live_video' AND c.disposition='published_original' AND a.kind='photo' AND d.source='icloud_native' AND d.source_device_id=c.scope_key AND EXISTS(
+                SELECT 1 FROM resources x JOIN cloud_ingested_role p ON p.resource_id=x.id WHERE x.kind='original' AND x.asset_id=a.id
+                AND p.scope_key=c.scope_key AND p.disposition='published_original' AND a.asset_uuid='cloud-role-'||p.role_key
+                AND x.rel_path=p.rel_path AND x.sha256=p.sha AND x.size=p.size)))),c.disposition FROM cloud_ingested_role c LIMIT 100001")?;
+        let mut rs=q.query(params![crate::apple_archive_bindings::APPLE_SOURCE,device])?;
+        while let Some(r)=rs.next()?{
+            if all.len()==100000{return Ok(None)}let size:i64=r.get(6)?;if size<=0{return Ok(None)}
+            let receipt=ScopedCloudReceipt{role:r.get(0)?,scope:r.get(1)?,evidence:r.get(2)?,version:r.get(3)?,tier:r.get(4)?,rel:r.get(5)?,size:size as u64,sha:r.get(7)?,disposition:r.get(10)?};
+            if !receipt.valid(scope){return Ok(None)}
+            if r.get::<_,Option<i64>>(8)?.is_some(){if !r.get::<_,bool>(9)?{return Ok(None)}present.push(ScopedCloudReceipt{role:receipt.role.clone(),scope:receipt.scope.clone(),evidence:receipt.evidence.clone(),version:receipt.version.clone(),tier:receipt.tier.clone(),rel:receipt.rel.clone(),size:receipt.size,sha:receipt.sha.clone(),disposition:receipt.disposition.clone()});}
+            if !all.insert(receipt){return Ok(None)}
+        }
+        Ok(Some((all,present)))
+    }
+    #[cfg(feature="experimental-cloud-ingestion")]
+    pub(crate) fn cloud_destination_known(&self,r:&crate::cloud_reconciliation::ingestion::Record)->Result<bool,CatalogError>{
+        Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM resources WHERE lower(sha256)=?1 OR rel_path=?2)",params![r.sha,r.rel],|row|row.get(0))?)
+    }
+    /// Exact one existing visible original content candidate. Ambiguity,
+    /// hidden/trash/non-original or incompatible size is not an alias.
+    #[cfg(feature="experimental-cloud-ingestion")]
+    pub(crate) fn cloud_existing_content(&self,sha:&str,size:u64)->Result<Option<Resource>,CatalogError>{
+        let mut q=self.db.prepare("SELECT r.id,r.asset_id,r.kind,r.rel_path,r.size,r.sha256,a.hidden
+            FROM resources r JOIN assets a ON a.id=r.asset_id WHERE lower(r.sha256)=?1 LIMIT 2")?;
+        let mut rows=q.query([sha])?;
+        let Some(row)=rows.next()? else{return Ok(None)};
+        let resource=row_resource(row)?;
+        if row.get::<_,bool>(6)?||resource.kind!="original"||resource.size!=size||resource.sha256!=sha
+            ||!resource.rel_path.starts_with("imported/")||rows.next()?.is_some(){
+            return Err(rusqlite::Error::InvalidQuery.into())
+        }
+        Ok(Some(resource))
+    }
+    /// Independent cloud identity receipt for content equality only: do not
+    /// create/edit an Apple asset, merge logical metadata or create bytes.
+    #[cfg(feature="experimental-cloud-ingestion")]
+    pub(crate) fn cloud_register_content_alias(&self,r:&crate::cloud_reconciliation::ingestion::Record,id:i64)->Result<(),CatalogError>{
+        use crate::cloud_reconciliation::ingestion::ReceiptDisposition;
+        if r.disposition!=ReceiptDisposition::ContentAlias||r.uuid.is_some(){return Err(rusqlite::Error::InvalidQuery.into())}
+        let tx=rusqlite::Transaction::new_unchecked(&self.db,rusqlite::TransactionBehavior::Immediate)?;
+        let existing=self.cloud_existing_content(&r.sha,r.size)?.ok_or(rusqlite::Error::InvalidQuery)?;
+        if existing.id!=id||existing.rel_path!=r.rel||self.cloud_alias(r)?.is_some(){return Err(rusqlite::Error::InvalidQuery.into())}
+        tx.execute("INSERT INTO cloud_ingested_role VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            params![r.role_key,r.scope_key,r.evidence,r.source_version,r.tier.code(),r.disposition.code(),id,r.rel,r.size as i64,r.sha])?;
+        tx.commit()?;Ok(())
+    }
+    /// New exact role alias, logical original and physical resource commit in
+    /// one catalog transaction. Hash collisions with another logical identity
+    /// are refused until native alias semantics are independently proven.
+    #[cfg(feature="experimental-cloud-ingestion")]
+    pub(crate) fn cloud_register(&self,device:&str,kind:&str,r:&crate::cloud_reconciliation::ingestion::Record)->Result<(),CatalogError>{
+        self.cloud_register_dated(device,kind,r,None)
+    }
+    #[cfg(feature="experimental-cloud-ingestion")]
+    pub(crate) fn cloud_register_dated(&self,device:&str,kind:&str,r:&crate::cloud_reconciliation::ingestion::Record,examined:Option<Option<&crate::embedded_date::EmbeddedCaptureDate>>)->Result<(),CatalogError>{
+        if r.disposition!=crate::cloud_reconciliation::ingestion::ReceiptDisposition::PublishedOriginal{return Err(rusqlite::Error::InvalidQuery.into())}
+        let tx=rusqlite::Transaction::new_unchecked(&self.db,rusqlite::TransactionBehavior::Immediate)?;
+        if self.cloud_alias(r)?.is_some()||self.cloud_destination_known(r)?{return Err(rusqlite::Error::InvalidQuery.into())}
+        let (asset,resource_kind)=if let Some(parent)=&r.live_still{
+            if kind!="video"||r.uuid.is_some()||device!=r.scope_key||parent==&r.role_key||!r.rel.ends_with(".mov"){
+                return Err(rusqlite::Error::InvalidQuery.into())
+            }
+            let id=self.cloud_still_asset(&r.scope_key,parent)?.ok_or(rusqlite::Error::InvalidQuery)?;
+            if tx.query_row("SELECT EXISTS(SELECT 1 FROM resources WHERE asset_id=?1 AND kind!='original')",[id],|row|row.get::<_,bool>(0))?{
+                return Err(rusqlite::Error::InvalidQuery.into())
+            }
+            (id,"live_video")
+        }else{
+            let source=if r.uuid.is_some(){crate::apple_archive_bindings::APPLE_SOURCE}else{"icloud_native"};
+            let dev=self.device(source,device,None)?;
+            let logical=format!("cloud-role-{}",r.role_key);
+            let asset=tx.query_row("INSERT INTO assets(device_id,asset_uuid,kind,favorite,hidden,deleted_in_source)
+                VALUES(?1,?2,?3,0,0,0) RETURNING id",params![dev,logical,kind],|row|row.get::<_,i64>(0))?;
+            (asset,"original")
+        };
+        let resource=tx.query_row("INSERT INTO resources(asset_id,kind,rel_path,size,sha256)
+            VALUES(?1,?2,?3,?4,?5) RETURNING id",params![asset,resource_kind,r.rel,r.size as i64,r.sha],|row|row.get::<_,i64>(0))?;
+        tx.execute("INSERT INTO cloud_ingested_role VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![r.role_key,r.scope_key,r.evidence,r.source_version,r.tier.code(),r.disposition.code(),resource,r.rel,r.size as i64,r.sha])?;
+        if r.live_still.is_none(){if let Some(date)=examined{self.cloud_record_date(r,date)?;}}
+        tx.commit()?;Ok(())
+    }
+
+    /// Only exact independent original receipt may record date evidence.
+    #[cfg(feature="experimental-cloud-ingestion")]
+    pub(crate) fn cloud_needs_date(&self,r:&crate::cloud_reconciliation::ingestion::Record)->Result<bool,CatalogError>{
+        use crate::cloud_reconciliation::ingestion::ReceiptDisposition;
+        if r.disposition!=ReceiptDisposition::PublishedOriginal{return Ok(false)}
+        Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM cloud_ingested_role c JOIN resources x ON x.id=c.resource_id JOIN assets a ON a.id=x.asset_id
+            WHERE c.role_key=?1 AND c.source_version=?2 AND c.sha=?3 AND c.disposition='published_original' AND x.sha256=c.sha AND x.size=c.size AND x.rel_path=c.rel_path
+            AND a.hidden=0 AND a.deleted_in_source=0 AND a.taken_at_utc IS NULL AND NOT EXISTS(SELECT 1 FROM embedded_capture_dates e WHERE e.resource_id=x.id AND e.asset_id=x.asset_id AND e.source_sha=x.sha256 AND e.source_size=x.size)
+            AND NOT EXISTS(SELECT 1 FROM cloud_date_examined d WHERE d.role_key=c.role_key AND d.source_version=c.source_version AND d.sha=c.sha))",params![r.role_key,r.source_version,r.sha],|row|row.get(0))?)
+    }
+    #[cfg(feature="experimental-cloud-ingestion")]
+    pub(crate) fn cloud_record_date(&self,r:&crate::cloud_reconciliation::ingestion::Record,date:Option<&crate::embedded_date::EmbeddedCaptureDate>)->Result<(),CatalogError>{
+        use crate::embedded_date::{valid_evidence,EmbeddedDateSource};
+        if !self.cloud_needs_date(r)?||self.cloud_alias_prior(r)?!=Some(true){return Ok(())}
+        if let Some(date)=date.filter(|d|valid_evidence(d)){
+            let (kind,source)=match date.source{EmbeddedDateSource::ExifOriginal=>("photo","exif_original"),EmbeddedDateSource::QuickTimeCreationDate=>("video","quicktime_creation")};
+            self.db.execute("INSERT OR IGNORE INTO embedded_capture_dates(resource_id,asset_id,source_sha,source_size,local_iso,utc_offset_minutes,source)
+                SELECT x.id,x.asset_id,x.sha256,x.size,?4,?5,?6 FROM cloud_ingested_role c JOIN resources x ON x.id=c.resource_id JOIN assets a ON a.id=x.asset_id
+                WHERE c.role_key=?1 AND c.source_version=?2 AND c.sha=?3 AND c.disposition='published_original' AND x.sha256=c.sha AND x.size=c.size AND x.rel_path=c.rel_path
+                AND a.hidden=0 AND a.deleted_in_source=0 AND a.taken_at_utc IS NULL AND a.kind=?7 AND x.kind='original'",
+                params![r.role_key,r.source_version,r.sha,date.local_iso,date.utc_offset_minutes,source,kind])?;
+        }
+        self.db.execute("INSERT OR REPLACE INTO cloud_date_examined VALUES(?1,?2,?3)",params![r.role_key,r.source_version,r.sha])?;
+        Ok(())
+    }
+
+    /// Source timestamp repair is metadata-only after current exact verified
+    /// journal/catalog role and retained physical resource agreement.
+    #[cfg(feature="experimental-cloud-ingestion")]
+    pub(crate) fn cloud_record_provider_date(&self,r:&crate::cloud_reconciliation::ingestion::Record,ms:Option<i64>)->Result<(),CatalogError>{
+        use crate::cloud_reconciliation::ingestion::ReceiptDisposition;
+        let Some(ms)=ms.filter(|v|(-62135596800000..253402300800000).contains(v))else{return Ok(())};
+        if r.disposition!=ReceiptDisposition::PublishedOriginal||self.cloud_alias_prior(r)?!=Some(true){return Ok(())}
+        let seconds=ms.div_euclid(1000);let millis=ms.rem_euclid(1000);
+        let utc:Option<String>=self.db.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%S',?1,'unixepoch')||printf('.%03dZ',?2)",params![seconds,millis],|row|row.get(0))?;
+        let Some(utc)=utc.filter(|s|s.len()==24)else{return Ok(())};
+        self.db.execute("INSERT OR IGNORE INTO cloud_capture_dates(resource_id,asset_id,source_sha,source_size,source_version,capture_utc_ms,capture_utc)
+            SELECT x.id,x.asset_id,x.sha256,x.size,c.source_version,?4,?5 FROM cloud_ingested_role c JOIN resources x ON x.id=c.resource_id JOIN assets a ON a.id=x.asset_id
+            WHERE c.role_key=?1 AND c.source_version=?2 AND c.sha=?3 AND c.disposition='published_original' AND x.sha256=c.sha AND x.size=c.size AND x.rel_path=c.rel_path
+            AND a.hidden=0 AND a.deleted_in_source=0 AND a.taken_at_utc IS NULL AND x.kind='original'",
+            params![r.role_key,r.source_version,r.sha,ms,utc])?;Ok(())
+    }
+
     /// Index only an identity read from verified original bytes. A None
     /// records that the current SHA has been inspected, not a relationship.
     pub fn record_live_identity(&self,sha:&str,identity:Option<(&str,&str)>)->Result<(),CatalogError>{
@@ -388,6 +640,7 @@ impl Catalog {
     /// Cleanup protects ambiguous/incomplete Live resources even without a unique link.
     pub fn live_protected_assets(&self)->Result<std::collections::HashSet<i64>,CatalogError>{
         let mut stmt=self.db.prepare("SELECT DISTINCT r.asset_id FROM resources r JOIN live_identity l ON l.resource_id=r.id WHERE l.source_sha=r.sha256 AND l.role IS NOT NULL
+            UNION SELECT DISTINCT asset_id FROM resources WHERE kind='live_video'
             UNION SELECT DISTINCT m.asset_id FROM apple_media_subtypes m WHERE m.kind='live_photo'")?;
         let ids=stmt.query_map([],|r|r.get::<_,i64>(0))?.collect::<Result<std::collections::HashSet<_>,_>>()?;
         Ok(ids)
@@ -461,9 +714,13 @@ impl Catalog {
     /// only traversal hints; the caller still validates exact ordinary files.
     pub fn latest_browse_paths(&self,limit:usize)->Result<Vec<String>,CatalogError>{
         let mut stmt=self.db.prepare(
-            "SELECT r.rel_path FROM resources r JOIN assets a ON a.id=r.asset_id
+            "SELECT r.rel_path FROM resources r JOIN assets a ON a.id=r.asset_id LEFT JOIN embedded_capture_dates e ON e.resource_id=r.id AND e.asset_id=r.asset_id AND e.source_sha=r.sha256 AND e.source_size=r.size
+                 AND a.date_source IS NOT 'apple_capture' AND r.kind='original'
+                 AND NOT EXISTS(SELECT 1 FROM resources z WHERE z.asset_id=r.asset_id AND z.kind='live_video')
+                 AND NOT EXISTS(SELECT 1 FROM live_identity z WHERE z.resource_id=r.id AND z.source_sha=r.sha256 AND z.role IS NOT NULL)
+                 LEFT JOIN cloud_capture_dates ccd ON ccd.resource_id=r.id AND ccd.asset_id=r.asset_id AND ccd.source_sha=r.sha256 AND ccd.source_size=r.size AND r.kind='original' AND a.taken_at_utc IS NULL
              WHERE a.hidden=0
-             ORDER BY a.taken_at_utc IS NULL, a.taken_at_utc DESC, a.id DESC,
+             ORDER BY COALESCE(e.local_iso,a.taken_at_utc,ccd.capture_utc) IS NULL,COALESCE(e.local_iso,a.taken_at_utc,ccd.capture_utc) DESC,a.id DESC,
                       CASE WHEN r.kind='original' THEN 0 ELSE 1 END, r.id DESC
              LIMIT ?1")?;
         let rows=stmt.query_map([limit.min(512) as i64],|r|r.get::<_,String>(0))?;
@@ -472,8 +729,12 @@ impl Catalog {
     pub fn library(&self) -> Result<Vec<LibraryItem>, CatalogError> {
         let mut sql = self.db.prepare(
             "SELECT a.id, a.asset_uuid, a.kind, a.favorite, a.hidden, a.deleted_in_source,
-                    a.taken_at_utc, r.kind, r.rel_path, r.size, r.sha256, a.date_source, a.tz_offset_minutes, r.imported_at
-             FROM resources r JOIN assets a ON a.id = r.asset_id ORDER BY r.id",
+                    COALESCE(a.taken_at_utc,ccd.capture_utc), r.kind, r.rel_path, r.size, r.sha256, CASE WHEN ccd.resource_id IS NOT NULL THEN 'icloud_asset_date' ELSE a.date_source END, a.tz_offset_minutes, r.imported_at, e.local_iso, e.utc_offset_minutes, e.source
+             FROM resources r JOIN assets a ON a.id = r.asset_id LEFT JOIN embedded_capture_dates e ON e.resource_id=r.id AND e.asset_id=r.asset_id AND e.source_sha=r.sha256 AND e.source_size=r.size
+                 AND a.date_source IS NOT 'apple_capture' AND r.kind='original'
+                 AND NOT EXISTS(SELECT 1 FROM resources z WHERE z.asset_id=r.asset_id AND z.kind='live_video')
+                 AND NOT EXISTS(SELECT 1 FROM live_identity z WHERE z.resource_id=r.id AND z.source_sha=r.sha256 AND z.role IS NOT NULL)
+                 LEFT JOIN cloud_capture_dates ccd ON ccd.resource_id=r.id AND ccd.asset_id=r.asset_id AND ccd.source_sha=r.sha256 AND ccd.source_size=r.size AND r.kind='original' AND a.taken_at_utc IS NULL ORDER BY r.id",
         )?;
         let rows = sql
             .query_map([], |row| {
@@ -492,6 +753,7 @@ impl Catalog {
                     date_source: row.get(11)?,
                     tz_offset_minutes: row.get(12)?,
                     imported_at: row.get(13)?,
+                    embedded_original_local: row.get(14)?, embedded_original_offset_minutes: row.get(15)?, embedded_original_source: row.get(16)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -504,8 +766,12 @@ impl Catalog {
         let pattern = format!("%{}%", q.trim());
         let mut sql = self.db.prepare(
             "SELECT a.id, a.asset_uuid, a.kind, a.favorite, a.hidden, a.deleted_in_source,
-                    a.taken_at_utc, r.kind, r.rel_path, r.size, r.sha256, a.date_source, a.tz_offset_minutes, r.imported_at
-             FROM resources r JOIN assets a ON a.id = r.asset_id
+                    COALESCE(a.taken_at_utc,ccd.capture_utc), r.kind, r.rel_path, r.size, r.sha256, CASE WHEN ccd.resource_id IS NOT NULL THEN 'icloud_asset_date' ELSE a.date_source END, a.tz_offset_minutes, r.imported_at, e.local_iso, e.utc_offset_minutes, e.source
+             FROM resources r JOIN assets a ON a.id = r.asset_id LEFT JOIN embedded_capture_dates e ON e.resource_id=r.id AND e.asset_id=r.asset_id AND e.source_sha=r.sha256 AND e.source_size=r.size
+                 AND a.date_source IS NOT 'apple_capture' AND r.kind='original'
+                 AND NOT EXISTS(SELECT 1 FROM resources z WHERE z.asset_id=r.asset_id AND z.kind='live_video')
+                 AND NOT EXISTS(SELECT 1 FROM live_identity z WHERE z.resource_id=r.id AND z.source_sha=r.sha256 AND z.role IS NOT NULL)
+                 LEFT JOIN cloud_capture_dates ccd ON ccd.resource_id=r.id AND ccd.asset_id=r.asset_id AND ccd.source_sha=r.sha256 AND ccd.source_size=r.size AND r.kind='original' AND a.taken_at_utc IS NULL
              WHERE r.rel_path LIKE ?1 OR a.asset_uuid LIKE ?1 OR a.kind LIKE ?1
              ORDER BY r.id",
         )?;
@@ -526,6 +792,7 @@ impl Catalog {
                     date_source: row.get(11)?,
                     tz_offset_minutes: row.get(12)?,
                     imported_at: row.get(13)?,
+                    embedded_original_local: row.get(14)?, embedded_original_offset_minutes: row.get(15)?, embedded_original_source: row.get(16)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -626,6 +893,16 @@ CREATE TABLE resources (
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cloud_capture_v12_migrates_v11_without_rewriting_existing_assets(){
+        let d=tempfile::tempdir().unwrap();let path=d.path().join("catalog.db");let c=Catalog::open(&path).unwrap();
+        let dev=c.device("folder","fixture",None).unwrap();let id=c.insert_imported_asset(dev,"old","photo",ImportMetadata::file_modified("2021-01-01T00:00:00Z")).unwrap();
+        c.db.execute_batch("DROP TABLE cloud_capture_dates;PRAGMA user_version=11;").unwrap();drop(c);
+        let c=Catalog::open(&path).unwrap();assert_eq!(c.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),12);
+        assert_eq!(c.db.query_row("SELECT taken_at_utc FROM assets WHERE id=?1",[id],|r|r.get::<_,String>(0)).unwrap(),"2021-01-01T00:00:00Z");
+        assert_eq!(c.db.query_row("SELECT COUNT(*) FROM cloud_capture_dates",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+    }
+
         #[test]
     fn verified_live_links_preserve_original_ids_and_reject_ambiguity(){
         let d=tempfile::tempdir().unwrap();let c=Catalog::open(&d.path().join("catalog.db")).unwrap();

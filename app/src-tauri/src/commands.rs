@@ -21,6 +21,9 @@ pub struct ItemDto {
     pub taken_at_utc: Option<String>,
     pub date_source: Option<String>,
     pub tz_offset_minutes: Option<i64>,
+    pub embedded_original_local: Option<String>,
+    pub embedded_original_offset_minutes: Option<i64>,
+    pub embedded_original_source: Option<String>,
     pub imported_at: String,
     pub resource_kind: String,
     pub rel_path: String,
@@ -80,7 +83,7 @@ pub(crate) fn to_dto(a:&Archive,items:Vec<ifoto_core::catalog::LibraryItem>)->Ve
     let links:std::collections::HashMap<_,_>=a.catalog.live_links().unwrap_or_default().into_iter().map(|l|(l.sha256.clone(),l)).collect();
     items.into_iter().map(|i|{
         let link=links.get(&i.sha256);
-        ItemDto{asset_id:i.asset_id,asset_uuid:i.asset_uuid,kind:i.kind,favorite:i.favorite,hidden:i.hidden,taken_at_utc:i.taken_at_utc,date_source:i.date_source,tz_offset_minutes:i.tz_offset_minutes,imported_at:i.imported_at,
+        ItemDto{asset_id:i.asset_id,asset_uuid:i.asset_uuid,kind:i.kind,favorite:i.favorite,hidden:i.hidden,taken_at_utc:i.taken_at_utc,date_source:i.date_source,tz_offset_minutes:i.tz_offset_minutes,embedded_original_local:i.embedded_original_local,embedded_original_offset_minutes:i.embedded_original_offset_minutes,embedded_original_source:i.embedded_original_source,imported_at:i.imported_at,
             resource_kind:i.resource_kind,rel_path:i.rel_path.clone(),abs_path:String::new(),size:i.size,sha256:i.sha256,
             live_companion_asset_id:link.map(|l|l.companion_asset_id),live_companion_rel_path:link.map(|l|l.companion_rel_path.clone()),live_is_motion:link.is_some_and(|l|l.is_motion),verified_import:true,available:true,browse_session:None}
     }).collect()
@@ -193,7 +196,9 @@ pub async fn import_folder(
         worker.approve(selected.clone())?;
         (selected,guard.archive.as_ref().unwrap().meta.clone(),worker.clone(),worker.queue_epoch.load(std::sync::atomic::Ordering::Acquire))
     };
+    let wifi_yield=app.state::<crate::apple_auto::AutoState>().yield_for_writer()?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _wifi_yield=wifi_yield;
         let _gate=worker.gate.lock().map_err(|_|"Очередь недоступна".to_string())?;
         if worker.stop.load(std::sync::atomic::Ordering::Acquire) {return Err("Архив закрыт".into());}
         if worker.resetting.load(std::sync::atomic::Ordering::Acquire)||worker.queue_epoch.load(std::sync::atomic::Ordering::Acquire)!=epoch{return Err("Выбор отменён при завершении очереди; выберите файлы снова".into())}
@@ -217,6 +222,8 @@ pub fn retry_job(state: State<'_,Mutex<AppState>>,sessions:State<'_,crate::usb_s
     let paused=worker.paused.load(std::sync::atomic::Ordering::Acquire);
     jobs.synchronize_pause(paused);
     let job=jobs.retry_candidate(id).map_err(|e|e.to_string())?.ok_or("Задача не ожидает повтора")?;
+    if job.is_retired_icloud(){return Err("Старый локальный импорт iCloud больше не поддерживается. Запись сохранена.".into())}
+    if job.transport.as_deref()==Some("apple_wifi"){return Err("Для повтора Wi-Fi откройте синхронизацию iPhone.".into())}
     match job.source.as_str(){
         "apple_usb"=>sessions.with_completed_scan(worker,|device|{
             if device!=Some(job.source_device_id.as_str()){return Err("Подключите исходный iPhone и дождитесь полного сканирования USB".into())}
@@ -278,14 +285,20 @@ pub async fn usb_gallery(state:State<'_,Mutex<AppState>>,device:String,cursor:Op
 }
 
 #[tauri::command]
-pub async fn usb_thumbnails(state:State<'_,Mutex<AppState>>,sessions:State<'_,crate::usb_session::UsbSessionState>,device:String,paths:Vec<String>)->Result<Vec<Option<String>>,String>{
+pub async fn usb_thumbnails(state:State<'_,Mutex<AppState>>,sessions:State<'_,crate::usb_session::UsbSessionState>,device:String,token:String,paths:Vec<String>)->Result<Vec<Option<String>>,String>{
     let worker=need_archive(&state)?.importer.clone().ok_or("Archive unavailable")?;
     let gate=sessions.io_gate();
-    tauri::async_runtime::spawn_blocking(move ||{
+    let (files,cancel)=sessions.thumbnail_grant(&worker,&token,&device,&paths)?;
+    let worker_run=worker.clone();let cancel_run=cancel.clone();let device_run=device.clone();
+    let result=tauri::async_runtime::spawn_blocking(move ||{
         let _io=gate.lock().map_err(|_|"USB connection unavailable")?;
-        let files=worker.usb_preview_files(&device,&paths)?;
-        crate::usb::runtime()?.block_on(crate::usb::thumbnails(&device,&files))
-    }).await.map_err(|e|e.to_string())?}
+        crate::usb::runtime()?.block_on(crate::usb::thumbnails_checked(&device_run,&files,||{
+            !cancel_run.load(std::sync::atomic::Ordering::Acquire)&&!worker_run.stop.load(std::sync::atomic::Ordering::Acquire)
+        }))
+    }).await.map_err(|e|e.to_string())?;
+    if !sessions.thumbnail_grant_current(&worker,&token,&device,&cancel){return Err("USB gallery replaced".into())}
+    result
+}
 
 #[derive(Serialize,Clone)]
 struct UsbEnqueueProgress {
@@ -305,7 +318,9 @@ pub async fn usb_enqueue(app:AppHandle,state:State<'_,Mutex<AppState>>,device:St
         if worker.resetting.load(std::sync::atomic::Ordering::Acquire){return Err("Очередь завершается".into())}
         (guard.archive.as_ref().unwrap().meta.clone(),worker.clone(),worker.queue_epoch.load(std::sync::atomic::Ordering::Acquire))
     };
+    let wifi_yield=app.state::<crate::apple_auto::AutoState>().yield_for_writer()?;
     tauri::async_runtime::spawn_blocking(move ||{
+        let _wifi_yield=wifi_yield;
         let _gate=worker.gate.lock().map_err(|_|"Очередь недоступна")?;
         if worker.stop.load(std::sync::atomic::Ordering::Acquire){return Err("Архив закрыт".into())}
         if worker.resetting.load(std::sync::atomic::Ordering::Acquire)||worker.queue_epoch.load(std::sync::atomic::Ordering::Acquire)!=epoch{return Err("Выбор отменён при завершении очереди; выберите файлы снова".into())}
@@ -378,7 +393,9 @@ pub async fn reindex_live_page(state:State<'_,Mutex<AppState>>,archive_path:Stri
     }).await.map_err(|_|"Индексация недоступна".to_string())?
 }
 pub(crate) fn merge_browse(a:&Archive,items:Vec<ItemDto>,query:Option<&str>)->Vec<ItemDto>{
-    let rows=a.browse.rows();
+    // When the first import creates Imported, drop old plain-folder grants
+    // from this response immediately; status polling starts the new scope once.
+    let rows=if a.browse.scope_narrowed(){Vec::new()}else{a.browse.rows()};
     let suppressed=crate::cleanup_delete::quarantined_group_paths(a);
     // Exact relative spelling prevents a case-colliding or same-size unrelated
     // browse row from being given another item's mutable catalog identity.
@@ -388,14 +405,24 @@ pub(crate) fn merge_browse(a:&Archive,items:Vec<ItemDto>,query:Option<&str>)->Ve
     let mut fresh_checks=0usize;
     // A just-published catalog resource may not yet be in the browse snapshot.
     // Verify only exact ordinary paths and sizes, bounded per response.
-    for item in items{
+    // Catalog resources are ordered by insertion ID. Favor newest publications
+    // when a burst outruns this bounded verification budget. Final chronological
+    // ordering below remains independent of iteration order.
+    for item in items.into_iter().rev(){
         let key=item.rel_path.replace('\\',"/");
         if suppressed.contains(&key){known.insert(key);continue}
         let indexed=index.get(key.as_str()).is_some_and(|size|*size==item.size);
         let missing=!index.contains_key(key.as_str());
         let fresh=if missing&&fresh_checks<128{
             fresh_checks+=1;
-            crate::folder_browse::checked_browse_path(&a.root,&key).is_some_and(|(_,holds)|holds.last().and_then(|f|f.metadata().ok()).is_some_and(|m|m.len()==item.size))
+            crate::folder_browse::checked_browse_path(&a.root,&key).is_some_and(|(path,holds)|{
+                let Some(file)=holds.last() else{return false};let Ok(meta)=file.metadata() else{return false};
+                if meta.len()!=item.size{return false}
+                // The exact ordinary handle and ancestors are held until the
+                // row is recorded. Preserve session and reuse this proof on the
+                // next catalog snapshot instead of rescanning every imported file.
+                a.browse.remember_catalog_row(&key,&path,&meta,crate::cleanup::cleanup_file_identity(file));true
+            })
         }else{false};
         if item.hidden||indexed||fresh{known.insert(key);}
         if indexed||fresh{result.push(item)}
@@ -408,20 +435,49 @@ pub(crate) fn merge_browse(a:&Archive,items:Vec<ItemDto>,query:Option<&str>)->Ve
         result.push(ItemDto{
             asset_id:row.id,asset_uuid:format!("browse-{}-{}",a.browse.session,row.id),
             kind:if row.is_video{"video".into()}else{"photo".into()},favorite:false,hidden:false,
-            taken_at_utc,date_source,tz_offset_minutes:None,imported_at:String::new(),resource_kind:"original".into(),
+            taken_at_utc,date_source,tz_offset_minutes:None,embedded_original_local:None,embedded_original_offset_minutes:None,embedded_original_source:None,imported_at:String::new(),resource_kind:"original".into(),
             rel_path:row.rel,abs_path:String::new(),size:row.size,sha256:String::new(),
             live_companion_asset_id:None,live_companion_rel_path:None,live_is_motion:false,
             verified_import:false,available:true,browse_session:Some(a.browse.session),
         });
     }
     // Stable newest-first response regardless of filesystem discovery order.
-    result.sort_unstable_by(|a,b|b.taken_at_utc.cmp(&a.taken_at_utc).then_with(||a.rel_path.cmp(&b.rel_path)));
+    result.sort_unstable_by(|a,b|b.embedded_original_local.as_ref().or(b.taken_at_utc.as_ref()).cmp(&a.embedded_original_local.as_ref().or(a.taken_at_utc.as_ref())).then_with(||a.rel_path.cmp(&b.rel_path)));
     result
 }
 
 #[cfg(test)]
 mod recent_browse_tests{
     use super::*;
+    #[test]
+    fn first_import_narrows_plain_scope_and_revokes_old_grants_once(){
+        let d=tempfile::tempdir().unwrap();let root=d.path().canonicalize().unwrap();std::fs::write(root.join("outside.jpg"),b"old").unwrap();
+        let mut a=Archive::open(root.clone()).unwrap();for _ in 0..100{if a.browse.status().done{break}std::thread::sleep(std::time::Duration::from_millis(10));}assert!(a.browse.status().done);
+        assert!(!a.browse.scope_narrowed());let original=a.browse.session;let cancel=a.browse.cancel_flag();assert!(a.browse.rows().iter().any(|r|r.rel=="outside.jpg"));
+        std::fs::create_dir_all(root.join("imported")).unwrap();std::fs::write(root.join("imported/inside.jpg"),b"new").unwrap();
+        assert!(a.browse.scope_narrowed());assert!(merge_browse(&a,Vec::new(),None).is_empty());
+        refresh_if_scope_narrowed(&mut a);let managed=a.browse.session;assert_ne!(managed,original);assert!(cancel.load(std::sync::atomic::Ordering::Acquire));
+        refresh_if_scope_narrowed(&mut a);assert_eq!(a.browse.session,managed);assert!(!a.browse.scope_narrowed());
+        for _ in 0..100{if a.browse.status().done{break}std::thread::sleep(std::time::Duration::from_millis(10));}assert!(a.browse.status().done);
+        let rows=merge_browse(&a,Vec::new(),None);assert_eq!(rows.len(),1);assert_eq!(rows[0].rel_path,"imported/inside.jpg");
+    }
+    #[test]
+    fn catalog_burst_keeps_browse_session_and_publishes_all_verified_rows(){
+        let d=tempfile::tempdir().unwrap();let root=d.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("imported")).unwrap();std::fs::write(root.join("imported/existing.jpg"),b"old").unwrap();
+        let a=Archive::open(root.clone()).unwrap();
+        for _ in 0..100{if a.browse.status().done{break}std::thread::sleep(std::time::Duration::from_millis(10));}assert!(a.browse.status().done);
+        let session=a.browse.session;let old=a.browse.rows()[0].clone();let dev=a.catalog.device("apple_usb","synthetic",None).unwrap();
+        for n in 0..137{
+            let rel=format!("imported/new-{n}.jpg");let bytes=n.to_string().into_bytes();let sha=Sha256::digest(&bytes).iter().map(|b|format!("{b:02x}")).collect::<String>();
+            std::fs::write(root.join(&rel),&bytes).unwrap();let id=a.catalog.upsert_asset(dev,&format!("new-{n}"),"photo",None,None,false,false,false).unwrap();
+            a.catalog.record_resource(id,ifoto_core::catalog::ResourceKind::Original,&rel,bytes.len() as u64,&sha).unwrap();
+        }
+        let first=merge_browse(&a,to_dto(&a,a.catalog.library().unwrap()),None);assert_eq!(first.len(),129);assert_eq!(a.browse.status().found,129);
+        let second=merge_browse(&a,to_dto(&a,a.catalog.library().unwrap()),None);assert_eq!(second.len(),138);assert_eq!(a.browse.status().found,138);
+        assert_eq!(a.browse.session,session);assert_eq!(a.browse.lookup(old.id,&old.rel).unwrap().size,old.size);assert!(second.iter().any(|x|x.rel_path==old.rel&&x.asset_id==old.id&&x.browse_session==Some(session)));
+        let revision=a.browse.status().revision;let third=merge_browse(&a,to_dto(&a,a.catalog.library().unwrap()),None);assert_eq!(third.len(),138);assert_eq!(a.browse.status().revision,revision);assert_eq!(a.browse.rows().iter().map(|r|r.id).collect::<std::collections::HashSet<_>>().len(),138);
+    }
     #[test]
     fn catalog_identity_visible_even_before_import_is_in_scan(){
         let d=tempfile::tempdir().unwrap();let root=d.path().canonicalize().unwrap();
@@ -443,9 +499,12 @@ mod recent_browse_tests{
 }
 #[derive(Serialize)]
 pub struct BrowseStatusDto{pub archive_path:String,pub session:u64,pub status:crate::folder_browse::BrowseStatus}
+fn refresh_if_scope_narrowed(a:&mut Archive){
+    if a.browse.scope_narrowed(){a.browse=crate::folder_browse::FolderBrowse::start_prioritized(a.root.clone(),a.catalog.latest_browse_paths(256).unwrap_or_default());}
+}
 #[tauri::command]
 pub fn get_browse_status(state:State<'_,Mutex<AppState>>)->Result<BrowseStatusDto,String>{
-    let guard=need_archive(&state)?;let a=guard.archive.as_ref().unwrap();
+    let mut guard=need_archive(&state)?;let a=guard.archive.as_mut().unwrap();refresh_if_scope_narrowed(a);
     Ok(BrowseStatusDto{archive_path:a.root.to_string_lossy().into_owned(),session:a.browse.session,status:a.browse.status()})
 }
 
@@ -544,6 +603,13 @@ pub fn get_jobs_page(state:State<'_,Mutex<AppState>>,filter:String,before:Option
     Ok(JobPageDto{jobs:rows.into_iter().map(|j|JobDto{id:j.id,state:j.state,source:j.source,expected_size:j.expected_size,bytes_done:j.bytes_done,rel_path:j.rel_path,attempts:j.attempts,transport:j.transport,last_error:j.last_error,updated_at:j.updated_at}).collect(),next})
 }
 #[tauri::command]
+pub fn get_manual_jobs_page(state:State<'_,Mutex<AppState>>,filter:String,before:Option<i64>)->Result<JobPageDto,String>{
+    let guard=need_archive(&state)?;let jobs=&guard.archive.as_ref().unwrap().jobs;
+    let mut rows=jobs.manual_journal_page(&filter,before,51).map_err(|e|e.to_string())?;
+    let more=rows.len()>50;rows.truncate(50);let next=if more{rows.last().map(|j|j.id)}else{None};
+    Ok(JobPageDto{jobs:rows.into_iter().map(|j|JobDto{id:j.id,state:j.state,source:j.source,expected_size:j.expected_size,bytes_done:j.bytes_done,rel_path:j.rel_path,attempts:j.attempts,transport:j.transport,last_error:j.last_error,updated_at:j.updated_at}).collect(),next})
+}
+#[tauri::command]
 pub fn archive_completed_jobs(state:State<'_,Mutex<AppState>>)->Result<usize,String>{
     let guard=need_archive(&state)?;let worker=guard.importer.as_ref().ok_or("Импорт недоступен")?;
     let _gate=worker.gate.try_lock().map_err(|_|"Дождитесь окончания текущего файла")?;
@@ -551,6 +617,15 @@ pub fn archive_completed_jobs(state:State<'_,Mutex<AppState>>)->Result<usize,Str
     let jobs=&guard.archive.as_ref().unwrap().jobs;let summary=jobs.queue_summary().map_err(|e|e.to_string())?;
     if summary.copying+summary.verifying>0||(!worker.paused.load(std::sync::atomic::Ordering::Acquire)&&summary.discovered+summary.queued>0){return Err("Приостановите импорт или дождитесь окончания".into())}
     jobs.acknowledge_done().map_err(|e|e.to_string())
+}
+#[tauri::command]
+pub fn archive_completed_manual_jobs(state:State<'_,Mutex<AppState>>)->Result<usize,String>{
+    let guard=need_archive(&state)?;let worker=guard.importer.as_ref().ok_or("Импорт недоступен")?;
+    let _gate=worker.gate.try_lock().map_err(|_|"Дождитесь окончания текущего файла")?;
+    if worker.stop.load(std::sync::atomic::Ordering::Acquire){return Err("Архив закрыт".into())}
+    let jobs=&guard.archive.as_ref().unwrap().jobs;let summary=jobs.manual_queue_summary().map_err(|e|e.to_string())?;
+    if summary.copying+summary.verifying>0||(!worker.paused.load(std::sync::atomic::Ordering::Acquire)&&summary.discovered+summary.queued>0){return Err("Приостановите импорт или дождитесь окончания".into())}
+    jobs.acknowledge_manual_done().map_err(|e|e.to_string())
 }
 #[derive(Serialize)]
 pub struct CancelQueueDto{cancelled:u64,archived_done:u64,archived_errors:u64}
@@ -597,6 +672,14 @@ pub fn get_queue_summary(state:State<'_,Mutex<AppState>>)->Result<QueueSummaryDt
         verified_bytes:s.verified_bytes,known_total_bytes:s.known_total_bytes,unknown_sizes:s.unknown_sizes})
 }
 #[tauri::command]
+pub fn get_manual_queue_summary(state:State<'_,Mutex<AppState>>)->Result<QueueSummaryDto,String>{
+    let guard=need_archive(&state)?;
+    let s=guard.archive.as_ref().unwrap().jobs.manual_queue_summary().map_err(|e|e.to_string())?;
+    Ok(QueueSummaryDto{total:s.total,archived_done:s.archived_done,archived_errors:s.archived_errors,archived_cancelled:s.archived_cancelled,discovered:s.discovered,queued:s.queued,copying:s.copying,verifying:s.verifying,
+        done:s.done,paused:s.paused,error:s.error,source_unavailable:s.source_unavailable,
+        verified_bytes:s.verified_bytes,known_total_bytes:s.known_total_bytes,unknown_sizes:s.unknown_sizes})
+}
+#[tauri::command]
 pub fn pause_queue(state: State<'_, Mutex<AppState>>) -> Result<ConfigDto, String> {
     let guard = need_archive(&state)?;
     let archive = guard.archive.as_ref().unwrap();
@@ -607,18 +690,62 @@ pub fn pause_queue(state: State<'_, Mutex<AppState>>) -> Result<ConfigDto, Strin
 
 #[derive(Serialize)]
 pub struct ResumeDto {config:ConfigDto,matched:u32,unavailable:u32,pending:u32}
-#[tauri::command]
-pub fn resume_queue(state:State<'_,Mutex<AppState>>,sessions:State<'_,crate::usb_session::UsbSessionState>)->Result<ResumeDto,String>{
+struct ResumeRequest{
+    worker:Arc<crate::importer::ImporterHandle>,
+    epoch:u64,
+}
+fn resume_request(app:&AppHandle)->Result<ResumeRequest,String>{
+    use std::sync::atomic::Ordering;
+    let state=app.state::<Mutex<AppState>>();
+    let guard=need_archive(&state)?;
+    let archive=guard.archive.as_ref().unwrap();
+    let worker=guard.importer.clone().ok_or("Импорт недоступен")?;
+    if worker.stop.load(Ordering::Acquire){return Err("Архив закрыт".into())}
+    if worker.resetting.load(Ordering::Acquire)||archive.jobs.cancellation_requested().map_err(|e|e.to_string())?{
+        return Err("Очередь завершается; последняя отмена ещё выполняется".into())
+    }
+    let epoch=worker.queue_epoch.load(Ordering::Acquire);
+    Ok(ResumeRequest{worker,epoch})
+}
+fn wait_resume_gate<T>(auto:&crate::apple_auto::AutoState,request:&ResumeRequest,apply:impl FnOnce()->Result<T,String>)->Result<T,String>{
+    use std::sync::atomic::Ordering;
+    // Request cooperative yield first; this prevents the continuous Wi-Fi
+    // session grabbing another file while the manual resume waits.
+    let _yield=auto.yield_for_writer()?;
+    // No AppState or USB registry lock is held while waiting for this gate.
+    let _gate=request.worker.gate.lock().map_err(|_|"Очередь недоступна")?;
+    if request.worker.stop.load(Ordering::Acquire)||request.worker.resetting.load(Ordering::Acquire)||
+        request.worker.queue_epoch.load(Ordering::Acquire)!=request.epoch{return Err("Архив или очередь изменились; продолжение отменено".into())}
+    apply()
+}
+fn finish_resume(app:&AppHandle,request:ResumeRequest)->Result<ResumeDto,String>{
+    use std::sync::atomic::Ordering;
+    let auto=app.state::<crate::apple_auto::AutoState>();
+    wait_resume_gate(&auto,&request,||{
+    let state=app.state::<Mutex<AppState>>();
     let guard=need_archive(&state)?;
     let archive=guard.archive.as_ref().unwrap();
     let worker=guard.importer.as_ref().ok_or("Импорт недоступен")?;
-    let _gate=worker.gate.try_lock().map_err(|_|"Дождитесь завершения текущего файла и повторите")?;
-    if worker.stop.load(std::sync::atomic::Ordering::Acquire){return Err("Архив закрыт".into())}
-    if worker.resetting.load(std::sync::atomic::Ordering::Acquire)||archive.jobs.cancellation_requested().map_err(|e|e.to_string())?{return Err("Очередь завершается; дождитесь отмены".into())}
+    if !Arc::ptr_eq(worker,&request.worker)||worker.stop.load(Ordering::Acquire)||
+        worker.queue_epoch.load(Ordering::Acquire)!=request.epoch{return Err("Архив или очередь изменились; продолжение отменено".into())}
+    if worker.resetting.load(Ordering::Acquire)||archive.jobs.cancellation_requested().map_err(|e|e.to_string())?{
+        return Err("Очередь завершается; последняя отмена ещё выполняется".into())
+    }
+    let sessions=app.state::<crate::usb_session::UsbSessionState>();
     let c=sessions.with_completed_scan(worker,|device|worker.resume_validated_usb(&archive.jobs,device))?;
-    worker.begin_or_extend_batch(c.pending);
-    worker.resume();
+    worker.begin_or_extend_batch(c.pending);worker.resume();
     Ok(ResumeDto{config:config_of(guard.archive.as_ref()),matched:c.matched,unavailable:c.unavailable,pending:c.pending})
+    })
+}
+pub(crate) fn resume_queue_blocking(app:&AppHandle)->Result<ResumeDto,String>{
+    let request=resume_request(app)?;finish_resume(app,request)
+}
+#[tauri::command]
+pub async fn resume_queue(app:AppHandle)->Result<ResumeDto,String>{
+    // Snapshot the exact worker and epoch before spawning; a late action
+    // must not resume a newly selected archive.
+    let request=resume_request(&app)?;
+    tauri::async_runtime::spawn_blocking(move||finish_resume(&app,request)).await.map_err(|_|"Не удалось продолжить очередь".to_owned())?
 }
 /// Drop unfinished staging leftovers; originals are never touched.
 fn ordinary_entry(meta:&std::fs::Metadata)->bool{
@@ -884,5 +1011,69 @@ mod scope_tests {
         for path in [&photo,&outside,&metadata,&staged]{assert!(!app.asset_protocol_scope().is_allowed(path))}
         let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         assert_eq!(config["app"]["security"]["assetProtocol"]["scope"], serde_json::json!([]));
+    }
+}
+
+#[cfg(test)]
+mod cooperative_resume_tests{
+    use super::*;
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration,Instant};
+    fn setup()->(tempfile::TempDir,Arc<crate::importer::ImporterHandle>,ifoto_core::jobs::JobManager){
+        let d=tempfile::tempdir().unwrap();let meta=d.path().join(".ifoto");
+        let jobs=ifoto_core::jobs::JobManager::open(&meta.join("queue.db")).unwrap();
+        let worker=crate::importer::spawn_parked_importer_at(|_|{},d.path().to_path_buf(),meta,vec![]).unwrap();
+        worker.pause();
+        (d,worker,jobs)
+    }
+    fn wait_for_yield(auto:&crate::apple_auto::AutoState){
+        let deadline=Instant::now()+Duration::from_secs(2);
+        while !auto.suspended_for_test(){
+            assert!(Instant::now()<deadline,"resume never requested cooperative yield");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    #[test]
+    fn one_resume_waits_for_current_wifi_file_then_releases_manual_pause(){
+        let (d,worker,jobs)=setup();
+        let gate=worker.gate.lock().unwrap();
+        let wifi=jobs.claim_independent_wifi("synthetic","/DCIM/100APPLE/A.JPG","imported/a.jpg",5).unwrap().unwrap();
+        jobs.park_folder().unwrap();assert!(worker.paused.load(Ordering::Acquire));
+        let auto=crate::apple_auto::AutoState::default();
+        let auto_copy=auto.clone();let w=worker.clone();let meta=d.path().join(".ifoto/queue.db");
+        let request=ResumeRequest{worker:w.clone(),epoch:w.queue_epoch.load(Ordering::Acquire)};
+        let (tx,rx)=std::sync::mpsc::channel();
+        let thread=std::thread::spawn(move||{
+            let r=wait_resume_gate(&auto_copy,&request,||{
+                let j=ifoto_core::jobs::JobManager::open(&meta).map_err(|e|e.to_string())?;
+                let checked=w.resume_validated_usb(&j,None)?;
+                assert_eq!(checked.matched,0);
+                w.begin_or_extend_batch(checked.pending);w.resume();Ok(())
+            });let _=tx.send(r);
+        });
+        wait_for_yield(&auto);
+        assert!(rx.try_recv().is_err());assert!(worker.paused.load(Ordering::Acquire));
+        jobs.done_apple(wifi.id,"apple_wifi",5,&"a".repeat(64),123,None).unwrap();drop(gate);
+        assert!(rx.recv_timeout(Duration::from_secs(3)).unwrap().is_ok());
+        thread.join().unwrap();assert!(!worker.paused.load(Ordering::Acquire));assert!(!auto.suspended_for_test());
+        assert_eq!(jobs.state_of(wifi.id).unwrap(),"done");
+        worker.stop.store(true,Ordering::Release);worker.wake();
+    }
+    #[test]
+    fn cancellation_during_wait_wins_and_never_applies_resume(){
+        let (_d,worker,jobs)=setup();let gate=worker.gate.lock().unwrap();
+        let auto=crate::apple_auto::AutoState::default();let auto_copy=auto.clone();
+        let request=ResumeRequest{worker:worker.clone(),epoch:worker.queue_epoch.load(Ordering::Acquire)};
+        let (tx,rx)=std::sync::mpsc::channel();
+        let thread=std::thread::spawn(move||{
+            let r=wait_resume_gate(&auto_copy,&request,||->Result<(),String>{panic!("stale resume must not apply")});
+            let _=tx.send(r);
+        });
+        wait_for_yield(&auto);
+        worker.resetting.store(true,Ordering::Release);worker.queue_epoch.fetch_add(1,Ordering::AcqRel);
+        jobs.request_cancel().unwrap();drop(gate);
+        assert!(rx.recv_timeout(Duration::from_secs(3)).unwrap().is_err());thread.join().unwrap();
+        assert!(jobs.cancellation_requested().unwrap());assert!(worker.paused.load(Ordering::Acquire));assert!(!auto.suspended_for_test());
+        jobs.settle_cancel().unwrap();worker.stop.store(true,Ordering::Release);worker.wake();
     }
 }

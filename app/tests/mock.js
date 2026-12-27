@@ -1,5 +1,5 @@
 window.__mock={calls:{},queued:[],previewClosed:[],scrollErrors:[]};
-const TOTAL=5352;
+const TOTAL=5352;const liveFixture=!!window.__testLiveFixture;
 let callbackId=0;const callbacks=new Map(),eventListeners=new Map();
 function emitMock(event,payload){for(const [id,l] of eventListeners){if(l.event===event)callbacks.get(l.handler)?.({event,id,payload})}}
 const palette=[['#657da9','#d2a78c'],['#314f67','#98b6bb'],['#7f694c','#d8b69b'],['#385e53','#b4b98e'],['#71597f','#c6a5d8'],['#546a88','#e3bb89']];
@@ -11,6 +11,7 @@ let n=0;const invoke=async(cmd,args={})=>{const m=window.__mock;m.calls[cmd]=(m.
  switch(cmd){
  case 'get_config':return {archive:'F:/synthetic-archive',free_bytes:1e11,room:9e10,paused:false};
  case 'list_library':case 'search':return [];
+ case 'get_manual_queue_summary':
  case 'get_queue_summary':return summary();
  case 'get_jobs':return [{id:1,state:'done',source:'apple_usb',transport:'apple_usb',rel_path:'imported/SYNTH_1.JPG',expected_size:1000000,bytes_done:1000000,attempts:1,last_error:null},{id:162,state:resumed?'queued':'paused',source:'apple_usb',transport:null,rel_path:'imported/SYNTH_162.JPG',expected_size:1000000,bytes_done:0,attempts:0,last_error:null}];
  case 'resume_queue':if(m.queueDelay)await new Promise(r=>setTimeout(r,m.queueDelay));if(m.failResume)throw Error('Synthetic source not available');resumed=true;return {config:{archive:'F:/synthetic-archive',free_bytes:1e11,room:9e10,paused:false},matched:5191,unavailable:0,pending:5191};
@@ -20,8 +21,8 @@ let n=0;const invoke=async(cmd,args={})=>{const m=window.__mock;m.calls[cmd]=(m.
  case 'plugin:event|unlisten':eventListeners.delete(args.eventId);return;
  case 'usb_devices':return ['synthetic-device'];
  case 'usb_scan_start':n=0;return {token:'synthetic-token'};
- case 'usb_scan_poll':{n++;const start=args.offset,end=Math.min(TOTAL,start+args.limit),files=[],media={};for(let i=start;i<end;i++){const row=f(i);files.push(row);media[row.path]={favorite:i%9===0,live_photo:i%13===0,companion:null,captured:Date.parse(row.iso)/1000,timezone:0,local_iso:row.iso};}return {phase:end===TOTAL?'done':'scanning',metadata_available:true,files,media,next_offset:end,loaded:TOTAL,error:null};}
- case 'usb_thumbnails':return args.paths.map(p=>thumb(Number(p.match(/SYNTH_(\d+)/)[1])));
+ case 'usb_scan_poll':{n++;const start=args.offset,end=Math.min(TOTAL,start+args.limit),files=[],media={};for(let i=start;i<end;i++){const row=f(i);files.push(row);media[row.path]={primary:true,favorite:i%9===0,live_photo:i%13===0,companion:null,captured:Date.parse(row.iso)/1000,timezone:0,local_iso:row.iso};if(liveFixture&&i<=1)Object.assign(media[row.path],{primary:i===1,live_photo:true,favorite:true,companion:f(1-i).path});if(liveFixture&&i===2)Object.assign(media[row.path],{live_photo:true,companion:f(11).path});}return {phase:end===TOTAL?'done':'scanning',metadata_available:true,files,media,next_offset:end,loaded:TOTAL,error:null};}
+ case 'usb_thumbnails':if(args.token!=='synthetic-token')throw Error('wrong scan token');return args.paths.map(p=>{const i=Number(p.match(/SYNTH_(\d+)/)[1]);if(liveFixture&&i===1){m.liveThumbAttempts=(m.liveThumbAttempts??0)+1;if(m.liveThumbAttempts===1)return null;}return thumb(i)});
  case 'usb_preview_open':return {kind:'image',path:null,data:thumb(10),quality:'thumbnail',message:null,companion:null};
  case 'usb_preview_close':m.previewClosed.push(args.request);return;
  case 'usb_scan_cancel':return;

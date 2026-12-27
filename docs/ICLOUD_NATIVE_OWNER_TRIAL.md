@@ -1,0 +1,11 @@
+# Native iCloud connection (local experimental build)
+
+The explicit Connect action requires a current active trusted iPhone/archive binding and the reviewed pinned local provider. No file, date, path, account, password or code is accepted from the renderer. There is no background sign-in or automatic retry. The normal public build does not enable this experimental provider.
+
+1. Select the existing archive and an enabled, running, already trusted iPhone in Wi-Fi. Click **Connect iCloud**. For a single exact binding the native login starts after the local module is checked; when more than one is available, choose the phone explicitly.
+2. Enter Apple Account and any requested verification code only in the native Windows dialogs. The actual foreground owner HWND/PID/UI thread is checked, and owner activation is limited to explicit Connect. The verified child runs in its bounded isolated Job/private pipe. No credentials are exposed to the WebView, logs or persisted by the app.
+3. The authenticated context checks the cloud library count and, where the provider can establish its narrow eligibility, may retrieve one bounded temporary original. The parent independently verifies its held output size/digest against the worker receipt. No second login, manual reference selection or capture date is needed.
+4. A checked result means the library was read and the one optional temporary output was verified against its receipt. It is **not** proof of native Apple source identity, durable login, catalog reconciliation or successful archive import. The session closes; no archive, catalog or queue writes. When no eligible original is proved, report the observed count without a staged-byte claim.
+5. Cancellation is scoped to the exact opaque binding and operation, and waits for actual worker/native dialog completion. A changed binding revokes the attempt; no auto-retry. UI reports sanitized preparation, isolation, launch, transport, login and library failure stages, never raw paths or provider errors.
+
+The older manually selected one-original SHA proof remains isolated in core lab protocol, not in the normal desktop action. Actual account access and archive synchronization require separate physical owner acceptance and exact role/identity/checksum proof before publication. Synthetic tests must not use any real account, media or external request.

@@ -1,0 +1,21 @@
+window.__mock={calls:{},thumbnailAttempts:{},done:0,active:'F:/synthetic-stable',session:1,revision:1,refreshes:0};
+const m=window.__mock;const row=(id,day='2026-01-01T10:00:00Z')=>({asset_id:id,asset_uuid:'synthetic-'+id,kind:'photo',favorite:true,hidden:false,taken_at_utc:day,date_source:'apple_capture',tz_offset_minutes:0,imported_at:'2026-01-01 00:00:00',resource_kind:'original',rel_path:'imported/P'+String(id).padStart(4,'0')+'.JPG',abs_path:'',size:1234,sha256:'0'.repeat(64),verified_import:true,available:true,browse_session:null});
+let rows=Array.from({length:400},(_,i)=>row(i+1));let nextId=401;
+m.add=(n=1)=>{for(let i=0;i<n;i++)rows.push(row(nextId++,'2026-12-26T10:00:00Z'));m.done+=n;};
+const config=()=>({archive:m.active,metadata_path:'F:/synthetic-meta',install_path:'F:/synthetic-install',free_bytes:1e9,room:1e9,paused:false});
+const thumb='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128"><rect width="128" height="128" fill="#4c90b4"/></svg>');
+let callback=0;const invoke=async(cmd,args={})=>{m.calls[cmd]=(m.calls[cmd]||0)+1;switch(cmd){
+case 'get_config':return config();case 'get_jobs':return [];
+case 'get_manual_queue_summary':return {total:0,archived_done:0,discovered:0,queued:0,copying:0,verifying:0,done:0,paused:0,error:0,source_unavailable:0,verified_bytes:0,known_total_bytes:0,unknown_sizes:0};
+ case 'get_queue_summary':return {total:m.done,archived_done:0,discovered:0,queued:0,copying:0,verifying:0,done:m.done,paused:0,error:0,source_unavailable:0,verified_bytes:m.done*1234,known_total_bytes:m.done*1234,unknown_sizes:0};
+case 'get_import_status':return {total:m.done,done:m.done,imported:m.done,duplicates:0,failed:0,paused:false,running:false,errors:[]};
+case 'list_library':case 'search':case 'list_local_collection_items':if(args.archivePath!==m.active)throw Error('Wrong archive');return rows.map(r=>({...r}));
+case 'list_local_albums':return [{id:1,uuid:'album-test',name:'Синтетический альбом',visible_members:rows.length}];case 'list_local_album_items':return rows.map(r=>({...r}));
+case 'list_apple_locations':case 'list_apple_media_subtypes':case 'list_apple_album_hierarchy':return [];
+case 'get_browse_status':return {archive_path:m.active,session:m.session,status:{found:rows.length,examined:rows.length,skipped:0,done:true,limited:false,revision:m.revision}};
+case 'refresh_folder_browse':m.refreshes++;m.session++;m.revision++;return;
+case 'archive_thumbnails':if(args.archivePath!==m.active)throw Error('Wrong thumbnail archive');if(args.size===256)for(const r of args.entries)m.thumbnailAttempts[r.rel_path]=(m.thumbnailAttempts[r.rel_path]||0)+1;return args.entries.map(()=>thumb);
+case 'usb_devices':return [];case 'native_video_available':return false;case 'decoder_bootstrap_status':return 'ready';case 'plugin:window|is_maximized':return false;case 'plugin:event|listen':return ++callback;case 'plugin:event|unlisten':return;
+case 'pick_folder':return 'F:/synthetic-other';case 'set_archive':m.active='F:/synthetic-other';m.session++;m.revision++;rows=[row(9999)];m.done=0;return config();
+default:throw Error('Mock missing '+cmd);
+}};window.__TAURI_INTERNALS__={invoke,convertFileSrc:p=>p,transformCallback:fn=>++callback,unregisterCallback:()=>{},metadata:{currentWindow:{label:'main'},currentWebview:{label:'main'}}};window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener:()=>{}};

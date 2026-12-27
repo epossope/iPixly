@@ -72,9 +72,15 @@ export function byteLabel(n:number|undefined):string {
     if(n===undefined)return '';
     return n>=1e9?(n/1e9).toFixed(1)+' ГБ':n>=1e6?(n/1e6).toFixed(1)+' МБ':n>=1e3?(n/1e3).toFixed(0)+' КБ':n+' Б';
 }
-export type ArchiveDate = {taken_at_utc?:string|null;date_source?:'apple_capture'|'file_modified'|null;tz_offset_minutes?:number|null;imported_at?:string|null};
+export type ArchiveDate = {taken_at_utc?:string|null;date_source?:'apple_capture'|'file_modified'|'icloud_asset_date'|null;tz_offset_minutes?:number|null;embedded_original_local?:string|null;embedded_original_offset_minutes?:number|null;embedded_original_source?:'exif_original'|'quicktime_creation'|null;imported_at?:string|null};
 /** Only apply a captured timezone when the Apple metadata explicitly supplies it. */
+export function embeddedCivilDate(item:ArchiveDate):string{
+    if(item.date_source==="apple_capture"||!["exif_original","quicktime_creation"].includes(item.embedded_original_source??""))return "";
+    const value=item.embedded_original_local??"";
+    return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(value)?value:"";
+}
 export function archiveDay(item:ArchiveDate):string{
+    const embedded=embeddedCivilDate(item);if(embedded)return embedded.slice(0,10);
     const value=item.taken_at_utc??'';
     const offset=item.tz_offset_minutes;
     if(item.date_source==='apple_capture'&&typeof offset==='number'&&Number.isInteger(offset)&&Math.abs(offset)<=1440){
@@ -86,7 +92,18 @@ export function archiveDay(item:ArchiveDate):string{
 }
 type ArchiveSortKey={day:string;time:number;rel:string};
 export function archiveSortKey(item:ArchiveDate&{rel_path?:string}):ArchiveSortKey{
-    return {day:archiveDay(item),time:Date.parse(item.taken_at_utc??''),rel:item.rel_path??''}
+    const civil=embeddedCivilDate(item);
+    // Sort within the recorded display day using its local clock, not an
+    // invented UTC instant for an offsetless embedded timestamp.
+    const clock=(value:string)=>{const m=/[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?/.exec(value);return m?Number(m[1])*3600+Number(m[2])*60+Number(m[3])+(m[4]?Number("0."+m[4]):0):NaN};
+    const offset=item.tz_offset_minutes,raw=item.taken_at_utc??"";
+    let time=clock(civil||raw);
+    if(!civil&&item.date_source==="apple_capture"&&typeof offset==="number"&&Number.isInteger(offset)&&Math.abs(offset)<=1440){
+        const point=new Date(Date.parse(raw)+offset*60000);if(Number.isFinite(point.getTime()))time=clock(point.toISOString());
+    }else if(!civil&&item.date_source==="file_modified"){
+        const point=new Date(raw);if(Number.isFinite(point.getTime()))time=point.getHours()*3600+point.getMinutes()*60+point.getSeconds()+point.getMilliseconds()/1000;
+    }
+    return {day:archiveDay(item),time,rel:item.rel_path??""}
 }
 function compareArchiveKey(a:ArchiveSortKey,b:ArchiveSortKey,oldest=false):number{
     if(!a.day||!b.day)return a.day?-1:b.day?1:a.rel.localeCompare(b.rel);
@@ -96,7 +113,7 @@ function compareArchiveKey(a:ArchiveSortKey,b:ArchiveSortKey,oldest=false):numbe
     if(Number.isFinite(a.time)!==Number.isFinite(b.time))return Number.isFinite(a.time)?-1:1;
     return a.rel.localeCompare(b.rel);
 }
-/** Group by recorded display day and actual timestamp, never discovery IDs. */
+/** Group by recorded display day and civil clock, never discovery IDs. */
 export function compareArchiveDate(a:ArchiveDate&{rel_path?:string},b:ArchiveDate&{rel_path?:string},oldest=false):number{
     return compareArchiveKey(archiveSortKey(a),archiveSortKey(b),oldest);
 }
@@ -105,7 +122,9 @@ export function sortArchiveItems<T extends ArchiveDate&{rel_path?:string},R=T>(i
     return items.map(item=>({key:archiveSortKey(item),item})).sort((a,b)=>compareArchiveKey(a.key,b.key,oldest)).map(row=>project(row.item));
 }export function archiveDateLabel(item:ArchiveDate):string{
     if(!archiveDay(item))return 'Дата неизвестна';
+    if(embeddedCivilDate(item))return item.embedded_original_offset_minutes==null?"Дата съёмки (часовой пояс неизвестен)":"Дата съёмки (метаданные файла)";
     if(item.date_source==='apple_capture')return item.tz_offset_minutes==null?'Дата съёмки (UTC)':'Дата съёмки';
+    if(item.date_source==='icloud_asset_date')return 'Дата iCloud (UTC)';
     return item.date_source==='file_modified'?'Дата файла':'Дата каталога';
 }
 export function importedDay(item:ArchiveDate):string{

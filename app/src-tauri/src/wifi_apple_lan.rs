@@ -17,7 +17,7 @@ use std::{
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicU16, Ordering},
+        atomic::{AtomicU16,AtomicU64,AtomicBool, Ordering},
     },
     time::Duration,
 };
@@ -310,7 +310,7 @@ pub(crate) async fn enroll(
     lan: TrustedLan,
     cancel: &Cancel,
 ) -> Result<Enrollment> {
-    enroll_inner(approved, lan, cancel, false).await
+    enroll_inner(approved, lan, cancel, false, None).await
 }
 /// The setup wizard, unlike read-only diagnostics, explicitly asks permission
 /// to enable Apple's Wi-Fi flag during the trusted USB enrollment.
@@ -319,13 +319,25 @@ pub(crate) async fn enroll_for_auto(
     lan: TrustedLan,
     cancel: &Cancel,
 ) -> Result<Enrollment> {
-    enroll_inner(approved, lan, cancel, true).await
+    enroll_inner(approved, lan, cancel, true, None).await
+}
+/// Explicit recovery of an existing binding: no Pair, no SetValue, and
+/// reject a changed device or pairing certificate before opening Lockdown.
+pub(crate) async fn refresh_existing(
+    approved: &ApprovedDevice, udid: &str, expected_pin: [u8;32],
+    lan: TrustedLan, cancel: &Cancel,
+) -> Result<Enrollment> {
+    if approved.udid != udid || expected_pin == [0;32] {
+        return Err("Apple pair identity changed");
+    }
+    enroll_inner(approved, lan, cancel, false, Some(expected_pin)).await
 }
 async fn enroll_inner(
     approved: &ApprovedDevice,
     lan: TrustedLan,
     cancel: &Cancel,
     enable_wifi: bool,
+    expected_pin: Option<[u8;32]>,
 ) -> Result<Enrollment> {
     cancel
         .run(START_LIMIT, async {
@@ -334,6 +346,9 @@ async fn enroll_inner(
             exact_usb_row(&rows, &approved.udid)?;
             let creds = read_pair_record(&daemon, &approved.udid).await?;
             let fingerprint = pin(&creds);
+            if expected_pin.is_some_and(|p| p != fingerprint) {
+                return Err("Apple pair identity changed");
+            }
             let usb = open_usb(&daemon, &approved.udid, cancel).await?;
             let (mut usb, sid, _) = start_lockdown(usb, &creds, cancel).await?;
             drop(creds);
@@ -475,7 +490,13 @@ fn service_name(s: &str) -> Option<DnsName> {
     Some(n)
 }
 fn local_name(n: &DnsName) -> bool {
+    // A queried SRV target still needs the existing strict ASCII host syntax.
+    // Other records can contain opaque DNS-SD labels without dropping the
+    // entire datagram; only exact, trusted names are used for discovery.
     n.0.len() >= 2 && n.0.last().is_some_and(|l| l == b"local")
+        && n.0.iter().all(|l| !l.is_empty() && l.iter().all(|x| {
+            *x > 32 && *x < 127 && *x != b'\\' && *x != b'.'
+        }))
 }
 fn get16(b: &[u8], i: usize) -> Option<u16> {
     Some(u16::from_be_bytes(b.get(i..i + 2)?.try_into().ok()?))
@@ -516,12 +537,11 @@ fn read_name(b: &[u8], offset: &mut usize) -> Option<DnsName> {
         }
         let n = code as usize;
         let label = b.get(cur..cur + n)?;
-        if label
-            .iter()
-            .any(|x| *x <= 32 || *x >= 127 || *x == b'\\' || *x == b'.')
-        {
-            return None;
-        }
+        // Wire DNS labels are length-prefixed opaque octets (RFC 1035).
+        // DNS-SD service instance labels can contain spaces, dots and UTF-8
+        // (RFC 6763 §4.1.1). Rejecting these on unrelated records discarded
+        // otherwise valid exact paired advertisements. Keep boundaries and
+        // ASCII case-folding, never reinterpret or concatenate label bytes.
         len += n + 1;
         if len > 255 {
             return None;
@@ -687,9 +707,8 @@ fn srv_target(rows: &[(Ipv4Addr, DnsRecord)], service: &DnsName) -> Result<DnsNa
             }
         }
     }
-    if targets.len() != 1 {
-        return Err("Apple Bonjour service absent or ambiguous");
-    }
+    if targets.is_empty(){return Err("Apple Bonjour service absent")}
+    if targets.len()!=1{return Err("Apple Bonjour service ambiguous")}
     Ok(targets.into_iter().next().unwrap())
 }
 fn choose_peer(
@@ -708,9 +727,8 @@ fn choose_peer(
             }
         }
     }
-    if ips.len() != 1 {
-        return Err("Apple Bonjour endpoint absent or ambiguous");
-    }
+    if ips.is_empty(){return Err("Apple Bonjour endpoint absent")}
+    if ips.len()!=1{return Err("Apple Bonjour endpoint ambiguous")}
     Ok(ips.into_iter().next().unwrap())
 }
 /// Apple iOS can advertise the exact paired service in a QU PTR response even
@@ -797,11 +815,21 @@ async fn ptr_peer(lan: TrustedLan, service: &DnsName, cancel: &Cancel) -> Result
                 .send_to(&packet, MDNS)
                 .await
                 .map_err(|_| "Apple Bonjour send failed")?;
-            let deadline = Instant::now() + Duration::from_secs(4);
+            // Retry only on silence at +1s/+3s inside the same 4s
+            // observation and datagram budget, including conflict checks.
+            let started=Instant::now();
+            let deadline=started+Duration::from_secs(4);
+            let mut probes=[1,3].into_iter().map(|t|started+Duration::from_secs(t)).peekable();
             let mut peers = BTreeSet::new();
             let mut buf = [0u8; MAX_DNS + 1];
             for _ in 0..128 {
-                let response = tokio::time::timeout_at(deadline, socket.recv_from(&mut buf)).await;
+                let retry=probes.peek().copied().filter(|_|peers.is_empty());
+                let response=tokio::time::timeout_at(retry.unwrap_or(deadline),socket.recv_from(&mut buf)).await;
+                if response.is_err() && retry.is_some() && Instant::now()<deadline {
+                    probes.next();
+                    socket.send_to(&packet,MDNS).await.map_err(|_|"Apple Bonjour send failed")?;
+                    continue;
+                }
                 let Ok(response) = response else {
                     return if peers.len() > 1 {
                         Err("Apple Bonjour source ambiguous")
@@ -825,7 +853,39 @@ async fn ptr_peer(lan: TrustedLan, service: &DnsName, cancel: &Cancel) -> Result
         })
         .await
 }
-async fn discover(enrollment: &Enrollment, cancel: &Cancel) -> Result<Ipv4Addr> {
+fn daemon_peer(rows:&[super::Row],udid:&str,lan:TrustedLan)->Result<Option<Ipv4Addr>>{
+    if rows.iter().any(|r|r.udid==udid&&!r.network){
+        return Err("Disconnect the selected iPhone cable manually first");
+    }
+    if !rows.iter().any(|r|r.udid==udid&&r.network){return Ok(None)}
+    let row=super::network_row(rows,udid).map_err(|_|"Apple Bonjour source ambiguous")?;
+    let Some(ip)=row.network_ipv4 else{return Ok(None)};
+    if !lan.peer(ip){return Err("Apple Bonjour endpoint invalid")}
+    if rows.iter().filter(|r|r.network&&r.network_ipv4==Some(ip)).count()!=1{
+        return Err("Apple Bonjour source ambiguous")
+    }
+    Ok(Some(ip))
+}
+async fn discover(enrollment:&Enrollment,cancel:&Cancel)->Result<Ipv4Addr>{
+    let dns=discover_exact_service(enrollment,cancel).await;
+    // A changed Bonjour name can make the old service absent. Ask only
+    // the signed Apple daemon, scoped to the enrolled device and LAN.
+    match dns{
+        Ok(_)|Err("Apple Bonjour service absent"|"Apple Bonjour endpoint absent")=>{},
+        Err(e)=>return Err(e),
+    }
+    let current=cancel.run(STAGE_LIMIT,roster(&enrollment.daemon)).await?;
+    let daemon=daemon_peer(&current,&enrollment.udid,enrollment.lan)?;
+    select_peer(dns,daemon)
+}
+fn select_peer(dns:Result<Ipv4Addr>,daemon:Option<Ipv4Addr>)->Result<Ipv4Addr>{
+    match (dns,daemon){
+        (Ok(found),Some(peer)) if found!=peer=>Err("Apple Bonjour source ambiguous"),
+        (Err("Apple Bonjour service absent"|"Apple Bonjour endpoint absent"),Some(peer))=>Ok(peer),
+        _=>dns,
+    }
+}
+async fn discover_exact_service(enrollment: &Enrollment, cancel: &Cancel) -> Result<Ipv4Addr> {
     if let Some(peer) = ptr_peer(enrollment.lan, &enrollment.service, cancel).await? {
         return Ok(peer);
     }
@@ -976,9 +1036,54 @@ impl Heartbeat {
 /// Bounded, sequential AFC framing. Never delegates authenticated LAN payload
 /// to idevice packet logger/allocator. Only operations used by the shared
 /// read-only media and fixed PhotoDB acquisition adapters are implemented.
+/// Ephemeral native-only staged bytes. Not a durable checkpoint or evidence
+/// of completed SHA verification. No paths, identities or chunk DB writes.
+#[derive(Clone,Copy,serde::Serialize)]
+pub(crate) struct TransferSnapshot{
+    pub(crate) written_bytes:u64,
+    pub(crate) total_bytes:u64,
+    pub(crate) bytes_per_second:Option<u64>,
+}
+struct RateSample{
+    at:std::time::Instant,bytes:u64,rate:Option<u64>,
+}
+pub(crate) struct TransferMeter{
+    total:u64,written:AtomicU64,active:AtomicBool,sample:Mutex<RateSample>,
+}
+impl TransferMeter{
+    pub(crate) fn new(total:u64,active:bool)->Self{
+        Self{total,written:AtomicU64::new(0),active:AtomicBool::new(active),
+            sample:Mutex::new(RateSample{at:std::time::Instant::now(),bytes:0,rate:None})}
+    }
+    fn activate(&self){
+        if let Ok(mut s)=self.sample.lock(){*s=RateSample{at:std::time::Instant::now(),bytes:0,rate:None};}
+        self.active.store(true,Ordering::Release);
+    }
+    fn deactivate(&self){self.active.store(false,Ordering::Release);}
+    fn record_written(&self,written:u64){
+        // Each meter has one writer and exact source size, monotonically
+        // advances only after successful local staging write.
+        self.written.fetch_max(written.min(self.total),Ordering::AcqRel);
+    }
+    fn snapshot_at(&self,now:std::time::Instant)->Option<TransferSnapshot>{
+        if !self.active.load(Ordering::Acquire)||self.total==0{return None}
+        let written=self.written.load(Ordering::Acquire).min(self.total);
+        let rate=self.sample.lock().ok().and_then(|mut s|{
+            let ms=now.saturating_duration_since(s.at).as_millis();
+            if ms>=1000{
+                s.rate=Some(((written.saturating_sub(s.bytes) as u128)*1000/ms).min(u64::MAX as u128) as u64);
+                s.at=now;s.bytes=written;
+            }
+            s.rate
+        });
+        Some(TransferSnapshot{written_bytes:written,total_bytes:self.total,bytes_per_second:rate})
+    }
+    pub(crate) fn snapshot(&self)->Option<TransferSnapshot>{self.snapshot_at(std::time::Instant::now())}
+}
 struct ReadAfc<S> {
     io: S,
     seq: u64,
+    meter:Option<Arc<TransferMeter>>,
 }
 enum AfcReply {
     Data(Vec<u8>),
@@ -987,7 +1092,7 @@ enum AfcReply {
 }
 impl<S: AsyncRead + AsyncWrite + Unpin + Send> ReadAfc<S> {
     fn new(io: S) -> Self {
-        Self { io, seq: 0 }
+        Self { io, seq: 0,meter:None }
     }
     async fn request(&mut self, op: u64, args: Vec<u8>, cap: usize) -> Result<AfcReply> {
         let seq = self.seq;
@@ -1171,6 +1276,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> crate::usb::MediaSource for ReadA
                 .map_err(|_| "Apple staging write failed".to_owned())?;
             hash.update(&b);
             remaining -= b.len() as u64;
+            if let Some(m)=self.meter.as_ref(){m.record_written(size-remaining);}
         }
         if !self
             .read_raw(handle, 1)
@@ -1250,30 +1356,169 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> SnapshotSource for ReadAfc<S> {
             .map_err(|_| AcquisitionError::Unavailable)
     }
 }
-/// Advisory only: same size/mtime does not prove byte identity or atomicity.
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(crate) struct CatalogRevision {
-    pub(crate) db: (u64, i64),
-    pub(crate) wal: Option<(u64, i64)>,
-}
+pub(crate) use crate::apple_photo_acquisition::CatalogRevision;
 
 /// One encrypted AFC connection, one heartbeat, retained Lockdown and exact
 /// device lease. No generic raw stream or write API exposed. First capability
 /// stat only; future importer must supply its existing validated read grants
 /// and sequence-aware bounded AFC implementation before any media operation.
+#[derive(Clone)]
+pub(crate) enum ScanAhead {
+    Gallery(crate::usb::UsbCursor),
+    Priority(String),
+}
+pub(crate) enum ScanAheadResult {
+    Gallery(crate::usb::UsbGallery),
+    Priority(Vec<crate::usb::UsbFile>),
+}
+pub(crate) struct DownloadWithAhead {
+    pub(crate) stage:tempfile::NamedTempFile,
+    pub(crate) sha:String,
+    pub(crate) copy_ms:u64,
+    pub(crate) ahead:Option<(ScanAheadResult,std::time::Instant)>,
+}
+pub(crate) struct VerifiedStage{
+    pub(crate) stage:tempfile::NamedTempFile,pub(crate) sha:String,
+    pub(crate) copy_ms:u64,pub(crate) received:std::time::Instant,
+}
+const DUAL_MIN:u64=2*1024*1024;
+const DUAL_MAX:u64=64*1024*1024;
+pub(crate) fn dual_space_budget(a:u64,b:u64,free:u64)->bool{
+    if !(DUAL_MIN..=DUAL_MAX).contains(&a)||!(DUAL_MIN..=DUAL_MAX).contains(&b)||a.max(b)>a.min(b).saturating_mul(4){return false}
+    a.checked_add(b).and_then(|n|n.checked_mul(2)).and_then(|n|n.checked_add(ifoto_core::store::KEEP_FREE)).is_some_and(|need|free>=need)
+}
+async fn read_full_stage(afc:&mut impl crate::usb::MediaSource,f:&crate::usb::UsbFile,store:&ifoto_core::store::Store)->std::result::Result<VerifiedStage,String>{
+    let t=Instant::now();
+    let (stage,sha)=crate::usb::download_connected(afc,f,store).await?;
+    Ok(VerifiedStage{stage,sha,copy_ms:t.elapsed().as_millis().min(u64::MAX as u128) as u64,received:std::time::Instant::now()})
+}
+/// Two complete temporary stages; no Catalog/JobManager references. Only the
+/// caller's primary lease exists. A stalled/failed secondary is discarded.
+async fn read_dual_stages(
+    a:&mut impl crate::usb::MediaSource,b:&mut impl crate::usb::MediaSource,
+    first:&crate::usb::UsbFile,second:&crate::usb::UsbFile,store:&ifoto_core::store::Store,secondary_meter:Option<&TransferMeter>,
+)->std::result::Result<(VerifiedStage,Option<VerifiedStage>),String>{
+    join_ahead(
+        async{timeout(Duration::from_secs(4*3600),read_full_stage(a,first,store)).await.map_err(|_|"Apple download timed out".to_owned())?},
+        async{let result=timeout(Duration::from_secs(4*3600),read_full_stage(b,second,store)).await.ok().and_then(|r|r.ok());if result.is_none(){if let Some(m)=secondary_meter{m.deactivate();}}result},
+    ).await
+}
+/// Poll independent futures concurrently. A secondary refusal must not
+/// cancel the original; a failed primary cancels the secondary immediately.
+const AHEAD_AFTER_COPY_GRACE:Duration=Duration::from_secs(2);
+async fn join_ahead<T,U>(
+    primary:impl std::future::Future<Output=std::result::Result<T,String>>,
+    secondary:impl std::future::Future<Output=Option<U>>,
+)->std::result::Result<(T,Option<U>),String>{
+    join_ahead_with_grace(primary,secondary,AHEAD_AFTER_COPY_GRACE).await
+}
+async fn join_ahead_with_grace<T,U>(
+    primary:impl std::future::Future<Output=std::result::Result<T,String>>,
+    secondary:impl std::future::Future<Output=Option<U>>,
+    grace:Duration,
+)->std::result::Result<(T,Option<U>),String>{
+    tokio::pin!(primary,secondary);
+    tokio::select!{biased;
+        result=&mut primary=>{
+            let value=result?; // immediate primary failure: drop secondary future
+            // Do not hold a verified stage waiting on an optional scan.
+            // If grace expires, caller drops secondary AFC instead of reusing
+            // potentially interrupted packet state.
+            let ahead=timeout(grace,&mut secondary).await.ok().flatten();
+            Ok((value,ahead))
+        },
+        ahead=&mut secondary=>Ok((primary.await?,ahead)),
+    }
+}
 pub(crate) struct LanConnection {
     _lease: DeviceLease,
     lockdown: Wire,
     sid: String,
     heartbeat: Heartbeat,
     afc: Option<ReadAfc<Wire>>,
+    ahead_afc:Option<ReadAfc<Wire>>,
+    ahead_disabled:bool,
+    afc_port:u16,
+    lockdown_usable:bool,
     lan: TrustedLan,
     peer: Ipv4Addr,
     heartbeat_port: u16,
     cfg: Arc<ClientConfig>,
     cancel: Cancel,
 }
+
+// All path components must be ordinary directories, then one regular JPEG
+// candidate <=512KiB. Existing stat_raw distinguishes only actual NotFound
+// from transport faults. This is a presence hint, never no-follow open proof.
+#[cfg(feature="experimental-apple-preview-only")]
+async fn preview_cache_stat<S:AsyncRead+AsyncWrite+Unpin+Send>(
+    afc:&mut ReadAfc<S>,path:&str,
+)->Result<bool>{
+    let mut prefix=String::new();
+    let parts:Vec<_>=path.trim_start_matches('/').split('/').collect();
+    if parts.len()!=7{return Err("Preview path invalid")}
+    for (i,part) in parts.iter().enumerate(){
+        prefix.push('/');prefix.push_str(part);
+        let Some(info)=afc.stat_raw(&prefix).await?else{return Ok(false)};
+        if info.contains_key("st_link_target"){return Ok(false)}
+        let expected=if i+1==parts.len(){"S_IFREG"}else{"S_IFDIR"};
+        if info.get("st_ifmt").map(String::as_str)!=Some(expected){return Ok(false)}
+        if i+1==parts.len(){return Ok(info.get("st_size").and_then(|n|n.parse::<u64>().ok()).is_some_and(|n|(4..=512*1024).contains(&n)))}
+    }
+    Ok(false)
+}
+#[cfg(feature="experimental-apple-preview-only")]
+#[derive(Clone,Copy,serde::Serialize)]
+pub(crate) struct PreviewAvailability{pub candidates:usize,pub checked:usize,pub available:usize}
 impl LanConnection {
+    /// Safe aggregate operation for an explicitly authorized current fresh
+    /// coverage sample. No frontend path input. No file open, no pixels.
+    /// An interrupted step is an error; never represent it as zero availability.
+    #[cfg(feature="experimental-apple-preview-only")]
+    pub(crate) async fn preview_cache_sample(
+        &mut self, plan:&ifoto_core::apple_metadata::apple_preview_only::AvailabilityPlan,
+        gate:&(impl ifoto_core::apple_metadata::apple_preview_only::CoverageGate+Sync),
+    )->Result<PreviewAvailability>{
+        let paths=plan.paths(gate).ok_or("Preview scope unavailable")?;
+        let mut afc=self.afc.take().ok_or("Apple AFC unavailable")?;
+        let mut result=PreviewAvailability{candidates:plan.total(),checked:0,available:0};
+        let r=tokio::select!{biased;
+            _=self.heartbeat.failed()=>Err("Apple heartbeat stopped"),
+            _=self.cancel.clone().wait()=>Err("Apple operation cancelled"),
+            r=timeout(Duration::from_secs(10),async{
+                for path in paths{
+                    if plan.paths(gate).is_none(){return Err("Preview scope changed")}
+                    let available=preview_cache_stat(&mut afc,path).await?;
+                    result.checked+=1;
+                    result.available+=usize::from(available);
+                }
+                Ok(())
+            })=>r.map_err(|_|"Preview stat timed out").and_then(|x|x),
+        };
+        if r.is_ok()&&self.heartbeat.healthy()&&!self.cancel.cancelled()&&plan.paths(gate).is_some(){
+            self.afc=Some(afc);Ok(result)
+        }else{r.and(Err("Preview scope or connection interrupted"))}
+    }
+
+    /// Explicit offline candidate only: stat the fixed approved thumbnail path.
+    /// No read/open, no import, no content comparison and no original proof.
+    #[cfg(feature="experimental-apple-preview-only")]
+    pub(crate) async fn preview_cache_available(
+        &mut self, plan:&ifoto_core::apple_metadata::apple_preview_only::PreviewPlan,
+        gate:&(impl ifoto_core::apple_metadata::apple_preview_only::Gate+Sync),
+    )->Result<bool>{
+        let path=plan.availability_path(gate).ok_or("Preview scope unavailable")?;
+        let mut afc=self.afc.take().ok_or("Apple AFC unavailable")?;
+        let r=tokio::select!{biased;
+            _=self.heartbeat.failed()=>Err("Apple heartbeat stopped"),
+            _=self.cancel.clone().wait()=>Err("Apple operation cancelled"),
+            r=timeout(Duration::from_secs(10),preview_cache_stat(&mut afc,path))=>r.map_err(|_|"Preview stat timed out").and_then(|x|x),
+        };
+        if r.is_ok()&&self.heartbeat.healthy()&&!self.cancel.cancelled()&&plan.availability_path(gate)==Some(path){
+            self.afc=Some(afc);r
+        }else{r.and(Err("Preview scope or connection interrupted"))}
+    }
+
     pub(crate) async fn verify_dcim_once(&mut self) -> Result<()> {
         let mut afc = self.afc.take().ok_or("Apple AFC capability already used")?;
         if !self.heartbeat.healthy() || afc.seq != 0 {
@@ -1300,21 +1545,127 @@ impl LanConnection {
             r.and(Err("Apple connection interrupted".into()))
         }
     }
+    pub(crate) async fn priority_primary(&mut self,index:&ifoto_core::apple_metadata::PhotoIndex,primary:&str)->std::result::Result<Vec<crate::usb::UsbFile>,String>{
+        let mut afc=self.afc.take().ok_or("Apple AFC unavailable")?;
+        let r=tokio::select!{biased;_=self.heartbeat.failed()=>Err("Apple heartbeat stopped".into()),_=self.cancel.clone().wait()=>Err("Apple operation cancelled".into()),
+            r=timeout(Duration::from_secs(50),crate::usb::priority_primary_connected(&mut afc,index,primary))=>r.map_err(|_|"Apple priority listing timed out".to_owned()).and_then(|x|x)};
+        if r.is_ok()&&self.heartbeat.healthy()&&!self.cancel.cancelled(){self.afc=Some(afc);r}else{r.and(Err("Apple connection interrupted".into()))}
+    }
     pub(crate) async fn download_file(
         &mut self,
         expected: &crate::usb::UsbFile,
         store: &ifoto_core::store::Store,
+        meter:Arc<TransferMeter>,
     ) -> std::result::Result<(tempfile::NamedTempFile, String), String> {
         let mut afc = self.afc.take().ok_or("Apple AFC unavailable")?;
+        afc.meter=Some(meter);
         // Per-packet timeout plus bounded whole-file deadline. Caller owns exact
         // device/current archive selected-file grant, and Store checks SHA again.
         let r = tokio::select! {biased;_=self.heartbeat.failed()=>Err("Apple heartbeat stopped".into()),_=self.cancel.clone().wait()=>Err("Apple operation cancelled".into()),r=timeout(Duration::from_secs(4*3600),crate::usb::download_connected(&mut afc,expected,store))=>r.map_err(|_|"Apple download timed out".to_owned()).and_then(|x|x)};
         if r.is_ok() && self.heartbeat.healthy() && !self.cancel.cancelled() {
-            self.afc = Some(afc);
+            afc.meter.take();self.afc = Some(afc);
             r
         } else {
             r.and(Err("Apple connection interrupted".into()))
         }
+    }
+    /// At most one secondary read-only encrypted AFC connection. Opening
+    /// the service after PhotoDB acquisition means there are never three
+    /// AFC streams; a failed/ambiguous secondary is disabled for this session.
+    async fn ensure_ahead_stream(&mut self)->bool{
+        if self.ahead_afc.is_some(){return true}
+        if self.ahead_disabled||!self.lockdown_usable||self.cancel.cancelled()||!self.heartbeat.healthy(){return false}
+        let port=match start_service(&mut self.lockdown,"com.apple.afc",&self.cancel).await{
+            Ok(p)=>p,
+            Err(_)=>{self.ahead_disabled=true;self.lockdown_usable=false;return false}
+        };
+        if port==self.afc_port||port==self.heartbeat_port{
+            self.ahead_disabled=true;return false
+        }
+        let io=match self.cancel.run(Duration::from_secs(10),async{
+            let io=connect_socket(self.lan,self.peer,port,&self.cancel).await?;
+            pinned_tls(io,self.cfg.clone(),&self.cancel).await
+        }).await{
+            Ok(v)=>v,Err(_)=>{self.ahead_disabled=true;return false}
+        };
+        if self.cancel.cancelled()||!self.heartbeat.healthy(){return false}
+        self.ahead_afc=Some(ReadAfc::new(io));true
+    }
+    /// Only the original transfer participates in the durable job lease.
+    /// The second stream reads one bounded gallery/hint result in memory.
+    /// It must never cause a verified primary to fail solely by its own error.
+    pub(crate) async fn download_with_ahead(
+        &mut self,expected:&crate::usb::UsbFile,store:&ifoto_core::store::Store,
+        request:Option<ScanAhead>,index:&ifoto_core::apple_metadata::PhotoIndex,meter:Arc<TransferMeter>,
+    )->std::result::Result<DownloadWithAhead,String>{
+        let request=if cfg!(feature="experimental-afc-prefetch"){request}else{None};
+        if request.is_none()||!self.ensure_ahead_stream().await{
+            let t=Instant::now();let (stage,sha)=self.download_file(expected,store,meter).await?;
+            return Ok(DownloadWithAhead{stage,sha,copy_ms:t.elapsed().as_millis().min(u64::MAX as u128) as u64,ahead:None})
+        }
+        let request=request.ok_or("Apple prefetch request invalid")?;
+        let mut primary=self.afc.take().ok_or("Apple AFC unavailable")?;
+        let mut second=self.ahead_afc.take().ok_or("Apple prefetch unavailable")?;
+        primary.meter=Some(meter);
+        let run=async{
+            let primary_copy=async{
+                let t=Instant::now();
+                let (stage,sha)=timeout(Duration::from_secs(4*3600),crate::usb::download_connected(&mut primary,expected,store))
+                    .await.map_err(|_|"Apple download timed out".to_owned())??;
+                Ok::<_,String>((stage,sha,t.elapsed().as_millis().min(u64::MAX as u128) as u64))
+            };
+            let ahead_copy=async{
+                let outcome=timeout(Duration::from_secs(50),async{
+                    match request{
+                        ScanAhead::Gallery(cursor)=>crate::usb::gallery_connected(&mut second,Some(cursor),Some(index),false).await.map(ScanAheadResult::Gallery),
+                        ScanAhead::Priority(path)=>crate::usb::priority_primary_connected(&mut second,index,&path).await.map(ScanAheadResult::Priority),
+                    }
+                }).await.ok().and_then(|x|x.ok());
+                // A secondary error is a serial fallback, not a primary error.
+                outcome.map(|page|(page,std::time::Instant::now()))
+            };
+            join_ahead(primary_copy,ahead_copy).await
+        };
+        let r=tokio::select!{biased;_=self.heartbeat.failed()=>Err("Apple heartbeat stopped".into()),_=self.cancel.clone().wait()=>Err("Apple operation cancelled".into()),r=run=>r};
+        match r{
+            Ok(((stage,sha,copy_ms),ahead)) if self.heartbeat.healthy()&&!self.cancel.cancelled()=>{
+                primary.meter.take();self.afc=Some(primary);
+                if ahead.is_some(){self.ahead_afc=Some(second)}else{self.ahead_disabled=true}
+                Ok(DownloadWithAhead{stage,sha,copy_ms,ahead})
+            }
+            Ok(_)=>Err("Apple connection interrupted".into()),
+            Err(e)=>Err(e),
+        }
+    }
+    /// Optional second full-file stage, not a second queue lease. Call only
+    /// with two exact authorized current candidates; no publication here.
+    pub(crate) async fn download_dual_originals(
+        &mut self,first:&crate::usb::UsbFile,second:&crate::usb::UsbFile,store:&ifoto_core::store::Store,primary_meter:Arc<TransferMeter>,secondary_meter:Arc<TransferMeter>,
+    )->std::result::Result<(VerifiedStage,Option<VerifiedStage>),String>{
+        let safe=cfg!(feature="experimental-afc-dual-originals")&&first.path!=second.path&&
+            fs4::available_space(store.root()).ok().is_some_and(|free|dual_space_budget(first.size,second.size,free));
+        if !safe||!self.ensure_ahead_stream().await{
+            let t=Instant::now();let (stage,sha)=self.download_file(first,store,primary_meter).await?;
+            return Ok((VerifiedStage{stage,sha,copy_ms:t.elapsed().as_millis().min(u64::MAX as u128) as u64,received:std::time::Instant::now()},None))
+        }
+        let mut a=self.afc.take().ok_or("Apple AFC unavailable")?;
+        let mut b=self.ahead_afc.take().ok_or("Apple second AFC unavailable")?;
+        secondary_meter.activate();a.meter=Some(primary_meter);b.meter=Some(secondary_meter.clone());
+        let r=tokio::select! {biased;_=self.heartbeat.failed()=>Err("Apple heartbeat stopped".into()),_=self.cancel.clone().wait()=>Err("Apple operation cancelled".into()),r=read_dual_stages(&mut a,&mut b,first,second,store,Some(secondary_meter.as_ref()))=>r};
+        match r{
+            Ok((primary,secondary)) if self.heartbeat.healthy()&&!self.cancel.cancelled()=>{
+                a.meter.take();b.meter.take();self.afc=Some(a);if secondary.is_some(){self.ahead_afc=Some(b)}else{secondary_meter.deactivate();self.ahead_disabled=true}
+                Ok((primary,secondary))
+            }
+            Ok(_)=>{secondary_meter.deactivate();Err("Apple connection interrupted".into())},Err(e)=>{secondary_meter.deactivate();Err(e)},
+        }
+    }
+    /// Recheck exact original metadata just before consuming a previously
+    /// staged second result. Never reopen by a frontend/guessed path.
+    pub(crate) async fn revalidate_staged_original(&mut self,f:&crate::usb::UsbFile)->std::result::Result<(),String>{
+        let mut a=self.afc.take().ok_or("Apple AFC unavailable")?;
+        let r=tokio::select!{biased;_=self.heartbeat.failed()=>Err("Apple heartbeat stopped".into()),_=self.cancel.clone().wait()=>Err("Apple operation cancelled".into()),r=timeout(Duration::from_secs(15),crate::usb::validate_download_source(&mut a,f))=>r.map_err(|_|"Apple source stat timed out".to_owned()).and_then(|r|r)};
+        if r.is_ok()&&self.heartbeat.healthy()&&!self.cancel.cancelled(){self.afc=Some(a);r}else{r.and(Err("Apple connection interrupted".into()))}
     }
     pub(crate) async fn stat_catalog_revision(
         &mut self,
@@ -1324,11 +1675,11 @@ impl LanConnection {
             let deadline = Instant::now() + Duration::from_secs(15);
             let db = SnapshotSource::stat(&mut afc, "/PhotoData/Photos.sqlite", deadline)
                 .await
-                .map_err(|_| "Apple catalog unavailable")?
+                .map_err(AcquisitionError::reason)?
                 .ok_or("Apple catalog unavailable")?;
             let wal = SnapshotSource::stat(&mut afc, "/PhotoData/Photos.sqlite-wal", deadline)
                 .await
-                .map_err(|_| "Apple catalog WAL unavailable")?;
+                .map_err(AcquisitionError::reason)?;
             Ok(CatalogRevision {
                 db: (db.size, db.modified),
                 wal: wal.map(|m| (m.size, m.modified)),
@@ -1342,9 +1693,14 @@ impl LanConnection {
             Err(r.err().unwrap_or("Apple connection interrupted").to_owned())
         }
     }
-    pub(crate) async fn read_photo_index(
+    pub(crate) async fn read_photo_index(&mut self)->std::result::Result<ifoto_core::apple_metadata::PhotoIndex,String>{
+        self.read_photo_index_with_fingerprint().await.map(|v|v.0)
+    }
+    pub(crate) async fn read_photo_index_with_fingerprint(
         &mut self,
-    ) -> std::result::Result<ifoto_core::apple_metadata::PhotoIndex, String> {
+    ) -> std::result::Result<(ifoto_core::apple_metadata::PhotoIndex,[u8;32],CatalogRevision), String> {
+        self.ahead_afc.take();
+        if !self.lockdown_usable{return Err("Apple lockdown unavailable".into())}
         // Independent fresh AFC, same pinned endpoint/heartbeat. Drop main
         // stream on failure, including cancellation during service creation.
         let main = self.afc.take().ok_or("Apple AFC unavailable")?;
@@ -1359,9 +1715,41 @@ impl LanConnection {
                 &self.cancel,
             )
             .await?;
-            crate::apple_photo_acquisition::read_index_from_source(ReadAfc::new(io))
+            crate::apple_photo_acquisition::read_index_with_fingerprint(ReadAfc::new(io))
                 .await
-                .map_err(|_| "Apple metadata snapshot unavailable")
+                .map_err(AcquisitionError::reason)
+        };
+        let r = tokio::select! {biased;_=self.heartbeat.failed()=>Err("Apple heartbeat stopped"),_=self.cancel.clone().wait()=>Err("Apple operation cancelled"),r=timeout(Duration::from_secs(120),op)=>r.map_err(|_|"Apple metadata timed out").and_then(|x|x)};
+        if r.is_ok() && self.heartbeat.healthy() && !self.cancel.cancelled() {
+            self.afc = Some(main);
+            r.map_err(str::to_owned)
+        } else {
+            Err(r.err().unwrap_or("Apple connection interrupted").to_owned())
+        }
+    }
+    #[cfg(feature="experimental-cloud-phone-roster")]
+    async fn read_cloud_roster_with_fingerprint(
+        &mut self,ctx:ifoto_core::apple_metadata::CloudCommitmentContext,
+    ) -> std::result::Result<(ifoto_core::apple_metadata::PhotoIndex,ifoto_core::apple_metadata::CloudIdentityRoster,[u8;32]), String> {
+        self.ahead_afc.take();
+        if !self.lockdown_usable{return Err("Apple lockdown unavailable".into())}
+        // Independent fresh AFC, same pinned endpoint/heartbeat. Drop main
+        // stream on failure, including cancellation during service creation.
+        let main = self.afc.take().ok_or("Apple AFC unavailable")?;
+        let op = async {
+            let port = start_service(&mut self.lockdown, "com.apple.afc", &self.cancel).await?;
+            if port == self.heartbeat_port {
+                return Err("Apple service ports ambiguous");
+            }
+            let io = pinned_tls(
+                connect_socket(self.lan, self.peer, port, &self.cancel).await?,
+                self.cfg.clone(),
+                &self.cancel,
+            )
+            .await?;
+            crate::apple_photo_acquisition::read_cloud_roster_with_fingerprint(ReadAfc::new(io),ctx)
+                .await
+                .map_err(AcquisitionError::reason)
         };
         let r = tokio::select! {biased;_=self.heartbeat.failed()=>Err("Apple heartbeat stopped"),_=self.cancel.clone().wait()=>Err("Apple operation cancelled"),r=timeout(Duration::from_secs(120),op)=>r.map_err(|_|"Apple metadata timed out").and_then(|x|x)};
         if r.is_ok() && self.heartbeat.healthy() && !self.cancel.cancelled() {
@@ -1372,8 +1760,9 @@ impl LanConnection {
         }
     }
     pub(crate) async fn close(mut self) {
+        self.ahead_afc.take();
         self.afc.take();
-        stop_session(&mut self.lockdown, &self.sid).await;
+        if self.lockdown_usable{stop_session(&mut self.lockdown, &self.sid).await;}
     }
 }
 /// Physical detach is a requirement of the UI's one-shot proof, not merely
@@ -1431,6 +1820,7 @@ pub(crate) async fn connect(enrollment: &Enrollment, cancel: &Cancel) -> Result<
                 sid,
                 heartbeat,
                 afc: Some(ReadAfc::new(afc)),
+                ahead_afc:None,ahead_disabled:false,afc_port,lockdown_usable:true,
                 lan: enrollment.lan,
                 peer,
                 heartbeat_port,
@@ -1441,9 +1831,262 @@ pub(crate) async fn connect(enrollment: &Enrollment, cancel: &Cancel) -> Result<
         .await
 }
 
+/// Sealed result from the exact current paired device. No renderer command,
+/// no raw source IDs or paths. Use only in the native source-binding adapter.
+#[cfg(feature="experimental-cloud-phone-roster")]
+pub(crate) struct BoundCloudRoster{
+    roster:ifoto_core::apple_metadata::CloudIdentityRoster,revision:[u8;32],scope:[u8;32],epoch:u64,
+}
+#[cfg(feature="experimental-cloud-phone-roster")]
+impl BoundCloudRoster{
+    pub(crate) fn into_parts(self)->(ifoto_core::apple_metadata::CloudIdentityRoster,[u8;32],[u8;32],u64){(self.roster,self.revision,self.scope,self.epoch)}
+}
+/// Explicit native call only. Holds the verified physical archive guard across
+/// fresh AFC acquisition; same device, pinned certificate, service, and exact
+/// registry scope/epoch checked both before and after. No cached roster.
+#[cfg(feature="experimental-cloud-phone-roster")]
+pub(crate) async fn acquire_bound_cloud_roster(
+    enrollment:&Enrollment,device:&ifoto_core::apple_archive_bindings::Enrollment,
+    registry:&ifoto_core::apple_archive_bindings::Registry,archive:&ifoto_core::apple_archive_bindings::ArchiveGuard,
+    catalog:&ifoto_core::catalog::Catalog,jobs:&ifoto_core::jobs::JobManager,
+    ctx:ifoto_core::apple_metadata::CloudCommitmentContext,cancel:&Cancel,
+)->Result<BoundCloudRoster>{
+    if enrollment.udid!=device.device_id()||enrollment.pin!=device.certificate_pin()||
+        dns_name(device.bonjour_service()).as_ref()!=Some(&enrollment.service){return Err("Apple cloud binding changed")}
+    let (scope,epoch)=registry.cloud_linked_scope(device,archive,catalog,jobs).map_err(|_|"Apple cloud binding changed")?;
+    if cancel.cancelled(){return Err("Apple operation cancelled")}
+    let mut connection=connect(enrollment,cancel).await?;
+    let result=connection.read_cloud_roster_with_fingerprint(ctx).await;
+    connection.close().await;
+    let (_,roster,revision)=result.map_err(|_|"Apple cloud roster unavailable")?;
+    if cancel.cancelled()||revision==[0;32]||registry.cloud_linked_scope(device,archive,catalog,jobs).ok()!=Some((scope,epoch)){
+        return Err("Apple cloud binding changed")
+    }
+    Ok(BoundCloudRoster{roster,revision,scope,epoch})
+}
+
+#[cfg(test)]
+mod ahead_tests{
+    use super::*;
+    #[tokio::test]
+    async fn independent_futures_overlap_and_secondary_failure_preserves_primary(){
+        let (tx,rx)=tokio::sync::oneshot::channel();
+        let joined=timeout(Duration::from_secs(1),join_ahead(async{
+            rx.await.map_err(|_|"secondary must have been polled".to_owned())?;
+            Ok::<_,String>(17)
+        },async{
+            let _=tx.send(());None::<u32>
+        })).await.unwrap().unwrap();
+        assert_eq!(joined,(17,None));
+        // Both successful lanes return exactly one result; no implicit second
+        // queue settlement exists in this helper.
+        assert_eq!(join_ahead(async{Ok::<_,String>(1)},async{Some(2)}).await.unwrap(),(1,Some(2)));
+    }
+    #[tokio::test]
+    async fn completed_primary_waits_only_bounded_grace_and_drops_stalled_scan(){
+        use std::sync::atomic::{AtomicBool,Ordering};
+        struct Dropped(Arc<AtomicBool>);
+        impl Drop for Dropped{fn drop(&mut self){self.0.store(true,Ordering::SeqCst);}}
+        let dropped=Arc::new(AtomicBool::new(false));
+        let guard=Dropped(dropped.clone());
+        let secondary=async move{let _guard=guard;std::future::pending::<Option<u32>>().await};
+        let t=Instant::now();
+        let result=timeout(Duration::from_secs(1),join_ahead_with_grace(async{Ok::<_,String>(9)},secondary,Duration::from_millis(20))).await.unwrap().unwrap();
+        assert_eq!(result,(9,None));assert!(dropped.load(Ordering::SeqCst));
+        assert!(t.elapsed()<Duration::from_secs(1));
+        assert_eq!(AHEAD_AFTER_COPY_GRACE,Duration::from_secs(2));
+    }
+    #[tokio::test]
+    async fn primary_failure_does_not_wait_for_stalled_secondary(){
+        let joined=timeout(Duration::from_secs(1),join_ahead(async{Err::<u32,_>("primary failed".to_owned())},
+            std::future::pending::<Option<u32>>())).await.unwrap();
+        assert_eq!(joined,Err("primary failed".into()));
+    }
+}
+#[cfg(test)]
+mod dual_stage_tests{
+    use super::*;
+    use std::io::Write;
+    use crate::usb::{MediaSource,UsbFile,Meta};
+    use ifoto_core::{catalog::Catalog,jobs::JobManager,store::Store};
+    struct SyntheticSource{
+        path:String,data:Vec<u8>,barrier:Arc<tokio::sync::Barrier>,fail:bool,stall:bool
+    }
+    impl MediaSource for SyntheticSource{
+        async fn stat(&mut self,path:&str)->std::result::Result<Meta,String>{
+            if path=="/DCIM"||path==self.path.rsplit_once('/').unwrap().0{
+                return Ok(Meta::from([("st_ifmt".into(),"S_IFDIR".into())]))
+            }
+            if path!=self.path{return Err("synthetic source mismatch".into())}
+            Ok(Meta::from([("st_ifmt".into(),"S_IFREG".into()),("st_size".into(),self.data.len().to_string()),("st_mtime".into(),"1700000000000000000".into())]))
+        }
+        async fn names(&mut self,_:&str)->std::result::Result<Vec<String>,String>{Err("unexpected synthetic listing".into())}
+        async fn copy_original(&mut self,path:&str,size:u64,stage:&mut tempfile::NamedTempFile)->std::result::Result<String,String>{
+            if path!=self.path||size!=self.data.len() as u64{return Err("synthetic source mismatch".into())}
+            // Both futures must reach the copy at once; a serial pipeline
+            // deadlocks here and fails the bounded test.
+            self.barrier.wait().await;
+            stage.write_all(&self.data).map_err(|e|e.to_string())?;
+            if self.stall{std::future::pending::<()>().await}
+            if self.fail{return Err("synthetic secondary failure".into())}
+            stage.as_file().sync_all().map_err(|e|e.to_string())?;
+            Ok(Sha256::digest(&self.data).iter().map(|b|format!("{b:02x}")).collect())
+        }
+    }
+    fn file(path:&str)->UsbFile{UsbFile{
+        path:path.into(),name:"SYNTH.JPG".into(),size:DUAL_MIN,modified:1_700_000_000_000_000_000,
+        rel:"imported/2024-01/same.JPG".into(),iso:"2024-01-01T00:00:00Z".into(),verified_metadata:None,
+    }}
+    fn sources(a:&UsbFile,b:&UsbFile,same:bool)->(SyntheticSource,SyntheticSource){
+        let barrier=Arc::new(tokio::sync::Barrier::new(2));
+        (SyntheticSource{path:a.path.clone(),data:vec![17;DUAL_MIN as usize],barrier:barrier.clone(),fail:false,stall:false},
+        SyntheticSource{path:b.path.clone(),data:vec![if same{17}else{29};DUAL_MIN as usize],barrier,fail:false,stall:false})
+    }
+    fn settle(catalog:&Catalog,store:&Store,jobs:&JobManager,job:&ifoto_core::jobs::Job,f:&UsbFile,verified:VerifiedStage)->bool{
+        match crate::importer::publish_apple_stage(job,catalog,store,f,verified.stage,&verified.sha,None){
+            crate::importer::Outcome::Done{size,sha,duplicate}=>{
+                jobs.done_apple(job.id,"apple_wifi",size,&sha,f.modified,None).unwrap();duplicate
+            },
+            _=>panic!("synthetic full stage publication failed"),
+        }
+    }
+    #[tokio::test]
+    async fn dual_full_stages_then_serial_verified_publication_and_dedup(){
+        for same in [false,true]{
+            let d=tempfile::tempdir().unwrap();let store=Store::new(d.path()).unwrap();
+            let catalog=Catalog::open(&d.path().join("catalog.db")).unwrap();
+            let jobs=JobManager::open(&d.path().join("queue.db")).unwrap();
+            let f=file("/DCIM/100APPLE/SYNTH.JPG");let g=file("/DCIM/101APPLE/SYNTH.JPG");
+            let (mut a,mut b)=sources(&f,&g,same);
+            let lease=jobs.claim_independent_wifi("aa",&f.path,&f.rel,f.size).unwrap().unwrap();
+            assert!(jobs.independent_wifi_stage_eligible("aa",&g.path,&g.rel).unwrap());
+            let (one,two)=timeout(Duration::from_secs(8),read_dual_stages(&mut a,&mut b,&f,&g,&store,None)).await.unwrap().unwrap();
+            let two=two.expect("synthetic second full stage");
+            assert_eq!(one.stage.as_file().metadata().unwrap().len(),f.size);
+            assert_eq!(two.stage.as_file().metadata().unwrap().len(),g.size);
+            assert_eq!(jobs.queue_summary().unwrap().copying,1);
+            assert!(catalog.library().unwrap().is_empty()); // no simultaneous publication
+            let sha1=one.sha.clone();let sha2=two.sha.clone();
+            assert!(!settle(&catalog,&store,&jobs,&lease,&f,one));
+            assert_eq!(jobs.queue_summary().unwrap().copying,0);
+            crate::usb::validate_download_source(&mut b,&g).await.unwrap();
+            let next=jobs.claim_independent_wifi("aa",&g.path,&g.rel,g.size).unwrap().unwrap();
+            assert_eq!(jobs.queue_summary().unwrap().copying,1);
+            assert_eq!(settle(&catalog,&store,&jobs,&next,&g,two),same);
+            assert_eq!(jobs.queue_summary().unwrap().copying,0);
+            for hash in [&sha1,&sha2]{let r=catalog.find_resource_by_hash(hash).unwrap().unwrap();assert_eq!(store.verify(&r.rel_path,r.size,hash).unwrap(),Some(true));}
+            assert_eq!(catalog.library().unwrap().len(),if same{1}else{2});
+        }
+    }
+    #[tokio::test]
+    async fn dual_secondary_failure_and_cancel_remove_unpublished_stages(){
+        let d=tempfile::tempdir().unwrap();let store=Store::new(d.path()).unwrap();
+        let f=file("/DCIM/100APPLE/SYNTH.JPG");let g=file("/DCIM/101APPLE/SYNTH.JPG");
+        let stage_dir=store.ensure_staging_dir().unwrap();
+        let (mut a,mut b)=sources(&f,&g,false);b.fail=true;
+        let (one,two)=read_dual_stages(&mut a,&mut b,&f,&g,&store,None).await.unwrap();
+        assert!(two.is_none());drop(one);assert_eq!(std::fs::read_dir(&stage_dir).unwrap().count(),0);
+        let (mut a,mut b)=sources(&f,&g,false);a.stall=true;b.stall=true;
+        let cancelled=timeout(Duration::from_millis(100),read_dual_stages(&mut a,&mut b,&f,&g,&store,None)).await;
+        assert!(cancelled.is_err());assert_eq!(std::fs::read_dir(&stage_dir).unwrap().count(),0);
+    }
+    #[test]
+    fn dual_budget_bounds_and_checked_sum(){
+        let reserve=ifoto_core::store::KEEP_FREE+4*DUAL_MIN;
+        assert!(dual_space_budget(DUAL_MIN,DUAL_MIN,reserve));
+        assert!(!dual_space_budget(DUAL_MIN,DUAL_MIN,reserve-1));
+        assert!(!dual_space_budget(u64::MAX,DUAL_MIN,u64::MAX));
+        assert!(!dual_space_budget(DUAL_MIN,DUAL_MAX,u64::MAX));
+    }
+}
 #[cfg(test)]
 mod ptr_tests {
     use super::*;
+    #[test]
+    fn changed_bonjour_requires_unique_signed_daemon_row_on_registered_lan(){
+        let lan=TrustedLan::from_verified_adapter(Ipv4Addr::new(192,168,1,1),24,true).unwrap();
+        let a=Ipv4Addr::new(192,168,1,2);let b=Ipv4Addr::new(192,168,1,3);
+        let row=|id,udid:&str,network,ip|super::super::Row{id,udid:udid.into(),network,network_ipv4:ip};
+        let exact=row(1,"AA",true,Some(a));let other=row(2,"BB",true,Some(b));
+        assert_eq!(daemon_peer(&[other.clone()],"AA",lan).unwrap(),None);
+        let peer=daemon_peer(&[exact.clone(),other.clone()],"AA",lan).unwrap();
+        assert_eq!(select_peer(Err("Apple Bonjour service absent"),peer).unwrap(),a);
+        assert_eq!(select_peer(Ok(a),peer).unwrap(),a);
+        assert!(select_peer(Ok(b),peer).is_err());
+        assert!(select_peer(Err("Apple Bonjour source ambiguous"),peer).is_err());
+        for conflict in [row(1,"BB",true,Some(b)),row(2,"BB",true,Some(a)),row(2,"AA",false,None),row(2,"AA",true,Some(b))]{
+            assert!(daemon_peer(&[exact.clone(),conflict],"AA",lan).is_err());
+        }
+        for invalid in [lan.local,Ipv4Addr::new(10,0,0,1),Ipv4Addr::new(192,168,1,255),Ipv4Addr::LOCALHOST]{
+            assert!(daemon_peer(&[row(1,"AA",true,Some(invalid))],"AA",lan).is_err());
+        }
+    }
+    #[test]
+    fn absent_and_ambiguous_locator_are_distinct_without_selecting_any_peer(){
+        let service=dns_name("paired._apple-mobdev2._tcp.local").unwrap();
+        let h1=dns_name("one.local").unwrap();let h2=dns_name("two.local").unwrap();
+        let a=Ipv4Addr::new(192,168,1,2);let b=Ipv4Addr::new(192,168,1,3);
+        let lan=TrustedLan::from_verified_adapter(Ipv4Addr::new(192,168,1,1),24,true).unwrap();
+        assert_eq!(srv_target(&[],&service).err(),Some("Apple Bonjour service absent"));
+        let duplicate=vec![(a,DnsRecord::Srv(service.clone(),h1.clone(),LOCKDOWN_PORT)),(b,DnsRecord::Srv(service.clone(),h2,LOCKDOWN_PORT))];
+        assert_eq!(srv_target(&duplicate,&service).err(),Some("Apple Bonjour service ambiguous"));
+        assert_eq!(choose_peer(lan,&h1,&[]).err(),Some("Apple Bonjour endpoint absent"));
+        assert_eq!(choose_peer(lan,&h1,&[(a,DnsRecord::A(h1.clone(),a)),(b,DnsRecord::A(h1.clone(),b))]).err(),Some("Apple Bonjour endpoint ambiguous"));
+    }
+    #[test]
+    fn exact_ptr_survives_unrelated_multibyte_and_space_labels() {
+        let owner = dns_name("_apple-mobdev2._tcp.local").unwrap();
+        let paired = dns_name("paired._apple-mobdev2._tcp.local").unwrap();
+        let mut packet = vec![0, 0, 0x84, 0, 0, 0, 0, 2, 0, 0, 0, 0];
+        for l in &owner.0 {
+            packet.push(l.len() as u8);
+            packet.extend_from_slice(l);
+        }
+        packet.push(0);
+        fn ptr(packet: &mut Vec<u8>, label: &[u8]) {
+            packet.extend_from_slice(&12u16.to_be_bytes());
+            packet.extend_from_slice(&1u16.to_be_bytes());
+            packet.extend_from_slice(&120u32.to_be_bytes());
+            packet.extend_from_slice(&((label.len() + 3) as u16).to_be_bytes());
+            packet.push(label.len() as u8);
+            packet.extend_from_slice(label);
+            packet.extend_from_slice(&[0xc0, 0x0c]);
+        }
+        ptr(&mut packet, "Other phone. ☃".as_bytes());
+        packet.extend_from_slice(&[0xc0, 0x0c]);
+        ptr(&mut packet, b"paired");
+        assert_eq!(exact_ptr(&packet, &paired), Some(true));
+        assert_eq!(exact_ptr(&packet, &dns_name("missing._apple-mobdev2._tcp.local").unwrap()), Some(false));
+        assert!(dns_name("Other phone. ☃._apple-mobdev2._tcp.local").is_none());
+        assert!(!local_name(&DnsName(vec![b"unsafe host".to_vec(), b"local".to_vec()])));
+        packet.pop();
+        assert_eq!(exact_ptr(&packet, &paired), None);
+    }
+    #[test]
+    fn exact_srv_survives_unrelated_opaque_owner_but_keeps_host_validation() {
+        let paired = dns_name("paired._apple-mobdev2._tcp.local").unwrap();
+        let host = dns_name("fixture.local").unwrap();
+        let mut p = query(42, &paired, 33);
+        p[2..4].copy_from_slice(&0x8400u16.to_be_bytes());
+        p[6..8].copy_from_slice(&1u16.to_be_bytes());
+        p[10..12].copy_from_slice(&1u16.to_be_bytes());
+        p.extend_from_slice(&[0xc0,0x0c,0,33,0,1,0,0,0,120]);
+        let mut body=vec![0,0,0,0];
+        body.extend_from_slice(&LOCKDOWN_PORT.to_be_bytes());
+        for l in &host.0 { body.push(l.len() as u8);body.extend_from_slice(l); }
+        body.push(0);
+        p.extend_from_slice(&(body.len() as u16).to_be_bytes());
+        p.extend_from_slice(&body);
+        let label="Other phone. ☃".as_bytes();
+        p.push(label.len() as u8);p.extend_from_slice(label);p.extend_from_slice(&[5,b'l',b'o',b'c',b'a',b'l',0]);
+        p.extend_from_slice(&[0,16,0,1,0,0,0,120,0,1,0]);
+        let rows=response(&p,42,&paired,33).unwrap();
+        assert_eq!(rows.len(),1);
+        let source=Ipv4Addr::new(192,168,1,2);
+        assert!(srv_target(&rows.into_iter().map(|r|(source,r)).collect::<Vec<_>>(),&paired).unwrap()==host);
+        assert!(response(&p,43,&paired,33).is_none());
+        p.pop();assert!(response(&p,42,&paired,33).is_none());
+    }
     #[test]
     fn exact_compressed_ptr_only() {
         let owner = dns_name("_apple-mobdev2._tcp.local").unwrap();
@@ -1499,6 +2142,38 @@ mod tests {
         }
         io.write_all(body).await.unwrap();
     }
+    #[cfg(feature="experimental-apple-preview-only")]
+    #[tokio::test]
+    async fn preview_cache_stat_uses_only_bounded_exact_metadata_requests(){
+        let path="/PhotoData/Thumbnails/V2/DCIM/100APPLE/IMG_1.HEIC/5005.JPG";
+        for (mode,expected) in [(0,Ok(true)),(1,Ok(false)),(2,Ok(false)),(3,Err("Apple AFC stat unavailable"))]{
+            let (host,mut phone)=tokio::io::duplex(4096);
+            let script=tokio::spawn(async move{
+                let mut prefix=String::new();
+                for (seq,part) in path.trim_start_matches('/').split('/').enumerate(){
+                    prefix.push('/');prefix.push_str(part);
+                    let mut h=[0u8;40];phone.read_exact(&mut h).await.unwrap();
+                    let word=|i:usize|u64::from_le_bytes(h[i..i+8].try_into().unwrap());
+                    assert_eq!((word(0),word(24),word(32)),(0x4141504c36414643,seq as u64,0x0a));
+                    let mut arg=vec![0;word(8) as usize-40];phone.read_exact(&mut arg).await.unwrap();
+                    assert_eq!(arg,[prefix.as_bytes(),&[0]].concat());
+                    let last=seq==6;
+                    let data=if last{b"st_ifmt\0S_IFREG\0st_size\012345\0".as_slice()}else{b"st_ifmt\0S_IFDIR\0".as_slice()};
+                    let (code,body,stop)=if mode==1&&seq==5{(1,8u64.to_le_bytes().to_vec(),true)}
+                        else if mode==2&&seq==1{(2,b"st_ifmt\0S_IFLNK\0".to_vec(),true)}
+                        else if mode==3&&seq==1{(1,10u64.to_le_bytes().to_vec(),true)}
+                        else{(2,data.to_vec(),last)};
+                    let total=40+body.len() as u64;let first=if code==1{total}else{40};
+                    for v in [0x4141504c36414643u64,total,first,seq as u64,code]{phone.write_all(&v.to_le_bytes()).await.unwrap()}
+                    phone.write_all(&body).await.unwrap();
+                    if stop{break}
+                }
+            });
+            let mut afc=ReadAfc::new(host);
+            assert_eq!(preview_cache_stat(&mut afc,path).await,expected);
+            script.await.unwrap();
+        }
+    }
     #[tokio::test]
     async fn bounded_afc_copy_uses_readonly_open_and_exact_hash() {
         use crate::usb::MediaSource;
@@ -1522,6 +2197,51 @@ mod tests {
         assert_eq!(std::fs::read(stage.path()).unwrap(), b"abc");
         assert_eq!(afc.seq, 4);
         script.await.unwrap();
+    }
+    #[test]
+    fn transfer_meter_samples_actual_delta_caps_total_and_hides_inactive_lane(){
+        let m=TransferMeter::new(2_200_000_000,true);
+        let start=m.sample.lock().unwrap().at;
+        assert_eq!(m.snapshot_at(start).unwrap().bytes_per_second,None);
+        m.record_written(900_000_000);
+        let s=m.snapshot_at(start+Duration::from_secs(2)).unwrap();
+        assert_eq!((s.written_bytes,s.total_bytes,s.bytes_per_second),(900_000_000,2_200_000_000,Some(450_000_000)));
+        assert_eq!(m.snapshot_at(start+Duration::from_millis(2200)).unwrap().bytes_per_second,Some(450_000_000));
+        assert_eq!(m.snapshot_at(start+Duration::from_secs(4)).unwrap().bytes_per_second,Some(0));
+        m.record_written(u64::MAX);m.record_written(5);
+        assert_eq!(m.snapshot_at(start+Duration::from_secs(5)).unwrap().written_bytes,2_200_000_000);
+        m.deactivate();assert!(m.snapshot().is_none());
+        let secondary=TransferMeter::new(8,false);assert!(secondary.snapshot().is_none());secondary.activate();
+        assert_eq!(secondary.snapshot().unwrap().written_bytes,0);
+    }
+    #[tokio::test]
+    async fn afc_transfer_meter_advances_before_eof_and_hash_completion(){
+        use crate::usb::MediaSource;
+        let (host,mut phone)=tokio::io::duplex(4096);
+        let (tx,rx)=tokio::sync::oneshot::channel::<()>();
+        let script=tokio::spawn(async move{
+            fixture_reply(&mut phone,0,0x0d,14,&42u64.to_le_bytes()).await;
+            fixture_reply(&mut phone,1,0x0f,2,b"abc").await;
+            rx.await.unwrap();
+            fixture_reply(&mut phone,2,0x0f,2,b"def").await;
+            fixture_reply(&mut phone,3,0x0f,1,&14u64.to_le_bytes()).await;
+            fixture_reply(&mut phone,4,0x14,1,&0u64.to_le_bytes()).await;
+        });
+        let meter=Arc::new(TransferMeter::new(6,true));let mut afc=ReadAfc::new(host);afc.meter=Some(meter.clone());
+        let copy=tokio::spawn(async move{
+            let mut stage=tempfile::NamedTempFile::new().unwrap();
+            let sha=afc.copy_original("/DCIM/100APPLE/IMG.JPG",6,&mut stage).await.unwrap();
+            (sha,stage)
+        });
+        timeout(Duration::from_secs(1),async{
+            while meter.snapshot().unwrap().written_bytes<3{tokio::time::sleep(Duration::from_millis(1)).await;}
+        }).await.unwrap();
+        assert_eq!(meter.snapshot().unwrap().written_bytes,3);assert!(!copy.is_finished());
+        tx.send(()).unwrap();
+        let (sha,stage)=copy.await.unwrap();script.await.unwrap();
+        assert_eq!(std::fs::read(stage.path()).unwrap(),b"abcdef");
+        assert_eq!(sha,Sha256::digest(b"abcdef").iter().map(|b|format!("{b:02x}")).collect::<String>());
+        assert_eq!(meter.snapshot().unwrap().written_bytes,6);
     }
     #[tokio::test]
     async fn bounded_afc_rejects_oversize_and_duplicate_properties() {

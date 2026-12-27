@@ -1,0 +1,11 @@
+{
+  "children": {
+    "fixture_session_material.py": "d4b84a5d4aa0bad3476e72cabe3fbeb20307797c87c45c9fa8666c670985159a",
+    "multi_fixture_media.py": "51d3efb3fdff27a579b51a0dda7e6590a4b51980567ab1985633b71f2d1aa651",
+    "multi_original_fixture_v4.py": "9b48ee8d7c4d9cf87d9c9a1b6d0051276c1f026df9ff7a2394981799a6e3ba96",
+    "worker_ipc.py": "7f51938cceff68812061659431c3e453c8d44b53921be2372d43357e4427952c",
+    "worker_ipc_winpipe.py": "10a718faa5e5ce038459bf5adeaccf30a3216482657e5f9058641390afa4694c"
+  },
+  "fixture_catalog_sha256": "86b15117eca6a76544bdabb78d526ad4b2ef0258c393f40eb5afc1480d2f6087",
+  "python_archive_sha256": "52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964"
+}

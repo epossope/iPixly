@@ -3,7 +3,9 @@
     import { onMount, tick } from 'svelte';
     import packageInfo from '../package.json';
     import Titlebar from './Titlebar.svelte';
-    import AppMark from './AppMark.svelte';
+    import HeaderMark from './ipixly-motion/HeaderMark.svelte';
+    import WelcomePixi from './ipixly-motion/WelcomePixi.svelte';
+    import UpdatePixi from './ipixly-motion/UpdatePixi.svelte';
     import logoLight from './brand/ipixly-logo-light.svg';
     import logoDark from './brand/ipixly-logo-dark.svg';
     import {readTheme,persistTheme,applyTheme,type ThemeChoice} from './theme';
@@ -12,6 +14,8 @@
     import CleanupPanel from './CleanupPanel.svelte';
     import RecoveryPanel from './RecoveryPanel.svelte';
     import WifiPanel from './WifiPanel.svelte';
+    import WifiTransferStrip from './WifiTransferStrip.svelte';
+    import {sameArchive,wifiWorking,wifiCanPause,wifiControl,type WifiStatus,type WifiAction,type WifiControl} from './wifiTransfer';
     import UsbGallery from './UsbGallery.svelte';
     import ArchiveGallery from './ArchiveGallery.svelte';
     import PhotoViewer from './PhotoViewer.svelte';
@@ -21,6 +25,7 @@
     import { invoke, convertFileSrc } from '@tauri-apps/api/core';
     import { listen } from '@tauri-apps/api/event';
     let decoderBootstrap='';
+    let cloudPulse:{archive:string;active:boolean}|null=null;
 
     type Item = {
         asset_id: number;
@@ -29,7 +34,7 @@
         favorite: boolean;
         hidden: boolean;
         taken_at_utc: string | null;
-        date_source?:'apple_capture'|'file_modified'|null;tz_offset_minutes?:number|null;imported_at?:string;
+        date_source?:'apple_capture'|'file_modified'|'icloud_asset_date'|null;tz_offset_minutes?:number|null;embedded_original_local?:string|null;embedded_original_offset_minutes?:number|null;embedded_original_source?:'exif_original'|'quicktime_creation'|null;imported_at?:string;
         resource_kind: string;
         rel_path: string;
         abs_path: string;
@@ -44,7 +49,24 @@
     type Job = QueueJob;
     type ImportStatus = { total: number; done: number; imported: number; duplicates: number; failed: number; paused: boolean; running: boolean; errors: string[] };
     let progress: ImportStatus | null = null;
-    let queueSummary:QueueSummary|null=null;
+    let queueSummary:QueueSummary|null=null,manualSummary:QueueSummary|null=null;
+    let wifiPanel:WifiPanel,wifiStatus:WifiStatus|null=null,wifiAction:WifiAction|null=null,wifiUnreachable=false,wifiCleanupPausing=false;
+    $: wifiArchiveDevices=(wifiStatus?.devices??[]).filter(d=>sameArchive(d.archive,config?.archive));
+    $: wifiWriterBusy=wifiArchiveDevices.some(wifiWorking);
+    $: wifiPauseAvailable=!wifiUnreachable&&!!wifiStatus?.available&&wifiArchiveDevices.some(d=>wifiWorking(d)&&wifiCanPause(d))&&!wifiCleanupPausing&&!wifiAction;
+    $: wifiPausePending=wifiCleanupPausing||wifiArchiveDevices.some(d=>!!d.pause_pending);
+    async function handleWifiControl(e:{id:string;kind:WifiControl}){
+        if(e.kind==='cancel'){section='wifi';wifiPanel?.requestCancel(e.id);return}
+        const ok=await wifiPanel?.control(e.kind,e.id);if(!ok){section='wifi'}
+    }
+    async function pauseWifiForCleanup(){
+        if(!wifiPauseAvailable||wifiCleanupPausing||queuePending>0)return;
+        const root=config?.archive,ids=wifiArchiveDevices.filter(d=>wifiWorking(d)&&wifiCanPause(d)).map(d=>d.id);
+        wifiCleanupPausing=true;
+        try{for(const id of ids){if(!sameArchive(root,config?.archive)||!await wifiPanel?.control('pause',id))break;}}
+        finally{wifiCleanupPausing=false;void pollImport(true)}
+    }
+
     let preparation:Preparation|null=null;
     let queueRate:QueueRate|null=null;
     const queueSampler=new RateSampler();
@@ -52,11 +74,11 @@
     let resumeBusy=false,queueSyncPending=false,queueControlError='',queuePollToken=0;
     let retryingIds:number[]=[];
     let cancelBusy=false,cancelRevision=0,cancelDialog:HTMLDialogElement,cancelKeep:HTMLButtonElement,cancelArchivePath:string|null=null;
-    $: cancelAvailable=queueCanCancel(queueSummary,progress);
+    $: cancelAvailable=queueCanCancel(manualSummary,progress);
     $: cancelDisabled=resumeBusy||queueSyncPending||!!preparation?.active||!config?.archive;
-    $: cancelReason="Отменить оставшиеся задания очереди";
-    $: queueAction=queueActionFor(queueSummary,progress,config?.paused??false,preparation);
-    $: queueVisible=queueChromeVisible(queueSummary,progress,preparation,resumeBusy||queueSyncPending,queueControlError);
+    $: cancelReason="Отменить оставшиеся задания ручной очереди";
+    $: queueAction=queueActionFor(manualSummary,progress,config?.paused??false,preparation);
+    $: queueVisible=queueChromeVisible(manualSummary,progress,preparation,resumeBusy||queueSyncPending,queueControlError);
     let importing = false;
     let polling = false;
 
@@ -112,7 +134,7 @@
         return !!a&&!!b&&a.version===b.version&&a.tag===b.tag&&a.asset_name===b.asset_name&&a.size===b.size&&a.sha256===b.sha256
     }
     function openUpdate(){
-        if(!updateDialog?.open){if(updateDetails)updateDetails.open=false;closeViewer();usbNavigation++;updateDialog?.showModal()}
+        if(!updateDialog?.open){if(updateDetails)updateDetails.open=false;closeViewer();usbNavigation++;updateDialog?.showModal();updateMotionOpen=!!updateDialog?.open}
         if(downloadedUpdate)void refreshUpdateReadiness();
     }
     function invalidateReadiness(){readinessGeneration++;updateReadiness=null;readinessPending=false}
@@ -222,7 +244,8 @@
     }
     $: importCurrent=['usb','wifi','queue'].includes(section);
     $: if(importCurrent)importExpanded=true;
-    $: queuePending=queueSummary?pendingCount(queueSummary):jobs.filter(j=>!["done","error","source_unavailable"].includes(j.state)).length;
+    $: queuePending=manualSummary?pendingCount(manualSummary):jobs.filter(j=>j.transport!=="apple_wifi"&&["discovered","queued","copying","verifying","paused"].includes(j.state)).length;
+    $: allPending=queueSummary?pendingCount(queueSummary):jobs.filter(j=>["discovered","queued","copying","verifying","paused"].includes(j.state)).length;
     let query = '';
     let loading = false;
     let error = '';
@@ -231,7 +254,7 @@
     type DeletePlan={token:number;count:number;file_count:number;bytes:number;live_count:number};
     type DeleteResult={removed:DeleteRef[];failed:(DeleteRef&{error:string})[];quarantine_path:string};
     let deleteDialog:HTMLDialogElement,deleteKeep:HTMLButtonElement,deletePlan:DeletePlan|null=null,deleteArchive='',deleteError='',deleteCount=0,deleteGeneration=0,deleteRevision=0,deletePreparing=false,deleteCommitting=false;
-    $: deleteUnsafe=archiveSwitching||usbImporting||importing||liveReindexRunning||favoriteBatchBusy||resumeBusy||cancelBusy||!!preparation?.active||!!progress?.running||queuePending>0||!!queueSummary&&(queueSummary.copying+queueSummary.verifying>0);
+    $: deleteUnsafe=archiveSwitching||usbImporting||importing||liveReindexRunning||favoriteBatchBusy||resumeBusy||cancelBusy||!!preparation?.active||!!progress?.running||allPending>0||wifiWriterBusy||wifiPausePending||!!queueSummary&&(queueSummary.copying+queueSummary.verifying>0);
     $: deleteDisabled=deleteUnsafe||deletePreparing||deleteCommitting;
     function closeDelete(){if(deleteCommitting)return;deleteDialog?.close();onDeleteClosed()}
     function onDeleteClosed(){deleteGeneration++;deletePreparing=false;deletePlan=null;deleteError='';deleteArchive=''}
@@ -270,6 +293,7 @@
     let usbDisposed=false;
     let usbImporting=false;
     let initialReady=false;
+    let firstSetup=false,phoneMotion=false,updateMotionOpen=false;
     async function discoverUsb(){
         if(deviceSearchBusy||usbDisposed)return;
         deviceSearchBusy=true;
@@ -344,17 +368,33 @@
               ? items.filter((i) => i.hidden)
               : items.filter((i) => !i.hidden);
 
-    let libraryToken=0,archiveSwitching=false,browsePolling=false,browseRevision=-1;let browseSession=-1,browseChange=0,refreshBrowsePending=0,browseLastRefresh=0;
+    let libraryToken=0,archiveSwitching=false,browsePolling=false,browseRevision=-1;let browseSession=-1,browseChange=0,browseLastRefresh=0,galleryEpoch=0;
+    let libraryPending=false,libraryRefreshing=false;
     let browseStatus:{found:number;examined:number;skipped:number;unavailable?:number;excluded?:number;done:boolean;limited:boolean;limit_reason?:'resident_rows'|'worker_unavailable'|null;revision:number}|null=null;
     function available(i:Item){return i.available??(!!i.abs_path||i.browse_session!=null)}
     function thumbEntry(i:Item){return {asset_id:i.asset_id,rel_path:i.rel_path,browse_session:i.browse_session??null}}
-    async function refreshLibrary():Promise<void>{
+    function sameLibraryRows(a:Item[],b:Item[]):boolean{
+        if(a.length!==b.length)return false;
+        return a.every((row,index)=>{const next=b[index];const keys=Object.keys(row) as (keyof Item)[];return keys.length===Object.keys(next).length&&keys.every(k=>row[k]===next[k])});
+    }
+    async function refreshLibrary(background=false):Promise<void>{
         const archivePath=config?.archive;if(!archivePath||archiveSwitching)return;
+        if(background&&libraryRefreshing){libraryPending=true;return}
         const token=++libraryToken,search=query.trim();
+        libraryRefreshing=true;lastLibraryRefresh=Date.now();libraryPending=false;
         try{
             const next=search?await invoke<Item[]>('search',{archivePath,query:search}):await invoke<Item[]>('list_library',{archivePath});
-            if(token===libraryToken&&config?.archive===archivePath&&!archiveSwitching)items=next;
-        }catch(e){if(token===libraryToken&&config?.archive===archivePath&&!archiveSwitching)error=String(e)}
+            if(token===libraryToken&&config?.archive===archivePath&&!archiveSwitching&&search===query.trim()){
+                const changed=!sameLibraryRows(items,next);if(changed)items=next;
+                // A deduplicated import may update Apple album metadata without
+                // adding media rows. Let the mounted Collections view refresh too.
+                if(changed||background)browseChange++;
+            }
+        }catch(e){if(token===libraryToken&&config?.archive===archivePath&&!archiveSwitching){if(background)libraryPending=true;else error=String(e)}}
+        finally{if(token===libraryToken)libraryRefreshing=false}
+    }
+    async function flushLibraryRefresh(){
+        if(libraryPending&&!libraryRefreshing&&Date.now()-lastLibraryRefresh>=2500)await refreshLibrary(true);
     }
     async function refresh():Promise<void>{
         if(!config?.archive){items=[];return}
@@ -371,15 +411,16 @@
             const result=await invoke<{archive_path:string;session:number;status:NonNullable<typeof browseStatus>}>('get_browse_status');
             if(config?.archive!==archivePath||result.archive_path!==archivePath||archiveSwitching)return;
             const changedSession=browseSession!==result.session;
-            if(changedSession&&browseSession>=0){items=[];closeViewer()}
+            if(changedSession&&browseSession>=0){galleryEpoch++;items=[];closeViewer()}
+            const completedNow=result.status.done&&browseStatus?.done!==true;
             browseSession=result.session;
             browseStatus=result.status;
             if(changedSession||result.status.revision!==browseRevision){
                 // Full snapshots become costly with many resident rows. Counters stay
                 // responsive every poll; issue a final refresh immediately on completion.
                 const refreshInterval=result.status.found>=50000?5000:result.status.found>=10000?2500:900;
-                if(changedSession||!items.length||result.status.done||Date.now()-browseLastRefresh>=refreshInterval){
-                    browseRevision=result.status.revision;browseChange++;browseLastRefresh=Date.now();await refreshLibrary()
+                if(changedSession||!items.length||completedNow||Date.now()-browseLastRefresh>=refreshInterval){
+                    browseRevision=result.status.revision;browseLastRefresh=Date.now();await refreshLibrary(true)
                 }
             }
         }catch{/* Older mock/runtime: normal catalog remains available. */}
@@ -389,10 +430,10 @@
         if(archiveSwitching||usbImporting||importing||resumeBusy||deletePreparing||deleteCommitting)return;
         try{
             const path=await invoke<string|null>('pick_folder');if(!path)return;
-            archiveSwitching=true;libraryToken++;queuePollToken++;polling=false;closeViewer();
+            archiveSwitching=true;libraryToken++;libraryRefreshing=false;queuePollToken++;polling=false;closeViewer();
             const next=await invoke<Config>('set_archive',{path});
-            config=next;items=[];jobs=[];queueSummary=null;progress=null;preparation=null;queueRate=null;
-            browseStatus=null;browseRevision=-1;browseSession=-1;browseChange++;refreshBrowsePending=0;query='';section='library';error='';
+            config=next;firstSetup=false;items=[];jobs=[];queueSummary=null;manualSummary=null;progress=null;preparation=null;queueRate=null;
+            browseStatus=null;browseRevision=-1;browseSession=-1;browseChange++;libraryPending=false;libraryRefreshing=false;query='';section='library';error='';
         }catch(e){error=String(e);return}
         finally{archiveSwitching=false}
         await refresh();void pollBrowse();void pollImport(true);
@@ -409,24 +450,22 @@
             if(!current())return;
             let nextSummary:QueueSummary|null=null;
             try{nextSummary=await invoke<QueueSummary>('get_queue_summary')}catch{}
+            let nextManual:QueueSummary|null=null;
+            try{nextManual=await invoke<QueueSummary>('get_manual_queue_summary')}catch{}
             if(!current())return;
-            progress=nextProgress;queueSummary=nextSummary;
+            progress=nextProgress;queueSummary=nextSummary;manualSummary=nextManual;
             if(config&&config.paused!==progress.paused)config={...config,paused:progress.paused};
             queueSyncPending=false;
-            if((oldSummary!=null&&oldSummary.done!==nextSummary?.done)||(previous?.running&&!nextProgress.running))refreshBrowsePending=Date.now();
-            if(refreshBrowsePending&&!nextProgress.running&&Date.now()-refreshBrowsePending>=1800){
-                refreshBrowsePending=0;
-                try{await invoke("refresh_folder_browse",{archivePath});if(!current())return;void pollBrowse()}catch{}
-            }
-            queueRate=queueSummary?queueSampler.update(queueSummary,!!progress.running&&!progress.paused&&!preparation?.active):null;
+            // A verified import already belongs to the catalog. Do not restart the
+            // filesystem index after every Wi-Fi object: that revokes the session,
+            // destroys scroll/preview state, and repeatedly rereads the whole disk.
+            if((oldSummary!=null&&oldSummary.done!==nextSummary?.done)||previous?.done!==nextProgress.done||previous?.running!==nextProgress.running)libraryPending=true;
+            queueRate=manualSummary?queueSampler.update(manualSummary,!!progress.running&&!progress.paused&&!preparation?.active):null;
             if(section==='queue'||oldSummary?.done!==queueSummary?.done||previous?.running!==progress.running){
                 const nextJobs=await invoke<Job[]>('get_jobs');if(!current())return;jobs=nextJobs;
             }
-            if(['library','favorites','hidden','collections'].includes(section)&&Date.now()-lastLibraryRefresh>=2500&&
-                (oldSummary?.done!==queueSummary?.done||previous?.done!==progress.done||previous?.running!==progress.running)){
-                lastLibraryRefresh=Date.now();await refreshLibrary();
-
-            }
+            // Keep the trailing refresh even after the final completed object.
+            await flushLibraryRefresh();
         }catch(e){if(current()){if(resumeBusy||queueSyncPending)queueControlError='Не удалось обновить статус очереди. '+String(e);else error=String(e)}}
         finally{if(token===queuePollToken)polling=false}
     }
@@ -503,7 +542,7 @@
 
     async function togglePause(requested:QueueAction): Promise<void> {
         if(!config?.archive||resumeBusy||queueSyncPending||preparation?.active)return;
-        const action=queueActionFor(queueSummary,progress,config.paused,preparation);
+        const action=queueActionFor(manualSummary,progress,config.paused,preparation);
         if(action==='none'||action!==requested)return; // stale click must not issue the opposite command
         const archivePath=config.archive;
         resumeBusy=true;queueSyncPending=true;queueControlError='';toast='';
@@ -512,17 +551,19 @@
         ++queuePollToken;polling=false;
         try{
             if(action==='resume'){
+                toast='Продолжим после текущего файла, если он занят.';
                 const r=await invoke<{config:Config;matched:number;unavailable:number;pending:number}>('resume_queue');
                 if(config?.archive!==archivePath)return;
                 config=r.config;
                 if(r.unavailable)toast='Доступно: '+r.matched.toLocaleString('ru-RU')+' · недоступно: '+r.unavailable.toLocaleString('ru-RU')+'. Готовые файлы не копируются повторно.';
-                else toast='Очередь продолжена.';
+                else toast='Ручная очередь продолжена.';
                 setTimeout(()=>toast='',7000);
             }else{
                 const next=await invoke<Config>('pause_queue');if(config?.archive!==archivePath)return;config=next;
+                toast='Ручная очередь на паузе. Wi-Fi управляется отдельно.';setTimeout(()=>toast='',7000);
             }
         }catch(e){
-            queueControlError=String(e);
+            toast='';queueControlError=String(e);
             if(action==='resume'&&usbDevices.length&&section==='queue'&&queueControlError.includes('сканирован'))section='usb';
         }finally{
             if(config?.archive===archivePath)await pollImport(true);
@@ -532,7 +573,7 @@
     }
 
     function requestCancelQueue(){
-        if(!config?.archive||cancelDisabled||!queueCanCancel(queueSummary,progress)||cancelDialog?.open)return;
+        if(!config?.archive||cancelDisabled||!queueCanCancel(manualSummary,progress)||cancelDialog?.open)return;
         closeViewer();usbNavigation++;
         cancelArchivePath=config.archive;
         cancelDialog.showModal();
@@ -542,7 +583,7 @@
     async function confirmCancelQueue(){
         const archivePath=cancelArchivePath;
         closeCancelQueue();
-        if(!archivePath||config?.archive!==archivePath||cancelDisabled||!queueCanCancel(queueSummary,progress))return;
+        if(!archivePath||config?.archive!==archivePath||cancelDisabled||!queueCanCancel(manualSummary,progress))return;
         cancelBusy=true;resumeBusy=true;queueSyncPending=true;queueControlError='';toast='';
         ++queuePollToken;polling=false;
         try{
@@ -727,11 +768,20 @@
 
     onMount(() => {
         void (async () => {
-            try { config=await invoke<Config>('get_config'); if(config.archive){await refresh();await pollImport();} initialReady=true; if(config.archive&&usbDevices.length&&section==='library'&&!viewerItem)section='usb'; }
+            try { config=await invoke<Config>('get_config'); firstSetup=!config.archive; if(config.archive){await refresh();await pollImport();} initialReady=true; if(config.archive&&usbDevices.length&&section==='library'&&!viewerItem)section='usb'; }
             catch(e){error=String(e);}
         })();
         void discoverUsb();
         let unlistenDecoder:(()=>void)|undefined,decoderDisposed=false,decoderEvents=0;
+        let unlistenCloud:(()=>void)|undefined;
+        void listen<{archive:string;active:boolean}>('cloud:transfer',event=>{
+            const p=event.payload;
+            if(decoderDisposed||typeof p?.archive!=='string'||typeof p?.active!=='boolean'||!sameArchive(p.archive,config?.archive))return;
+            cloudPulse=p;
+            // Verified receipt skips may backfill dates or Apple covers without
+            // adding a row. Coalesce with USB/Wi-Fi refreshes, retaining selection.
+            if(!p.active){libraryPending=true;void flushLibraryRefresh()}
+        }).then(stop=>{if(decoderDisposed)stop();else unlistenCloud=stop}).catch(()=>{});
         function applyDecoderStage(stage:string){
             if(decoderDisposed||!['checking','downloading','ready','unavailable'].includes(stage)||decoderBootstrap===stage)return;
             decoderBootstrap=stage;
@@ -750,8 +800,15 @@
         const timer=setInterval(pollImport,1000);
         const browseTimer=setInterval(pollBrowse,450);void pollBrowse();
         const usbTimer=setInterval(discoverUsb,4500);
-        return ()=>{decoderDisposed=true;unlistenDecoder?.();usbDisposed=true;closeLocalVideoRequest();clearInterval(timer);clearInterval(browseTimer);clearInterval(usbTimer);clearTimeout(discoveryGraceTimer);clearTimeout(searchTimer);};
+        return ()=>{decoderDisposed=true;unlistenDecoder?.();unlistenCloud?.();usbDisposed=true;closeLocalVideoRequest();clearInterval(timer);clearInterval(browseTimer);clearInterval(usbTimer);clearTimeout(discoveryGraceTimer);clearTimeout(searchTimer);};
     });
+    // Native syncing/saving are actual original-copy and verified publication
+    // stages (not metadata/availability polling). Keep the approved pulse
+    // alive across per-file progress gaps, then stop for waiting or errors.
+    $: wifiTransferring=!!wifiStatus?.devices.some(d=>d.enabled&&d.active&&!d.pause_pending&&wifiControl(d)==='running'&&['syncing','saving'].includes(d.phase));
+    $: cloudTransferring=!!cloudPulse?.active&&sameArchive(cloudPulse.archive,config?.archive);
+    $: animateHeader=!!preparation?.active||!!progress?.running&&!progress?.paused||wifiTransferring||cloudTransferring;
+    $: stopHeader=(!wifiTransferring&&!cloudTransferring&&(!!progress?.paused||!!queueControlError||cancelBusy))||archiveSwitching||section==='wifi'&&(phoneMotion||cloudTransferring)||updateMotionOpen;
 </script>
 
 
@@ -760,12 +817,13 @@
 <Titlebar>
 <div slot="brand" class="frame-brand" class:rail={sidebarCollapsed}>
     {#if sidebarCollapsed}
-        <button type="button" class="brand-rail-toggle" aria-label="Развернуть панель" title="Развернуть панель" aria-expanded="false" aria-controls="ifoto-navigation" on:click={toggleSidebar}><span class="sidebar-logo"><AppMark/></span></button>
+        <button type="button" class="brand-rail-toggle" aria-label="Развернуть панель" title="Развернуть панель" aria-expanded="false" aria-controls="ifoto-navigation" on:click={toggleSidebar}><span class="sidebar-logo"><HeaderMark active={animateHeader} halted={stopHeader}/></span></button>
     {:else}
-        <button type="button" class="sidebar-brand brand-name-toggle" aria-label="Свернуть панель" title="Свернуть панель" aria-expanded="true" aria-controls="ifoto-navigation" on:click={toggleSidebar}><span class="sidebar-logo"><AppMark/></span><span class="brand-wordmark"><img class="wordmark-light" src={logoLight} alt="iPixly"/><img class="wordmark-dark" src={logoDark} alt="iPixly"/></span></button>
+        <button type="button" class="sidebar-brand brand-name-toggle" aria-label="Свернуть панель" title="Свернуть панель" aria-expanded="true" aria-controls="ifoto-navigation" on:click={toggleSidebar}><span class="sidebar-logo"><HeaderMark active={animateHeader} halted={stopHeader}/></span><span class="brand-wordmark"><img class="wordmark-light" src={logoLight} alt="iPixly"/><img class="wordmark-dark" src={logoDark} alt="iPixly"/></span></button>
     {/if}
 </div>
-{#if queueVisible}<QueuePanel compact summary={queueSummary} runtime={progress} {preparation} rate={queueRate} toggleAction={queueAction} toggleBusy={resumeBusy} toggleDisabled={queueSyncPending||!config?.archive||!!preparation?.active} controlError={queueControlError} {cancelAvailable} {cancelDisabled} {cancelBusy} {cancelReason} on:cancel={requestCancelQueue} on:toggle={e=>togglePause(e.detail)} on:open={()=>{section='queue';void pollImport()}}/>{/if}
+{#if queueVisible}<QueuePanel compact manual summary={manualSummary} runtime={progress} {preparation} rate={queueRate} toggleAction={queueAction} toggleBusy={resumeBusy} toggleDisabled={queueSyncPending||!config?.archive||!!preparation?.active} controlError={queueControlError} {cancelAvailable} {cancelDisabled} {cancelBusy} {cancelReason} on:cancel={requestCancelQueue} on:toggle={e=>togglePause(e.detail)} on:open={()=>{section='queue';void pollImport()}}/>{/if}
+<WifiTransferStrip status={wifiStatus} action={wifiAction} unreachable={wifiUnreachable} on:open={()=>section='wifi'} on:control={e=>void handleWifiControl(e.detail)}/>
 </Titlebar>
 <div class="layout" class:sidebar-collapsed={sidebarCollapsed}>
     <aside class="sidebar" class:rail={sidebarCollapsed} aria-label="Навигация">
@@ -835,13 +893,13 @@
                 {/key}
             {/if}
             <section class="persistent-wifi" hidden={section!=='wifi'} aria-hidden={section!=='wifi'}>
-                <WifiPanel archive={config?.archive ?? null} />
+                <WifiPanel archive={config?.archive ?? null} bind:this={wifiPanel} bind:status={wifiStatus} bind:action={wifiAction} bind:unreachable={wifiUnreachable} visible={section==="wifi"&&!updateMotionOpen} bind:phoneMotion/>
             </section>
             {#if section === 'wifi'}
                 <!-- Persistent Wi-Fi panel above. -->
             {:else if section === 'settings'}
                 <section class="storage-settings">
-                    <div class="settings-heading"><h2>Настройки</h2><button type="button" class="btn update-check-button" on:click={()=>checkUpdate(true)} disabled={updateAction==="check"}>Проверить обновления</button></div>
+                    <div class="settings-heading"><h2>Настройки</h2><button type="button" class="btn update-check-button" on:click={()=>checkUpdate(true)} disabled={updateAction==="check"}>Обновление</button></div>
                     <div class="live-setting"><div><strong>Live Photo</strong><small>Автоматически воспроизводить при открытии</small></div><button type="button" role="switch" aria-label="Автовоспроизведение Live Photo" aria-checked={autoplayLive} class:enabled={autoplayLive} on:click={()=>setAutoplayLive(!autoplayLive)}><span></span></button></div>
                     <div class="settings-grid">
                     <div class="storage-card">
@@ -869,6 +927,7 @@
                 </section>
             {:else if !config?.archive}
                 <div class="notice">
+                    {#if initialReady&&config&&firstSetup&&!archiveSwitching}<WelcomePixi/>{/if}
                     <h2>Выберите папку архива</h2>
                     <p>
                         Оригиналы будут храниться обычными файлами в выбранной папке.<br />
@@ -879,15 +938,15 @@
             {:else if section === 'recovery'}
                 {#key config.archive}<RecoveryPanel archivePath={config.archive} on:done={refresh} on:browse={()=>{section='library';void refreshLibrary()}}/>{/key}
             {:else if section === 'cleanup'}
-                {#key config.archive}<CleanupPanel archive={config.archive} deletionEnabled={true} importActive={!!preparation?.active||queuePending>0||!!queueSummary&&(queueSummary.copying+queueSummary.verifying>0)} on:open={e=>openCleanupItem(e.detail)} on:back={()=>{section='library';void refreshLibrary()}} on:changed={()=>void refreshLibrary()}/>{/key}
+                {#key config.archive}<CleanupPanel archive={config.archive} deletionEnabled={true} importActive={deleteUnsafe} {wifiPauseAvailable} {wifiPausePending} manualPending={queuePending>0||!!progress?.running||!!preparation?.active} on:wifiPause={()=>void pauseWifiForCleanup()} on:queue={()=>{section='queue';void pollImport()}} on:open={e=>openCleanupItem(e.detail)} on:back={()=>{section='library';void refreshLibrary()}} on:changed={()=>void refreshLibrary()}/>{/key}
             {:else if section === 'collections'}
-                {#key config.archive+":"+browseSession}<Collections archivePath={config.archive} browseRevision={browseChange} {deleteRevision} {deleteDisabled} on:delete={e=>requestDelete(e.detail)} onOpen={openViewer}/>{/key}
+                {#key config.archive+":"+galleryEpoch}<Collections archivePath={config.archive} browseRevision={browseChange} {decoderBootstrap} {deleteRevision} {deleteDisabled} on:delete={e=>requestDelete(e.detail)} onOpen={openViewer}/>{/key}
             {:else if section === 'usb'}
                 <!-- Persistent gallery mounted above. -->
             {:else if section === 'queue'}
-                <QueuePanel summary={queueSummary} runtime={progress} {preparation} rate={queueRate} {jobs} {retryingIds} refreshKey={cancelRevision} {cancelAvailable} {cancelDisabled} {cancelBusy} {cancelReason} controlError={queueControlError} on:cancel={requestCancelQueue} on:retry={e=>retryJob(e.detail)} on:changed={()=>pollImport()}/>
+                <QueuePanel manual summary={manualSummary} runtime={progress} {preparation} rate={queueRate} jobs={jobs.filter(j=>j.transport!=='apple_wifi')} {retryingIds} refreshKey={cancelRevision} {cancelAvailable} {cancelDisabled} {cancelBusy} {cancelReason} controlError={queueControlError} on:cancel={requestCancelQueue} on:retry={e=>retryJob(e.detail)} on:changed={()=>pollImport()}/>
             {:else}
-                {#key config.archive+section+":"+browseSession}<ArchiveGallery archivePath={config.archive} section={section} items={visibleItems} {browseStatus} {decoderBootstrap} bind:query on:search={onSearch} on:open={e=>openViewer(e.detail.item,e.detail.siblings)} on:favorite={e=>toggleFav(e.detail)} on:hide={e=>toggleHide(e.detail)} selectionBusy={favoriteBatchBusy} {deleteRevision} {deleteDisabled} on:delete={e=>requestDelete(e.detail)} on:cleanup={openCleanup} on:favoritebatch={e=>favoriteBatch(e.detail)}/>{/key}
+                {#key config.archive+section+":"+galleryEpoch}<ArchiveGallery archivePath={config.archive} section={section} items={visibleItems} {browseStatus} {decoderBootstrap} bind:query on:search={onSearch} on:open={e=>openViewer(e.detail.item,e.detail.siblings)} on:favorite={e=>toggleFav(e.detail)} on:hide={e=>toggleHide(e.detail)} selectionBusy={favoriteBatchBusy} {deleteRevision} {deleteDisabled} on:delete={e=>requestDelete(e.detail)} on:cleanup={openCleanup} on:favoritebatch={e=>favoriteBatch(e.detail)}/>{/key}
             {/if}
         </div>
     </main>
@@ -922,8 +981,9 @@
         <button type="button" class="btn cancel-confirm" on:click={confirmCancelQueue}>Отменить очередь</button>
     </div>
 </dialog>
-<dialog class="update-dialog" aria-labelledby="update-title" bind:this={updateDialog} on:close={()=>updateIntentGeneration++}>
+<dialog class="update-dialog" aria-labelledby="update-title" bind:this={updateDialog} on:close={()=>{updateIntentGeneration++;updateMotionOpen=false}}>
     <div class="update-title-row"><h2 id="update-title">Обновление iPixly</h2><button type="button" class="update-close" aria-label="Закрыть обновление" title="Закрыть" on:click={()=>updateDialog.close()}>×</button></div>
+    {#if updateMotionOpen}<UpdatePixi halted={updateAction==='install'||updateInstallStarted}/>{/if}
     <div class="update-versions"><span>Установлена <strong>{currentVersion}</strong></span>{#if availableUpdateVersion}<span class="version-arrow" aria-hidden="true">→</span><span class="version-new">Доступна <strong>{availableUpdateVersion}</strong></span>{/if}</div>
     <div class="update-state" class:state-error={!!updateError} class:state-warning={updateBlocked&&!updateError}>
         {#if updateBusy}

@@ -10,6 +10,7 @@
     export let rate:QueueRate|null=null;
     export let jobs:QueueJob[]=[];
     export let compact=false;
+    export let manual=false;
     export let toggleAction:QueueAction='none';
     export let toggleBusy=false;
     export let toggleDisabled=false;
@@ -40,8 +41,8 @@
         {label:'Ошибки',value:summary.error,kind:'error'},
         {label:'Недоступны',value:summary.source_unavailable,kind:'source_unavailable'}
     ]:[];
-    let filter:'all'|'active'|'problems'|'done'|'history'='all';
-    const filterOptions:{key:typeof filter;label:string}[]=[{key:'all',label:'Все'},{key:'active',label:'В работе'},{key:'problems',label:'Проблемы'},{key:'done',label:'Готово'},{key:'history',label:'История'}];
+    let filter:'all'|'active'|'problems'|'done'|'history'|'all_imports'='all';
+    const filterOptions:{key:typeof filter;label:string}[]=[{key:'all',label:'Все'},{key:'active',label:'В работе'},{key:'problems',label:'Проблемы'},{key:'done',label:'Готово'},{key:'history',label:'История'},{key:'all_imports',label:'Все импорты'}];
     let expandedId:number|null=null;
     let pageJobs:QueueJob[]|null=null,pageNext:number|null=null,pageBusy=false,pageError='',archiveBusy=false,localRetrying:number[]=[],archiveNote='',confirmArchive=false,generation=0;
     let seenRefresh=refreshKey;
@@ -49,20 +50,20 @@
     onDestroy(()=>generation++);
     async function loadPage(next:typeof filter,before:number|null=null){
         const token=++generation;pageBusy=true;pageError='';
-        try{const page=await invoke<{jobs:QueueJob[];next:number|null}>('get_jobs_page',{filter:next,before});if(token!==generation)return;pageJobs=before===null?page.jobs:[...(pageJobs??[]),...page.jobs];pageNext=page.next;}
+        try{const page=await invoke<{jobs:QueueJob[];next:number|null}>(manual&&next!=='history'&&next!=='all_imports'?'get_manual_jobs_page':'get_jobs_page',{filter:next==='all_imports'?'all':next,before});if(token!==generation)return;pageJobs=before===null?page.jobs:[...(pageJobs??[]),...page.jobs];pageNext=page.next;}
         catch(e){if(token===generation)pageError=String(e)}finally{if(token===generation)pageBusy=false}
     }
     async function archiveDone(){
         if(archiveBusy||!summary?.done||!confirmArchive)return;
         archiveBusy=true;archiveNote='';pageError='';confirmArchive=false;
-        try{const n=await invoke<number>('archive_completed_jobs');archiveNote='Перенесено в историю: '+n.toLocaleString('ru-RU')+'. Остальные записи сохранены.';dispatch('changed');chooseFilter(summary.error||summary.source_unavailable?'problems':'all')}
+        try{const n=await invoke<number>(manual?'archive_completed_manual_jobs':'archive_completed_jobs');archiveNote='Перенесено в историю: '+n.toLocaleString('ru-RU')+'. Остальные записи сохранены.';dispatch('changed');chooseFilter(summary.error||summary.source_unavailable?'problems':'all')}
         catch(e){pageError=String(e)}finally{archiveBusy=false}
     }
-    $: visibleJobs=pageJobs??jobs.filter(j=>filter==='all'||filter==='active'&&['discovered','queued','copying','verifying','paused'].includes(j.state)||filter==='problems'&&['error','source_unavailable'].includes(j.state)||filter==='done'&&j.state==='done');
+    $: visibleJobs=pageJobs??jobs.filter(j=>filter==='all'||filter==='all_imports'||filter==='active'&&['discovered','queued','copying','verifying','paused'].includes(j.state)||filter==='problems'&&['error','source_unavailable'].includes(j.state)||filter==='done'&&j.state==='done');
     $: if(expandedId!==null&&!visibleJobs.some(j=>j.id===expandedId))expandedId=null;
     function chooseFilter(next:typeof filter){filter=next;expandedId=null;pageJobs=null;pageNext=null;void loadPage(next)}
     async function retry(id:number){
-        if(id<=0||filter==="history"||localRetrying.includes(id)||retryingIds.includes(id))return;
+        if(id<=0||filter==="history"||filter==='all_imports'||localRetrying.includes(id)||retryingIds.includes(id))return;
         localRetrying=[...localRetrying,id];pageError='';
         try{await invoke('retry_job',{id});dispatch('changed');void loadPage(filter)}catch(e){pageError=String(e)}finally{localRetrying=localRetrying.filter(x=>x!==id)}
     }
@@ -71,7 +72,7 @@
 {#if compact}
     <div class="queue-mini" aria-label="Очередь импорта">
             <button type="button" class="mini-title" on:click={()=>dispatch('open')} title="Открыть очередь" aria-label="Открыть очередь">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14M5 11h14M5 16h8"/><path d="m16 16 2 2 4-4"/></svg><strong>Очередь</strong>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14M5 11h14M5 16h8"/><path d="m16 16 2 2 4-4"/></svg><strong>{manual?'USB / ПК':'Очередь'}</strong>
             </button>
             <div class="mini-progress" role="status">
                 <span class="mini-state" title={state}><i class:problem={!!(summary?.error||summary?.source_unavailable)} class:complete={state==="Готово"} class:paused={state==='На паузе'||runtime?.paused} class:working={!!runtime?.running&&!runtime?.paused}></i><span>{state==="Очередь пуста"?"Пусто":state==="Очередь"?"Нет данных":state}</span></span>
@@ -91,14 +92,14 @@
         </div>
 {:else}
 <div class="queue-panel">
-    <header class="queue-heading"><h1>Очередь импорта</h1><div class="queue-heading-actions"><span class="queue-status" class:paused={state==='На паузе'}>{state}</span>{#if cancelAvailable||cancelBusy}<button type="button" class="queue-cancel" aria-label="Отменить очередь" title={cancelReason} disabled={cancelDisabled||cancelBusy} on:click={()=>dispatch("cancel")}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg></button>{/if}</div></header>
+    <header class="queue-heading"><h1>{manual?'Ручная очередь':'Очередь импорта'}</h1><div class="queue-heading-actions"><span class="queue-status" class:paused={state==='На паузе'}>{state}</span>{#if cancelAvailable||cancelBusy}<button type="button" class="queue-cancel" aria-label="Отменить очередь" title={cancelReason} disabled={cancelDisabled||cancelBusy} on:click={()=>dispatch("cancel")}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg></button>{/if}</div></header>
     {#if controlError}<FriendlyError message={controlError} fallback="Не удалось изменить очередь."/>{/if}
     {#if preparation?.active}
         <section class="queue-card preparation" role="status"><div class="card-title"><strong>Подготовка файлов</strong><span>{n(preparation.prepared)} / {n(preparation.total)}</span></div><progress aria-label="Подготовка" max={Math.max(preparation.total,1)} value={preparation.prepared}></progress><p>{preparation.committed?'Записи сохранены.':'Файлы ещё не копируются.'}</p></section>
     {/if}
     {#if summary}
         <section class="queue-card total-card">
-            <div class="card-title"><div class="total-count"><span class="caption">Готово</span><strong class="big">{n(summary.done)} <span>из {n(summary.total)}</span></strong></div><span class="big-percent">{percent}%</span></div>
+            <div class="card-title"><div class="total-count" title="Счётчик оригинальных файлов: Live Photo обычно состоит из фото и видео"><span class="caption">Файлов готово</span><strong class="big">{n(summary.done)} <span>из {n(summary.total)}</span></strong></div><span class="big-percent">{percent}%</span></div>
             <progress aria-label={summary?'Готовые записи очереди':'Обработанные записи сессии'} max={progressMax} value={progressValue}></progress>
             <div class="bytes-line"><span>Проверено {bytesLabel(summary.verified_bytes)} из {bytesLabel(summary.known_total_bytes)}{summary.unknown_sizes?' известного объёма':''}</span>{#if summary.unknown_sizes}<span>Без размера: {n(summary.unknown_sizes)}</span>{/if}</div>
             <div class="queue-states" aria-label="Состояния файлов">
@@ -145,7 +146,7 @@
                             <span>Попыток: {n(j.attempts)}{#if j.updated_at} · {fmtDate(j.updated_at)}{/if}{#if j.state==='done'} · проверено{/if}</span>
                             {#if j.last_error}<p class="job-error">{friendlyError(j.last_error)}</p><details><summary>Техническая причина</summary><small>{j.last_error}</small></details>{/if}
                             {#if ['error','source_unavailable'].includes(j.state)&&j.source==='localsend'}<p>Старый способ импорта недоступен. Оригинал можно импортировать заново с iPhone.</p>
-                            {:else if ['error','source_unavailable'].includes(j.state)&&j.transport==='apple_wifi'}<p>Продолжим при следующей синхронизации iPhone. Проверить сейчас можно в разделе Wi-Fi.</p>{:else if j.id>0&&filter!=='history'&&['error','source_unavailable'].includes(j.state)&&['apple_usb','folder'].includes(j.source??'')}<button type="button" class="retry-button" disabled={retryingIds.includes(j.id)||localRetrying.includes(j.id)} on:click={()=>retry(j.id)}>{retryingIds.includes(j.id)||localRetrying.includes(j.id)?'Проверяем…':'Повторить'}</button>
+                            {:else if ['error','source_unavailable'].includes(j.state)&&j.transport==='icloud_local'}<p>Старый локальный импорт снят с поддержки. Запись сохранена.</p>{:else if ['error','source_unavailable'].includes(j.state)&&j.transport==='apple_wifi'}<p>Продолжим при следующей синхронизации iPhone. Проверить сейчас можно в разделе Wi-Fi.</p>{:else if j.id>0&&filter!=='history'&&filter!=='all_imports'&&['error','source_unavailable'].includes(j.state)&&['apple_usb','folder'].includes(j.source??'')}<button type="button" class="retry-button" disabled={retryingIds.includes(j.id)||localRetrying.includes(j.id)} on:click={()=>retry(j.id)}>{retryingIds.includes(j.id)||localRetrying.includes(j.id)?'Проверяем…':'Повторить'}</button>
                             {:else if j.state==='source_unavailable'}<p>Подключите устройство и продолжите импорт.</p>{/if}
                         </div>
                     {/if}

@@ -232,6 +232,110 @@ pub fn existing_install_metadata(root:&Path,install_data:&Path)->Result<PathBuf,
     checked_metadata(&meta,identity)?;
     Ok(meta)
 }
+/// Use the exact ordinary ImporterHandle OS lock, never a competing lease.
+/// Feature-disabled standalone ingestion only; the active app worker must
+/// later lend its existing held lock under its writer gate instead.
+#[cfg(feature="experimental-cloud-ingestion")]
+pub(crate) fn cloud_existing_writer(root:&Path,install_data:&Path)->Result<(PathBuf,fs::File),String>{
+    let meta=existing_install_metadata(root,install_data)?;
+    let lock=lock_file(&meta.join("import-worker.lock"),"Archive writer busy")?;
+    if existing_install_metadata(root,install_data)?!=meta{return Err("Archive metadata changed".into())}
+    Ok((meta,lock))
+}
+/// Scoped borrow from the real native ImporterHandle gate + lifetime OS
+/// archive lock. Never unlocks or duplicates authority beyond the callback.
+#[cfg(all(windows,feature="experimental-cloud-ingestion"))]
+pub struct BorrowedArchiveLease<'a>{
+    meta:PathBuf,lock:&'a fs::File,probe:fs::File,
+    _gate:std::marker::PhantomData<&'a std::sync::MutexGuard<'a,()>>,
+}
+#[cfg(all(not(windows),feature="experimental-cloud-ingestion"))]
+pub struct BorrowedArchiveLease<'a>{_borrow:std::marker::PhantomData<&'a fs::File>}
+#[cfg(all(windows,feature="experimental-cloud-ingestion"))]
+mod cloud_lock_windows{
+    use super::*;
+    use std::{os::windows::{io::AsRawHandle,ffi::OsStringExt,fs::MetadataExt},ffi::{c_void,OsString}};
+    #[repr(C)]
+    struct FileInfo{attrs:u32,created:[u32;2],accessed:[u32;2],written:[u32;2],volume:u32,
+        size_high:u32,size_low:u32,links:u32,index_high:u32,index_low:u32}
+    #[link(name="kernel32")]
+    unsafe extern "system"{
+        fn GetFileInformationByHandle(handle:*mut c_void,info:*mut u32)->i32;
+        fn GetFinalPathNameByHandleW(handle:*mut c_void,path:*mut u16,len:u32,flags:u32)->u32;
+    }
+    pub(super) fn id(f:&fs::File)->Result<(u32,u32,u32),String>{
+        let mut info:FileInfo=unsafe{std::mem::zeroed()};
+        if unsafe{GetFileInformationByHandle(f.as_raw_handle(),(&mut info as *mut FileInfo).cast())}==0{return Err("Writer lock identity unavailable".into())}
+        let m=f.metadata().map_err(|e|e.to_string())?;
+        if !m.is_file()||m.file_attributes()&0x400!=0||info.links!=1{return Err("Unsafe writer lock file".into())}
+        Ok((info.volume,info.index_high,info.index_low))
+    }
+    pub(super) fn path(f:&fs::File)->Result<PathBuf,String>{
+        let mut buf=vec![0u16;32768];let n=unsafe{GetFinalPathNameByHandleW(f.as_raw_handle(),buf.as_mut_ptr(),buf.len() as u32,0)};
+        if n==0||n as usize>=buf.len(){return Err("Writer lock path unavailable".into())}
+        Ok(PathBuf::from(OsString::from_wide(&buf[..n as usize])))
+    }
+}
+#[cfg(all(windows,feature="experimental-cloud-ingestion"))]
+impl<'a> BorrowedArchiveLease<'a>{
+    /// Native app must supply the actual ImporterHandle gate guard and its
+    /// still-owned archive_lock File, not an arbitrary mutex or path.
+    /// Caller retains both guards until writer callback returns.
+    pub fn from_importer_guard(root:&crate::apple_archive_bindings::ArchiveGuard,install:&Path,
+        _gate:&'a std::sync::MutexGuard<'_,()>,lock:&'a fs::File)->Result<Self,String>{
+        use std::os::windows::fs::OpenOptionsExt;
+        let meta=existing_install_metadata(root.root(),install)?;
+        let expected=meta.join("import-worker.lock");
+        if !validate(&expected,false)?{return Err("Writer lock unavailable".into())}
+        // No CREATE, no delete sharing, no reparse follow, same physical ID.
+        let probe=fs::OpenOptions::new().read(true).write(true).share_mode(3).custom_flags(0x00200000)
+            .open(&expected).map_err(|e|e.to_string())?;
+        let loan=Self{meta,lock,probe,_gate:std::marker::PhantomData};
+        loan.validate(&loan.meta)?;
+        Ok(loan)
+    }
+    pub(crate) fn validate(&self,meta:&Path)->Result<(),String>{
+        let expected=meta.join("import-worker.lock");
+        if self.meta!=meta||!validate(&expected,false)?
+            ||cloud_lock_windows::path(self.lock)?!=expected||cloud_lock_windows::path(&self.probe)?!=expected
+            ||cloud_lock_windows::id(self.lock)?!=cloud_lock_windows::id(&self.probe)?{
+            return Err("Writer lock identity mismatch".into())
+        }
+        // Detect an unlocked matching handle; never relock/unlock the owner.
+        match self.probe.try_lock(){
+            Ok(())=>{self.probe.unlock().map_err(|e|e.to_string())?;Err("Actual archive writer lock is not held".into())},
+            Err(std::fs::TryLockError::WouldBlock)=>Ok(()),
+            Err(_)=>Err("Writer lock state unavailable".into())
+        }
+    }
+}
+#[cfg(all(not(windows),feature="experimental-cloud-ingestion"))]
+impl<'a> BorrowedArchiveLease<'a>{
+    pub fn from_importer_guard(_root:&crate::apple_archive_bindings::ArchiveGuard,_install:&Path,
+        _gate:&'a std::sync::MutexGuard<'_,()>,_lock:&'a fs::File)->Result<Self,String>{
+        Err("Held archive writer loan unavailable".into())
+    }
+    pub(crate) fn validate(&self,_meta:&Path)->Result<(),String>{Err("Held archive writer loan unavailable".into())}
+}
+#[cfg(feature="experimental-cloud-ingestion")]
+pub(crate) enum CloudWriterLease<'a>{Owned(fs::File),Borrowed(&'a BorrowedArchiveLease<'a>)}
+#[cfg(feature="experimental-cloud-ingestion")]
+impl CloudWriterLease<'_>{
+    pub(crate) fn current(&self,meta:&Path)->bool{
+        match self{Self::Owned(f)=>f.metadata().is_ok(),Self::Borrowed(v)=>v.validate(meta).is_ok()}
+    }
+}
+#[cfg(feature="experimental-cloud-ingestion")]
+pub(crate) fn cloud_writer_lease<'a>(root:&Path,install:&Path,borrowed:Option<&'a BorrowedArchiveLease<'a>>)
+    ->Result<(PathBuf,CloudWriterLease<'a>),String>{
+    if let Some(loan)=borrowed{
+        let meta=existing_install_metadata(root,install)?;
+        loan.validate(&meta)?;
+        return Ok((meta,CloudWriterLease::Borrowed(loan)))
+    }
+    let(meta,lock)=cloud_existing_writer(root,install)?;
+    Ok((meta,CloudWriterLease::Owned(lock)))
+}
 pub fn existing_archive(root:&Path, install_data:&Path, previous_profile:&Path)->Result<bool,String>{
     let root=root.canonicalize().map_err(|e|e.to_string())?;
     let identity=root.to_str().ok_or("Invalid archive path")?;

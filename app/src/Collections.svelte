@@ -3,14 +3,16 @@
     import { onMount, onDestroy, createEventDispatcher } from 'svelte';
     import { invoke } from '@tauri-apps/api/core';
     import VirtualPhotoGrid from './VirtualPhotoGrid.svelte';
-    import {archiveDay,sortArchiveItems,importedDay,recentlyAdded,isRawFile,type PhotoTile} from './photoLayout';
+    import {exactPersonKey,validPersonKeyThumbnail} from './personKeyCover';
+    import {collectionThumbnailIdentity,isCurrentThumbnailReply,type ThumbRequestStamp} from './collectionThumbnailIdentity';
+    import {thumbnailLane,thumbnailBatchLimit,type ThumbnailLane} from './thumbnailLanes';
+    import {archiveDay,embeddedCivilDate,sortArchiveItems,importedDay,recentlyAdded,isRawFile,type PhotoTile} from './photoLayout';
 
     type Item = {
         asset_id: number; asset_uuid: string; kind: string; favorite: boolean; hidden: boolean;
-        taken_at_utc: string | null; date_source?:'apple_capture'|'file_modified'|null;tz_offset_minutes?:number|null;imported_at?:string|null; live_companion_asset_id?:number|null;live_companion_rel_path?:string|null;live_is_motion?:boolean; resource_kind: string; rel_path: string; abs_path: string; size: number; sha256: string; verified_import?:boolean;available?:boolean;browse_session?:number|null;
+        taken_at_utc: string | null; date_source?:'apple_capture'|'file_modified'|'icloud_asset_date'|null;tz_offset_minutes?:number|null;embedded_original_local?:string|null;embedded_original_offset_minutes?:number|null;embedded_original_source?:'exif_original'|'quicktime_creation'|null;imported_at?:string|null; live_companion_asset_id?:number|null;live_companion_rel_path?:string|null;live_is_motion?:boolean; resource_kind: string; rel_path: string; abs_path: string; size: number; sha256: string; verified_import?:boolean;available?:boolean;browse_session?:number|null;
     };
-    type Album = { id: number; uuid: string; name: string; visible_members: number; unverified_person?:boolean };
-    let showUnverified=false,reviewLimit=80;
+    type Album = { id: number; uuid: string; name: string; visible_members: number; unverified_person?:boolean; apple_key_photo_asset_id?:number|null; apple_face_crop_revision?:string|null };
     const appleKinds=[{id:'person',title:'Люди'},{id:'place',title:'Места'},{id:'memory',title:'Воспоминания'}] as const;
     function appleKind(album:Album){
         return appleKinds.find(k=>album.uuid.startsWith('apple-collection:'+k.id+':'))?.id??null;
@@ -19,6 +21,7 @@
     function normalAlbum(album:Album){return !appleCollection(album)}
     export let archivePath: string;
     export let browseRevision=-1;
+    export let decoderBootstrap='';
     export let deleteRevision=0;
     export let deleteDisabled=false;
     const dispatch=createEventDispatcher();
@@ -37,10 +40,87 @@
     }
 
     let albumCovers:Record<number,string|null>={},pinCovers:Record<string,string|null>={};
+    let faceCovers:Record<number,{revision:string;data:string}>={};let faceArchive="";
+    let personKeyCovers:Record<number,{token:string;data:string}>={};
+    const keyCoverInFlight=new Set<string>();
+    let retryKeyCoverAfterReady=false;
+    function retainKeyCovers(list:Album[],items:Item[],sameArchive:boolean){
+        personKeyCovers=sameArchive?Object.fromEntries(list.flatMap(album=>{
+            const current=exactPersonKey(album,items),old=personKeyCovers[album.id];
+            return current&&old?.token===current.token?[[album.id,old]]:[];
+        })):{};
+    }
+    // Raw Apple key face derivatives take precedence. The ONLY fallback is
+    // a whole thumbnail of the exact Apple-selected key photo, not a crop
+    // or first album member. Nothing is inferred about face location.
+    async function loadPersonKeyCovers(list:Album[],seq:number){
+        const requestedArchive=archivePath;
+        const currentRequest=()=>alive&&seq===requestSequence&&overview&&requestedArchive===archivePath;
+        if(!currentRequest())return;
+        const pending=list.slice(0,2000).flatMap(album=>{
+            if(faceCovers[album.id])return [];
+            const candidate=exactPersonKey(album,all);
+            if(!candidate||personKeyCovers[album.id]?.token===candidate.token)return [];
+            const flight=JSON.stringify([requestedArchive,candidate.token]);
+            if(keyCoverInFlight.has(flight))return [];
+            return [{id:album.id,...candidate,flight}];
+        }).slice(0,128);
+        for(let offset=0;offset<pending.length;offset+=8){
+            if(!currentRequest())return;
+            let batch=pending.slice(offset,offset+8).filter(e=>!keyCoverInFlight.has(e.flight));
+            const claimed=batch.map(e=>e.flight);
+            for(const k of claimed)keyCoverInFlight.add(k);
+            try{
+                for(let attempt=0;attempt<3&&batch.length;attempt++){
+                    if(attempt)await new Promise(resolve=>setTimeout(resolve,attempt===1?750:2500));
+                    if(!currentRequest())return;
+                    batch=batch.filter(e=>!faceCovers[e.id]&&exactPersonKey(albums.find(a=>a.id===e.id)??{id:0,uuid:'',visible_members:0},all)?.token===e.token);
+                    if(!batch.length)break;
+                    try{
+                        const covers=await invoke<(string|null)[]>('archive_thumbnails',{archivePath:requestedArchive,entries:batch.map(e=>thumbEntry(e.item)),size:256});
+                        if(!currentRequest())return;
+                        const next:typeof batch=[];
+                        for(let i=0;i<batch.length;i++){
+                            const e=batch[i],current=albums.find(a=>a.id===e.id);
+                            if(!current||faceCovers[e.id]||exactPersonKey(current,all)?.token!==e.token)continue;
+                            const data=covers[i];
+                            if(validPersonKeyThumbnail(data))personKeyCovers={...personKeyCovers,[e.id]:{token:e.token,data}};
+                            else next.push(e);
+                        }
+                        batch=next;
+                    }catch(e){if(!transient(e))break;}
+                }
+            }finally{
+                for(const k of claimed)keyCoverInFlight.delete(k);
+                if(retryKeyCoverAfterReady&&!keyCoverInFlight.size){
+                    retryKeyCoverAfterReady=false;
+                    if(alive&&overview)void loadPersonKeyCovers(albums,requestSequence);
+                }
+            }
+        }
+    }
+    async function loadPeopleCovers(list:Album[],seq:number){
+        const requestedArchive=archivePath;
+        await loadFaceCovers(list,seq);
+        if(requestedArchive!==archivePath)return;
+        await loadPersonKeyCovers(list,seq);
+    }
+    function failedFaceCover(album:Album,event:Event){
+        const current=faceCovers[album.id];
+        if(faceArchive!==archivePath||!current||current.revision!==album.apple_face_crop_revision||(event.currentTarget as HTMLImageElement).src!==current.data)return;
+        const next={...faceCovers};delete next[album.id];faceCovers=next;
+        void loadPersonKeyCovers([album],requestSequence);
+    }
+    function failedKeyCover(album:Album,event:Event){
+        const current=personKeyCovers[album.id];
+        if(faceArchive!==archivePath||!current||(event.currentTarget as HTMLImageElement).src!==current.data)return;
+        const next={...personKeyCovers};delete next[album.id];personKeyCovers=next;
+    }
+
     async function loadPinCovers(items:Item[],seq:number){
         const candidates=filterAndSort(logical(items),'','all','newest').filter(available);
         const tests:Record<string,(i:Item)=>boolean>={favorite:i=>i.favorite,video:ordinaryVideo,live:isLive,photo:i=>!isVideo(i),recent:i=>recentlyAdded(i),raw:i=>isRawFile(i.rel_path)};
-        let pending=Object.entries(tests).flatMap(([id,test])=>{const item=candidates.find(test);return item?[{id,item}]:[]});
+        let pending=Object.entries(tests).flatMap(([id,test])=>{if(pinCovers[id])return [];const item=candidates.find(test);return item?[{id,item}]:[]});
         for(let attempt=0;attempt<3&&pending.length;attempt++){
             if(!alive||seq!==requestSequence||!overview)return;
             if(attempt)await new Promise(resolve=>setTimeout(resolve,attempt===1?750:2500));
@@ -55,15 +135,34 @@
             }catch(e){if(!transient(e))return}
         }
     }
+    async function loadFaceCovers(list:Album[],seq:number){
+        const requestedArchive=archivePath;
+        const expected=list.filter(a=>a.visible_members>0&&!a.unverified_person&&appleKind(a)==='person'&&/^[0-9a-f]{64}$/.test(a.apple_face_crop_revision??'')&&faceCovers[a.id]?.revision!==a.apple_face_crop_revision);
+        for(let offset=0;offset<expected.length;offset+=8){
+            if(!alive||seq!==requestSequence||!overview||requestedArchive!==archivePath)return;
+            const batch=expected.slice(offset,offset+8);
+            try{
+                const rows=await invoke<{album_id:number;revision:string;data:string}[]>('list_apple_face_crops',{archivePath:requestedArchive,entries:batch.map(a=>({album_id:a.id,revision:a.apple_face_crop_revision}))});
+                if(!alive||seq!==requestSequence||!overview||requestedArchive!==archivePath)return;
+                const next={...faceCovers};
+                for(const row of rows){
+                    const old=batch.find(a=>a.id===row.album_id),current=albums.find(a=>a.id===row.album_id);
+                    if(old&&current&&current.uuid===old.uuid&&current.visible_members>0&&!current.unverified_person&&appleKind(current)==='person'&&current.apple_face_crop_revision===row.revision&&row.data.startsWith('data:image/jpeg;base64,')&&row.data.length<=176000)next[row.album_id]={revision:row.revision,data:row.data};
+                }
+                faceCovers=next;
+            }catch{/* A separate exact source-key fallback may be available. */}
+        }
+    }
     async function loadAlbumCovers(list:Album[],seq:number){
-        const visible=list.filter(a=>a.visible_members>0&&!a.unverified_person);
+        const visible=list.filter(a=>a.visible_members>0&&!a.unverified_person&&appleKind(a)!=='person');
         // Reserve a cover for each real source grouping and normal albums; at most six total.
         const first=[visible.find(normalAlbum),...appleKinds.map(k=>visible.find(a=>appleKind(a)===k.id))].filter((a):a is Album=>!!a);
         const candidates=[...first,...visible.filter(a=>!first.some(f=>f.id===a.id))].slice(0,6);
         const entries:{id:number;item:Item}[]=[];
         for(const album of candidates){
+            if(albumCovers[album.id])continue;
             if(!alive||seq!==requestSequence||!overview)return;
-            try{const list=await invoke<Item[]>('list_local_album_items',{archivePath,albumId:album.id});const item=logical(list).find(available);if(item)entries.push({id:album.id,item})}catch{}
+            try{const list=await invoke<Item[]>('list_local_album_items',{archivePath,albumId:album.id});const members=logical(list);const item=members.find(available);if(item)entries.push({id:album.id,item})}catch{}
         }
         // Only the first few visible album covers, no direct original reads.
         let pending=entries;
@@ -75,7 +174,7 @@
                 const covers=await invoke<(string|null)[]>('archive_thumbnails',{archivePath,entries:pending.map(({item})=>thumbEntry(item)),size:256});
                 if(!alive||seq!==requestSequence||!overview)return;
                 const next:typeof pending=[];
-                pending.forEach((entry,i)=>{if(covers[i])albumCovers={...albumCovers,[entry.id]:covers[i]};else next.push(entry)});
+                pending.forEach((entry,i)=>{const expected=list.find(a=>a.id===entry.id),current=albums.find(a=>a.id===entry.id);if(!expected||!current||current.uuid!==expected.uuid||current.apple_key_photo_asset_id!==expected.apple_key_photo_asset_id||!current.visible_members)return;if(covers[i])albumCovers={...albumCovers,[entry.id]:covers[i]};else next.push(entry)});
                 pending=next;
             }catch(e){if(!transient(e))return}
         }
@@ -107,8 +206,8 @@
     $: mediaByKind=sourceMedia.reduce((map,row)=>{if(Number.isSafeInteger(row.asset_id)&&row.asset_id>0&&sourceMediaKinds.some(k=>k.id===row.kind)){const ids=map.get(row.kind)??new Set<number>();ids.add(row.asset_id);map.set(row.kind,ids)}return map},new Map<string,Set<number>>());
     $: mediaCards=sourceMediaKinds.map(k=>({...k,count:unique.filter(i=>available(i)&&!i.hidden&&mediaByKind.get(k.id)?.has(i.asset_id)).length})).filter(k=>k.count>0);
     async function loadSourceMediaCovers(list:Item[],rows:AppleMedia[],seq:number){
-        const chosen=sourceMediaKinds.flatMap(k=>{const ids=new Set(rows.filter(r=>r.kind===k.id).map(r=>r.asset_id));const item=logical(list).find(i=>available(i)&&!i.hidden&&ids.has(i.asset_id));return item?[{kind:k.id,item}]:[]});
-        if(!chosen.length)return;try{const covers=await invoke<(string|null)[]>('archive_thumbnails',{archivePath,entries:chosen.map(v=>thumbEntry(v.item)),size:256});if(alive&&seq===requestSequence&&overview)sourceMediaCovers=Object.fromEntries(chosen.map((v,i)=>[v.kind,covers[i]??null]));}catch{}
+        const chosen=sourceMediaKinds.flatMap(k=>{if(sourceMediaCovers[k.id])return [];const ids=new Set(rows.filter(r=>r.kind===k.id).map(r=>r.asset_id));const item=logical(list).find(i=>available(i)&&!i.hidden&&ids.has(i.asset_id));return item?[{kind:k.id,item}]:[]});
+        if(!chosen.length)return;try{const covers=await invoke<(string|null)[]>('archive_thumbnails',{archivePath,entries:chosen.map(v=>thumbEntry(v.item)),size:256});if(alive&&seq===requestSequence&&overview)sourceMediaCovers={...sourceMediaCovers,...Object.fromEntries(chosen.map((v,i)=>[v.kind,covers[i]??null]))};}catch{}
     }
     function validLocation(row:AppleLocation){return Number.isSafeInteger(row.asset_id)&&row.asset_id>0&&Number.isFinite(row.latitude)&&Math.abs(row.latitude)<=90&&Number.isFinite(row.longitude)&&Math.abs(row.longitude)<=180}
     function coordinateLabel(rows:AppleLocation[]|undefined){if(!rows?.length)return "";const text=rows.slice(0,3).map(row=>row.latitude.toFixed(5)+"°, "+row.longitude.toFixed(5)+"°").join(" / ");return rows.length>3?text+" (+"+(rows.length-3)+")":text}
@@ -169,7 +268,7 @@
     function filterAndSort(items: Item[], q: string, t: string, order: string): Item[] {
         const search=q.trim().toLocaleLowerCase('ru-RU');
         return sortArchiveItems(items.filter(i=>(t==='all'||(t==='video'?ordinaryVideo(i):t==='live'?isLive(i):t==='raw'?isRawFile(i.rel_path):!isVideo(i))) &&
-            (!search || (filename(i.rel_path)+' '+(i.taken_at_utc??'')).toLocaleLowerCase('ru-RU').includes(search))),order==='oldest');
+            (!search || (filename(i.rel_path)+' '+(embeddedCivilDate(i)||i.taken_at_utc||'')).toLocaleLowerCase('ru-RU').includes(search))),order==='oldest');
     }
     function group(items: Item[]): {key:string; items:Item[]}[] {
         const grouped=new Map<string,Item[]>();
@@ -181,7 +280,7 @@
     $: ordinaryAlbums=albums.filter(normalAlbum);
     $: folderListing=folderView(ordinaryAlbums,hierarchy,folderSelection);
     $: importedGroups=appleKinds.map(k=>({...k,albums:albums.filter(a=>a.visible_members>0&&appleKind(a)===k.id&&!a.unverified_person)})).filter(k=>k.albums.length>0);
-    $: unverifiedPeople=albums.filter(a=>a.visible_members>0&&appleKind(a)==='person'&&a.unverified_person);
+    $: hasUnverifiedPeople=albums.some(a=>a.visible_members>0&&appleKind(a)==='person'&&a.unverified_person);
     $: memberIds = new Set(members.map(i=>i.asset_id));
     $: base = mode==='add' ? distinct(all).filter(i=>i.asset_id>0&&!memberIds.has(i.asset_id)) : albumId===null ? distinct(all) : distinct(members);
     function logical(list:Item[]):Item[]{
@@ -207,53 +306,111 @@
         typeFilter=['photo','video','live','raw'].includes(id)?id:'all';
     }
     function showOverview(){overview=true;void choose(null)}
-    let thumbs:Record<string,string|null>={},desired:string[]=[],thumbBusy=false;
+    let thumbs:Record<string,string|null>={},desired:string[]=[];
+    const thumbLaneBusy:Record<ThumbnailLane,boolean>={quick:false,complex:false};
+    // Tokens include exact active archive, catalog/browse resource identity
+    // and availability. Never retain a failed/old thumbnail under asset_id.
     const thumbCache=new Map<string,string|null>();
-    const thumbRetry=new Map<string,{attempts:number;at:number}>(),directUsed=new Set<string>();
+    const thumbRetry=new Map<string,{attempts:number;at:number}>();
+    const thumbFailedAt=new Map<string,number>();
+    const THUMB_REVISIT_MS=30_000;
     let thumbTimer:ReturnType<typeof setTimeout>;
+    let thumbGeneration=0,lastDecoderBootstrap=decoderBootstrap;
     $: byId=new Map(filtered.map(i=>[String(i.asset_id),i]));
     $: ordered=recentOnly?[...filtered].sort((a,b)=>(b.imported_at??'').localeCompare(a.imported_at??'')||b.asset_id-a.asset_id):filtered;
     $: tiles=ordered.map(i=>({id:String(i.asset_id),name:filename(i.rel_path)+(locationOnly?" · "+coordinateLabel(coordinates.get(i.asset_id)):""),day:recentOnly?importedDay(i):archiveDay(i),kind:isVideo(i)?'video':'photo',live:isLive(i),favorite:i.favorite,size:i.size,label:available(i)?(locationOnly?coordinateLabel(coordinates.get(i.asset_id)):undefined):'Нет файла',readonly:i.asset_id<0} as PhotoTile));
     $: selectedIds=new Set(Array.from(selected,String));
     function transient(e:unknown){return /заняты|не ответили|не удалось получить миниатюры|timeout|busy|temporar/i.test(String(e))}
-    function thumbFailed(id:string,item:Item,mayRetry:boolean){
-        if(!desired.includes(id)){thumbRetry.delete(id);return}
-        const attempts=(thumbRetry.get(id)?.attempts??0)+1;
-        if(mayRetry&&attempts<3){thumbRetry.set(id,{attempts,at:Date.now()+(attempts===1?750:2500)});return}
-        thumbRetry.delete(id);thumbCache.set(id,null);
+    function tokenFor(id:string){const item=byId.get(id);return item?collectionThumbnailIdentity(archivePath,item):null}
+    function publishThumbs(){
+        const visible:Record<string,string|null>={};
+        for(const id of desired){const key=tokenFor(id);if(key!==null&&thumbCache.has(key))visible[id]=thumbCache.get(key)??null;}
+        thumbs=visible;
+    }
+    function clearThumbFailures(){
+        for(const [key,data] of thumbCache)if(data===null)thumbCache.delete(key);
+        thumbFailedAt.clear();thumbRetry.clear();publishThumbs();
+    }
+    function thumbFailed(id:string,key:string,mayRetry:boolean){
+        if(tokenFor(id)!==key||!desired.includes(id)){thumbRetry.delete(key);return}
+        const attempts=(thumbRetry.get(key)?.attempts??0)+1;
+        if(mayRetry&&attempts<3){thumbRetry.set(key,{attempts,at:Date.now()+(attempts===1?750:2500)});return}
+        thumbRetry.delete(key);thumbCache.set(key,null);thumbFailedAt.set(key,Date.now());
     }
     function schedule(delay=40){
-        clearTimeout(thumbTimer);if(!alive||overview||thumbBusy)return;
-        const pending=desired.filter(id=>!thumbCache.has(id));
+        clearTimeout(thumbTimer);if(!alive||overview||loading)return;
+        const pending=desired.flatMap(id=>{const key=tokenFor(id);return key!==null&&!thumbCache.has(key)&&!thumbLaneBusy[thumbnailLane(byId.get(id)?.rel_path)]?[key]:[]});
         if(!pending.length)return;
-        const earliest=Math.min(...pending.map(id=>thumbRetry.get(id)?.at??0));
+        const earliest=Math.min(...pending.map(key=>thumbRetry.get(key)?.at??0));
         thumbTimer=setTimeout(()=>void pump(),Math.max(delay,earliest-Date.now()));
     }
     function range(ids:string[]){
+        const was=new Set(desired);
         desired=ids.slice(0,160);
-        for(const id of thumbRetry.keys())if(!desired.includes(id))thumbRetry.delete(id);
-        schedule(70);
-    }
-    async function pump(){
-        if(!alive||overview||thumbBusy)return;
-        const now=Date.now(),ready=desired.filter(id=>!thumbCache.has(id)&&(thumbRetry.get(id)?.at??0)<=now);
-        if(!ready.length){schedule();return}
-        const batch=ready.slice(0,thumbRetry.has(ready[0])?2:8);
-        const valid=batch.map(id=>({id,item:byId.get(id)})).filter(x=>x.item&&available(x.item));
-        for(const id of batch)if(!valid.some(v=>v.id===id)){thumbCache.set(id,null);thumbRetry.delete(id)}
-        thumbBusy=true;
-        try{
-            if(valid.length){
-                const r=await invoke<(string|null)[]>('archive_thumbnails',{archivePath,entries:valid.map(v=>thumbEntry(v.item!)),size:256});
-                if(alive&&!overview)valid.forEach((v,i)=>{if(r[i]){thumbRetry.delete(v.id);thumbCache.set(v.id,r[i])}else thumbFailed(v.id,v.item!,true)});
-            }
-        }catch(e){if(alive&&!overview)valid.forEach(v=>thumbFailed(v.id,v.item!,transient(e)))}
-        finally{
-            thumbBusy=false;if(alive&&!overview){
-                const needed=new Set(desired);while(thumbCache.size>192){const old=[...thumbCache.keys()].find(k=>!needed.has(k));if(!old)break;thumbCache.delete(old);directUsed.delete(old)}
-                thumbs=Object.fromEntries(thumbCache);schedule();
+        const wanted=new Set<string>();
+        for(const id of desired){
+            const key=tokenFor(id);if(key===null)continue;wanted.add(key);
+            // Bounded retry on a later revisit, not a continuous redraw loop.
+            if(!was.has(id)&&thumbCache.get(key)===null&&Date.now()-(thumbFailedAt.get(key)??Date.now())>=THUMB_REVISIT_MS){
+                thumbCache.delete(key);thumbFailedAt.delete(key);
             }
         }
+        for(const key of thumbRetry.keys())if(!wanted.has(key))thumbRetry.delete(key);
+        publishThumbs();schedule(70);
+    }
+    function syncThumbIdentity(_items:Map<string,Item>,_archive:string){publishThumbs();schedule()}
+    $: syncThumbIdentity(byId,archivePath);
+    function pump(){
+        if(!alive||overview||loading)return;
+        const now=Date.now();
+        for(const lane of ['quick','complex'] as const){
+            if(thumbLaneBusy[lane])continue;
+            const ready=desired.filter(id=>{const key=tokenFor(id);return key!==null&&!thumbCache.has(key)&&(thumbRetry.get(key)?.at??0)<=now&&thumbnailLane(byId.get(id)?.rel_path)===lane});
+            if(ready.length)void loadBatch(lane,ready.slice(0,thumbnailBatchLimit(lane,thumbRetry.has(tokenFor(ready[0])!))));
+        }
+        schedule();
+    }
+    async function loadBatch(lane:ThumbnailLane,batch:string[]){
+        const requestedArchive=archivePath,sequence=requestSequence,generation=thumbGeneration;
+        const valid=batch.flatMap(id=>{
+            const item=byId.get(id),key=tokenFor(id);if(!item||key===null)return [];
+            if(!available(item)){thumbFailed(id,key,false);return []}
+            return [{id,item,stamp:{archive:requestedArchive,sequence,generation,token:key} as ThumbRequestStamp}];
+        });
+        const current=(v:typeof valid[number])=>alive&&!overview&&isCurrentThumbnailReply(v.stamp,{
+            archive:archivePath,sequence:requestSequence,generation:thumbGeneration,token:tokenFor(v.id)??''
+        });
+        thumbLaneBusy[lane]=true;
+        try{
+            if(valid.length){
+                const r=await invoke<(string|null)[]>('archive_thumbnails',{archivePath:requestedArchive,entries:valid.map(v=>thumbEntry(v.item)),size:256});
+                valid.forEach((v,i)=>{if(!current(v))return;const key=v.stamp.token;if(r[i]){thumbRetry.delete(key);thumbFailedAt.delete(key);thumbCache.set(key,r[i])}else thumbFailed(v.id,key,true)});
+            }
+        }catch(e){valid.forEach(v=>{if(current(v))thumbFailed(v.id,v.stamp.token,transient(e))})}
+        finally{
+            thumbLaneBusy[lane]=false;if(alive&&!overview){
+                const needed=new Set(desired.map(tokenFor).filter((v):v is string=>v!==null));
+                while(thumbCache.size>192){const old=[...thumbCache.keys()].find(k=>!needed.has(k));if(!old)break;thumbCache.delete(old);thumbFailedAt.delete(old);thumbRetry.delete(old)}
+                publishThumbs();schedule();
+            }
+        }
+    }
+    function brokenThumb({id,src}:{id:string;src:string}){
+        const key=tokenFor(id);if(key===null||thumbCache.get(key)!==src)return;
+        thumbFailed(id,key,false);publishThumbs();
+    }
+    function recoverAfterDecoder(){
+        thumbGeneration++;clearThumbFailures();schedule();
+        if(!alive||loading||!overview)return;
+        if(keyCoverInFlight.size)retryKeyCoverAfterReady=true;
+        void loadPeopleCovers(albums,requestSequence);
+        void loadAlbumCovers(albums,requestSequence);
+        void loadPinCovers(all,requestSequence);
+        void loadSourceMediaCovers(all,sourceMedia,requestSequence);
+    }
+    $: if(decoderBootstrap!==lastDecoderBootstrap){
+        lastDecoderBootstrap=decoderBootstrap;
+        if(decoderBootstrap==='ready')recoverAfterDecoder();
     }
     function deleteSelected(id?:string){if(deleteDisabled||busy||loading)return;const ids=id&&!selected.has(Number(id))?[Number(id)]:[...selected];const chosen=ids.map(k=>byId.get(String(k))).filter(Boolean);if(chosen.length)dispatch('delete',chosen)}
     function contextActions(id:string){if(mode==='add'||mode==='remove')return [];return [{id:'open',label:'Открыть'},{id:'select',label:selected.has(Number(id))?'Снять выбор':'Выбрать'},{id:'delete',label:'Удалить',disabled:deleteDisabled}]}
@@ -268,7 +425,7 @@
     }
     async function reload(id=albumId): Promise<void> {
         const seq=++requestSequence;
-        loading=true;
+        loading=true;clearThumbFailures();
         error='';
         try {
             const requestedArchive=archivePath;
@@ -285,10 +442,11 @@
             locations=Array.isArray(points)?points:[];
             sourceMedia=Array.isArray(subtypes)?subtypes:[];sourceMediaCovers={};
             hierarchy=Array.isArray(folders)?folders:[];if(folderSelection&&!hierarchy.some(p=>validFolderPath(p)&&folderPrefix(p,folderSelection)))folderSelection=null;
-            albums=a; all=items; members=albumItems; albumId=valid;albumCovers={};pinCovers={};if(valid===null&&overview){void loadAlbumCovers(a,seq);void loadPinCovers(items,seq);void loadSourceMediaCovers(items,sourceMedia,seq)}
+            retainKeyCovers(a,items,faceArchive===requestedArchive);const prior=new Map(albums.map(v=>[v.id,v]));faceCovers=faceArchive===requestedArchive?Object.fromEntries(a.filter(v=>v.visible_members>0&&!v.unverified_person&&prior.get(v.id)?.uuid===v.uuid&&!!faceCovers[v.id]&&faceCovers[v.id].revision===v.apple_face_crop_revision).map(v=>[v.id,faceCovers[v.id]])):{};faceArchive=requestedArchive;
+            albums=a; all=items; members=albumItems; albumId=valid;albumCovers={};pinCovers={};if(valid===null&&overview){void loadPeopleCovers(a,seq);void loadAlbumCovers(a,seq);void loadPinCovers(items,seq);void loadSourceMediaCovers(items,sourceMedia,seq)}
             failed=new Set();
         } catch(e) { if(alive&&seq===requestSequence) error=friendly(e); }
-        finally { if(alive&&seq===requestSequence) loading=false; }
+        finally { if(alive&&seq===requestSequence){loading=false;publishThumbs();schedule();} }
     }
     async function choose(id:number|null): Promise<void> {
         if(busy) return;
@@ -345,15 +503,31 @@
     async function refreshBrowse(revision:number){
         if(refreshingBrowse||loading||busy||!alive||lastBrowseRevision===revision)return;
         lastBrowseRevision=revision;refreshingBrowse=true;
-        const seq=requestSequence;
+        const seq=requestSequence,requested=archivePath,currentAlbum=albumId;
         try{
-            const next=await invoke<Item[]>("list_local_collection_items",{archivePath});
-            if(alive&&seq===requestSequence){all=next;if(overview&&!Object.values(pinCovers).some(Boolean))void loadPinCovers(next,seq)}
+            const [next,nextAlbums,points,subtypes,folders,nextMembers]=await Promise.all([
+                invoke<Item[]>('list_local_collection_items',{archivePath}),
+                invoke<Album[]>('list_local_albums',{archivePath}),
+                invoke<AppleLocation[]>('list_apple_locations',{archivePath}).catch(()=>locations),
+                invoke<AppleMedia[]>('list_apple_media_subtypes',{archivePath}).catch(()=>sourceMedia),
+                invoke<AppleHierarchy[]>('list_apple_album_hierarchy',{archivePath}).catch(()=>hierarchy),
+                currentAlbum===null?Promise.resolve([]):invoke<Item[]>('list_local_album_items',{archivePath,albumId:currentAlbum})
+            ]);
+            if(!alive||seq!==requestSequence||requested!==archivePath||albumId!==currentAlbum)return;
+            // Keep existing covers for unchanged albums; a changed exact Apple key
+            // can never keep displaying the old key image as if it were current.
+            const old=new Map(albums.map(a=>[a.id,a]));
+            albumCovers=Object.fromEntries(nextAlbums.filter(a=>a.visible_members>0&&old.get(a.id)?.uuid===a.uuid&&old.get(a.id)?.apple_key_photo_asset_id===a.apple_key_photo_asset_id&&!!albumCovers[a.id]).map(a=>[a.id,albumCovers[a.id]]));
+            retainKeyCovers(nextAlbums,next,faceArchive===requested);
+            faceCovers=Object.fromEntries(nextAlbums.filter(a=>a.visible_members>0&&!a.unverified_person&&old.get(a.id)?.uuid===a.uuid&&!!faceCovers[a.id]&&faceCovers[a.id].revision===a.apple_face_crop_revision).map(a=>[a.id,faceCovers[a.id]]));
+            albums=nextAlbums;all=next;locations=points;sourceMedia=subtypes;hierarchy=folders;
+            if(currentAlbum!==null)members=nextMembers;
+            if(overview){void loadPeopleCovers(nextAlbums,seq);void loadAlbumCovers(nextAlbums,seq);void loadPinCovers(next,seq);void loadSourceMediaCovers(next,subtypes,seq)}
         }catch{}finally{refreshingBrowse=false}
     }
     $: if(!loading&&!busy&&!refreshingBrowse&&browseRevision!==lastBrowseRevision)void refreshBrowse(browseRevision);
     onMount(()=>{lastBrowseRevision=browseRevision;loadPins();void reload(null);});
-    onDestroy(()=>{alive=false;requestSequence++;clearTimeout(thumbTimer);thumbCache.clear();thumbRetry.clear();directUsed.clear()});
+    onDestroy(()=>{alive=false;requestSequence++;clearTimeout(thumbTimer);thumbCache.clear();thumbRetry.clear();thumbFailedAt.clear()});
 </script>
 
 <div class="collections" class:detail-mode={!overview}>
@@ -380,24 +554,19 @@
             {#each importedGroups as group (group.id)}
                 <h3 class="section-heading source-group-heading">{group.title}<small>С iPhone</small></h3>
                 <div class="album-grid source-group">{#each group.albums as album(album.uuid)}
-                    <button class="album-card" aria-label={album.name+" · "+album.visible_members} title={album.visible_members+" объектов, получено с iPhone"} on:click={()=>choose(album.id)}>
-                        <div class="album-art" aria-hidden="true">{#if albumCovers[album.id]}<img src={albumCovers[album.id]??''} alt="" loading="lazy" on:error={()=>albumCovers={...albumCovers,[album.id]:null}}/>{:else}
+                    <button class="album-card" class:person-card={group.id==='person'} aria-label={group.id==='person'?"Люди · "+album.visible_members:album.name+" · "+album.visible_members} title={group.id==='person'?(faceCovers[album.id]?"Лицо, выбранное на iPhone":personKeyCovers[album.id]?"Ключевое фото iPhone (лицо не выделено)":"Обложка лица недоступна"):album.visible_members+" объектов, получено с iPhone"} on:click={()=>choose(album.id)}>
+                        <div class="album-art" class:person-art={group.id==='person'} aria-hidden="true">{#if group.id==='person'&&faceCovers[album.id]}<img src={faceCovers[album.id].data} alt="" loading="lazy" on:error={(event)=>failedFaceCover(album,event)}/>{:else if group.id==='person'&&personKeyCovers[album.id]}<img class="person-key-photo" src={personKeyCovers[album.id].data} loading="lazy" alt="" on:error={(event)=>failedKeyCover(album,event)}/>{:else if group.id!=='person'&&albumCovers[album.id]}<img src={albumCovers[album.id]??''} alt="" loading="lazy" on:error={()=>albumCovers={...albumCovers,[album.id]:null}}/>{:else}
                             {#if group.id==='person'}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="8" r="3"/><path d="M5 20v-2c0-3 3-5 7-5s7 2 7 5v2"/></svg>
                             {:else if group.id==='place'}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M19 10c0 5-7 10-7 10S5 15 5 10a7 7 0 1 1 14 0Z"/><circle cx="12" cy="10" r="2.2"/></svg>
                             {:else}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3Z"/></svg>{/if}
                         {/if}</div>
-                        <strong>{album.name}</strong>
+                        {#if group.id!=='person'}<strong>{album.name}</strong>{/if}
                     </button>
                 {/each}</div>
             {/each}
-            {#if unverifiedPeople.length}
-                <details class="people-review" bind:open={showUnverified}>
-                    <summary title="Сохранённые группы: отображение в разделе «Люди» на iPhone не подтверждено">Другие группы людей · {unverifiedPeople.length}</summary>
-                    {#if showUnverified}<div class="album-grid">{#each unverifiedPeople.slice(0,reviewLimit) as album(album.uuid)}
-                        <button class="album-card" aria-label={album.name+" · "+album.visible_members} title="Сохранённая группа; наличие в разделе Люди на iPhone не подтверждено" on:click={()=>choose(album.id)}>
-                            <div class="album-art" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="8" r="3"/><path d="M5 20v-2c0-3 3-5 7-5s7 2 7 5v2"/></svg></div><strong>{album.name}</strong><small class="album-origin">{album.visible_members} объектов</small>
-                        </button>{/each}</div>{#if unverifiedPeople.length>reviewLimit}<button class="btn" on:click={()=>reviewLimit+=80}>Показать ещё</button>{/if}{/if}
-                </details>
+            {#if hasUnverifiedPeople}
+                {#if !importedGroups.some(group=>group.id==='person')}<h3 class="section-heading source-group-heading">Люди <small>С iPhone</small></h3>{/if}
+                <p class="album-empty people-partial">Перенос раздела «Люди» пока неполный.</p>
             {/if}
             {#if locationCount>0}
                 <h3 class="section-heading source-group-heading">Места </h3>
@@ -423,7 +592,7 @@
     {:else}
     <div class="detail-head">
         <button type="button" class="icon-button back-link" aria-label="Назад к коллекциям" title="Назад" on:click={showOverview} disabled={busy}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg></button>
-        <div class="detail-title"><h2>{current?.name??collectionTitle}</h2>{#if mode!=='view'}<small>{selected.size} выбрано</small>{:else if appleCollection(current)}<small>С iPhone</small>{/if}</div>
+        <div class="detail-title"><h2>{current&&appleKind(current)==='person'?"Люди":current?.name??collectionTitle}</h2>{#if mode!=='view'}<small>{selected.size} выбрано</small>{:else if appleCollection(current)}<small>С iPhone</small>{/if}</div>
         {#if albumId!==null&&current&&!appleCollection(current)}
             <div class="actions">
             {#if mode==='view' && !renaming && !confirmDelete}
@@ -475,7 +644,7 @@
         <p class="empty">{mode==='add'?'Нет доступных снимков для добавления.':albumId!==null?'Нет подходящих снимков.':'Нет подходящих снимков.'}</p>
     {:else}
         <div class="collection-feed">
-            <VirtualPhotoGrid items={tiles} {thumbs} selected={selectedIds} selectable={mode!=='view'} selectMode={mode!=='view'} allowReadonlySelection={mode==='delete'} deleteEnabled={!deleteDisabled&&(mode==='view'||mode==='delete')} {contextActions} on:context={e=>contextAction(e.detail)} on:deleteSelection={()=>deleteSelected()} disabled={busy} groupNote={recentOnly?"добавлено":""} on:range={e=>range(e.detail)} on:broken={e=>{thumbRetry.delete(e.detail);thumbCache.set(e.detail,null);thumbs=Object.fromEntries(thumbCache)}} on:open={e=>selectTile(e.detail)} on:toggle={e=>selectTile(e.detail)} on:favorite={e=>favoriteTile(e.detail)}/>
+            <VirtualPhotoGrid items={tiles} {thumbs} selected={selectedIds} selectable={mode!=='view'} selectMode={mode!=='view'} allowReadonlySelection={mode==='delete'} deleteEnabled={!deleteDisabled&&(mode==='view'||mode==='delete')} {contextActions} on:context={e=>contextAction(e.detail)} on:deleteSelection={()=>deleteSelected()} disabled={busy} groupNote={recentOnly?"добавлено":""} on:range={e=>range(e.detail)} on:brokenPreview={e=>brokenThumb(e.detail)} on:open={e=>selectTile(e.detail)} on:toggle={e=>selectTile(e.detail)} on:favorite={e=>favoriteTile(e.detail)}/>
         </div>
     {/if}
     {/if}
@@ -509,6 +678,7 @@ button{cursor:pointer}button:hover:not(:disabled){background:var(--bg-grid)}butt
 .album-card{display:flex;flex-direction:column;gap:3px;background:transparent;border:none;padding:0}
 .album-art{width:100%;aspect-ratio:1.6;overflow:hidden;display:grid;place-items:center;background:var(--bg-secondary);border:1px solid var(--border);border-radius:9px;color:var(--text-secondary)}
 .album-art svg{width:24px;height:24px}.album-art img{width:100%;height:100%;object-fit:cover}
+.person-card{padding:4px;min-height:0}.person-art{aspect-ratio:1;width:min(100%,83px);border-radius:50%;justify-self:center;margin:0 auto}.person-art img{image-orientation:from-image;object-fit:cover}.person-art img.person-key-photo{object-fit:contain}.person-art svg{width:30px;height:30px}
 .album-empty{font-size:11px;color:var(--text-secondary);margin:5px 0}
 .date-grid{grid-template-columns:repeat(auto-fill,minmax(72px,100px));gap:4px}.year-months{grid-template-columns:repeat(auto-fill,minmax(78px,112px))}
 .date-card{display:flex;justify-content:space-between;align-items:center;padding:3px 6px;min-height:24px;gap:3px}.date-card strong{font-size:11px}
@@ -527,5 +697,5 @@ p{font-size:12px;margin:3px 0;color:var(--text-secondary)}.error{color:var(--dan
 .date-card.year-open{border-color:var(--accent);background:var(--bg-grid)}.year-all{font-size:11px}
 @supports(backdrop-filter:blur(10px)){.detail-head{background:var(--glass);backdrop-filter:blur(10px)}}
 @media(prefers-reduced-transparency:reduce),(forced-colors:active){.detail-head{background:var(--glass-solid);backdrop-filter:none}}
-    .people-review{margin:8px 0;color:var(--text-secondary);font-size:12px}.people-review summary{cursor:pointer;width:max-content;max-width:100%;padding:7px 0}.people-review .album-grid{margin-top:7px}.people-review .btn{margin-top:7px}
+    .people-partial{margin:8px 0}
 </style>

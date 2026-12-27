@@ -5,9 +5,11 @@ use serde::Deserialize;
 use std::{
     fs::File,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc,Condvar,Mutex},
+    time::{Duration,Instant},
 };
 use tauri::{AppHandle,Manager,State};
+#[path="dng_preview.rs"] mod dng_preview;
 
 #[derive(Deserialize)]
 pub struct PreviewEntry {
@@ -23,6 +25,7 @@ pub(crate) struct MediaGrant {
     pub(crate) size: u64,
     pub(crate) sha: Option<String>,
     pub(crate) browse_identity: Option<(u64,i64)>,
+    expected_file_identity:Option<(u32,u64)>,
     pub(crate) modified: Option<std::time::SystemTime>,
     pub(crate) browse_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
@@ -35,8 +38,8 @@ impl MediaGrant {
         let (path,holds)=if self.browse_identity.is_some(){
             crate::folder_browse::checked_browse_path(root,&self.rel)?
         }else{safe_media_path(root,&self.rel)?};
-        let meta=holds.last()?.metadata().ok()?;
-        if meta.len()!=self.size||self.modified.is_some_and(|m|meta.modified().ok()!=Some(m))||self.cancelled(){return None}
+        let held=holds.last()?;let meta=held.metadata().ok()?;
+        if meta.len()!=self.size||self.modified.is_some_and(|m|meta.modified().ok()!=Some(m))||self.expected_file_identity.is_some_and(|id|crate::cleanup::cleanup_file_identity(held)!=Some(id))||self.cancelled(){return None}
         Some((path,holds))
     }
 }
@@ -46,11 +49,11 @@ pub(crate) fn authorize_media(a:&crate::state::Archive,id:i64,rel:&str,browse_se
         let row=a.browse.lookup(id,rel)?;
         // A row with unknown modification time is not a stable preview grant.
         let modified=row.modified?;
-        Some(MediaGrant{rel:row.rel,size:row.size,sha:None,browse_identity:Some((a.browse.session,id)),modified:Some(modified),browse_cancel:Some(a.browse.cancel_flag())})
+        Some(MediaGrant{rel:row.rel,size:row.size,sha:None,browse_identity:Some((a.browse.session,id)),expected_file_identity:row.file_identity,modified:Some(modified),browse_cancel:Some(a.browse.cancel_flag())})
     }else{
         if id==0||browse_session.is_some(){return None}
         let r=a.catalog.resources_of_asset(id).ok()?.into_iter().find(|r|r.rel_path==rel)?;
-        Some(MediaGrant{rel:r.rel_path,size:r.size,sha:Some(r.sha256),browse_identity:None,modified:None,browse_cancel:None})
+        Some(MediaGrant{rel:r.rel_path,size:r.size,sha:Some(r.sha256),browse_identity:None,expected_file_identity:None,modified:None,browse_cancel:None})
     }
 }
 static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
@@ -58,24 +61,51 @@ static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 static VIEWER_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 const THUMB_CACHE_BYTES:usize=32*1024*1024;
 const THUMB_CACHE_ITEMS:usize=512;
-#[derive(PartialEq,Eq,Clone)]
-struct ThumbKey { root:PathBuf, rel:String, sha:String, size:u32, modified:std::time::SystemTime }
+// The catalog SHA is expected metadata, not a newly read content hash.
+// Key the cached image by the exact held file identity and filesystem change
+// stamp as well. If either is unavailable, render without caching/coalescing.
+#[derive(Debug,PartialEq,Eq,Clone,Hash)]
+struct FileVersion{identity:(u32,u64),changed:i64}
+#[cfg(windows)]
+fn file_version(f:&File)->Option<FileVersion>{
+    use std::os::windows::io::AsRawHandle;
+    #[repr(C)]struct BasicInfo{creation:i64,access:i64,write:i64,change:i64,attributes:u32}
+    #[link(name="kernel32")]unsafe extern "system"{fn GetFileInformationByHandleEx(handle:*mut std::ffi::c_void,class:i32,info:*mut std::ffi::c_void,len:u32)->i32;}
+    let mut basic=BasicInfo{creation:0,access:0,write:0,change:0,attributes:0};
+    // FileBasicInfo = 0. Windows writes the fixed-size FILE_BASIC_INFO.
+    if unsafe{GetFileInformationByHandleEx(f.as_raw_handle(),0,(&mut basic as *mut BasicInfo).cast(),std::mem::size_of::<BasicInfo>() as u32)}==0||basic.change<=0{return None}
+    Some(FileVersion{identity:crate::cleanup::cleanup_file_identity(f)?,changed:basic.change})
+}
+#[cfg(not(windows))]
+fn file_version(_:&File)->Option<FileVersion>{None}
+#[derive(Debug,PartialEq,Eq,Clone,Hash)]
+struct ThumbKey { root:PathBuf, rel:String, sha:String, size:u32, source_size:u64, modified:std::time::SystemTime, version:Option<FileVersion> }
+#[derive(PartialEq,Eq,Clone,Hash)]
+struct FlightKey{thumb:ThumbKey,session:u64}
 #[derive(Default)]
-struct ThumbCache { items:std::collections::VecDeque<(ThumbKey,String)>, bytes:usize, active_root:Option<PathBuf> }
+struct Flight{result:Mutex<Option<Option<String>>>,ready:Condvar}
+#[derive(Default)]
+struct ThumbCache {
+    items:std::collections::VecDeque<(ThumbKey,String)>,
+    bytes:usize,active_root:Option<PathBuf>,active_session:Option<u64>,
+    flights:std::collections::HashMap<FlightKey,Arc<Flight>>,
+}
 impl ThumbCache {
-    fn activate(&mut self,root:&Path){
+    fn activate(&mut self,root:&Path,session:u64){
         if self.active_root.as_deref()!=Some(root){
-            self.items.clear();self.bytes=0;self.active_root=Some(root.to_owned());
+            self.items.clear();self.flights.clear();self.bytes=0;self.active_root=Some(root.to_owned());
         }
+        if self.active_session!=Some(session){self.flights.clear();self.active_session=Some(session);}
     }
+    fn current(&self,root:&Path,session:u64)->bool{self.active_root.as_deref()==Some(root)&&self.active_session==Some(session)}
     fn get(&mut self,key:&ThumbKey)->Option<String>{
-        if self.active_root.as_ref()!=Some(&key.root){return None}
+        if self.active_root.as_ref()!=Some(&key.root)||key.version.is_none(){return None}
         let i=self.items.iter().position(|(k,_)|k==key)?;
         let entry=self.items.remove(i)?;
         let data=entry.1.clone();self.items.push_back(entry);Some(data)
     }
     fn put(&mut self,key:ThumbKey,data:String){
-        if self.active_root.as_ref()!=Some(&key.root)||data.len()>THUMB_CACHE_BYTES{return}
+        if self.active_root.as_ref()!=Some(&key.root)||key.version.is_none()||data.len()>THUMB_CACHE_BYTES{return}
         if let Some(i)=self.items.iter().position(|(k,_)|k==&key){
             if let Some((_,old))=self.items.remove(i){self.bytes=self.bytes.saturating_sub(old.len())}
         }
@@ -87,6 +117,58 @@ impl ThumbCache {
     }
 }
 static THUMB_CACHE:std::sync::LazyLock<Mutex<ThumbCache>>=std::sync::LazyLock::new(||Mutex::new(ThumbCache::default()));
+enum Claim{Hit(String),Wait(Arc<Flight>),Lead(Arc<Flight>)}
+struct FlightGuard<'a>{cache:&'a Mutex<ThumbCache>,key:FlightKey,flight:Arc<Flight>,finished:bool}
+impl FlightGuard<'_>{
+    fn complete(&mut self,data:Option<String>){
+        // Don't repopulate after a root switch or replace a new owner.
+        if let Ok(mut cache)=self.cache.lock(){
+            if cache.flights.get(&self.key).is_some_and(|f|Arc::ptr_eq(f,&self.flight)){
+                if let Some(data)=data.as_ref(){cache.put(self.key.thumb.clone(),data.clone());}
+                cache.flights.remove(&self.key);
+            }
+        }
+        if let Ok(mut result)=self.flight.result.lock(){*result=Some(data);}
+        self.flight.ready.notify_all();self.finished=true;
+    }
+}
+impl Drop for FlightGuard<'_>{fn drop(&mut self){if !self.finished{self.complete(None)}}}
+/// Run the existing decoder once for simultaneous, exact-key requests.
+/// No waiting or image decode while holding the global cache mutex. Each
+/// waiter has its own deadline/cancellation; failure is never cached.
+fn cached_decode(cache:&Mutex<ThumbCache>,key:ThumbKey,session:u64,deadline:Instant,cancelled:impl Fn()->bool,decode:impl FnOnce()->Option<String>)->Option<String>{
+    if cancelled()||Instant::now()>=deadline{return None}
+    let current=||cache.lock().ok().is_some_and(|c|c.current(&key.root,session));
+    if !current(){return None}
+    if key.version.is_none(){return decode().filter(|_|!cancelled()&&Instant::now()<deadline&&current())}
+    let flight_key=FlightKey{thumb:key.clone(),session};
+    let claim={
+        let mut cache=cache.lock().ok()?;
+        if !cache.current(&key.root,session){return None}
+        if let Some(data)=cache.get(&key){Claim::Hit(data)}
+        else if let Some(flight)=cache.flights.get(&flight_key){Claim::Wait(flight.clone())}
+        else{let flight=Arc::new(Flight::default());cache.flights.insert(flight_key.clone(),flight.clone());Claim::Lead(flight)}
+    };
+    let result=match claim{
+        Claim::Hit(data)=>Some(data).filter(|_|!cancelled()&&Instant::now()<deadline),
+        Claim::Wait(flight)=>{
+            let mut result=flight.result.lock().ok()?;
+            loop{
+                if cancelled()||Instant::now()>=deadline{return None}
+                if let Some(data)=result.as_ref(){break data.clone()}
+                let interval=deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(50));
+                result=flight.ready.wait_timeout(result,interval).ok()?.0;
+            }
+        }
+        Claim::Lead(flight)=>{
+            let mut guard=FlightGuard{cache,key:flight_key,flight,finished:false};
+            let data=decode().filter(|_|!cancelled()&&Instant::now()<deadline);
+            guard.complete(data.clone());data
+        }
+    };
+    result.filter(|_|!cancelled()&&Instant::now()<deadline&&current())
+}
+
 
 pub(crate) fn safe_media_path(root: &Path, rel: &str) -> Option<(PathBuf, Vec<File>)> {
     if !crate::folder_browse::within_archive_scope(root,rel){return None}
@@ -163,12 +245,31 @@ fn heif_untransformed(bytes:&[u8])->bool{
         props=&props[n..];
     }true
 }
-fn software_still_safe(mut file:File,rel:&str)->bool{
+/// Only a single directly coded primary image may be offered to libmpv.
+/// HEIF grid/overlay/auxiliary items are never approximated by their first tile.
+fn direct_still_primary(bytes:&[u8])->bool{
+    fn boxes(mut b:&[u8])->Option<Vec<(&[u8],&[u8])>>{
+        let mut out=Vec::new();while !b.is_empty(){if b.len()<8||out.len()>=4096{return None}let n=u32::from_be_bytes(b[..4].try_into().ok()?) as usize;if n<8||n>b.len(){return None}out.push((&b[4..8],&b[8..n]));b=&b[n..];}Some(out)
+    }
+    fn one<'a>(b:&'a [u8],k:&[u8])->Option<&'a [u8]>{let mut found=None;for (kind,v) in boxes(b)?{if kind==k{if found.is_some(){return None}found=Some(v)}}found}
+    let proof=(||->Option<bool>{
+        // The prefix may end in a large mdat. Locate the complete meta, not
+        // requiring the media extent to be contained in this bounded read.
+        let mut b=bytes;let mut meta=None;for _ in 0..4096{if b.len()<8{break}let n=u32::from_be_bytes(b[..4].try_into().ok()?) as usize;if n<8||n>b.len(){break}if &b[4..8]==b"meta"{meta=Some(&b[8..n]);break}b=&b[n..];}
+        let meta=meta?.get(4..)?;let pitm=one(meta,b"pitm")?;let id=match *pitm.first()?{0 if pitm.len()==6=>u16::from_be_bytes(pitm[4..6].try_into().ok()?) as u32,1 if pitm.len()==8=>u32::from_be_bytes(pitm[4..8].try_into().ok()?),_=>return None};
+        let iinf=one(meta,b"iinf")?;let (count,head)=match *iinf.first()?{0=>(u16::from_be_bytes(iinf.get(4..6)?.try_into().ok()?) as usize,6),1=>(u32::from_be_bytes(iinf.get(4..8)?.try_into().ok()?) as usize,8),_=>return None};
+        let entries=boxes(iinf.get(head..)?)?;if entries.len()!=count||count!=1{return None}
+        let (kind,entry)=entries[0];if kind!=b"infe"{return None}
+        let (item,ty)=match *entry.first()?{2=>(u16::from_be_bytes(entry.get(4..6)?.try_into().ok()?) as u32,entry.get(8..12)?),3=>(u32::from_be_bytes(entry.get(4..8)?.try_into().ok()?),entry.get(10..14)?),_=>return None};
+        Some(item==id&&matches!(ty,b"hvc1"|b"hev1"|b"av01"))
+    })();proof==Some(true)
+}
+pub(crate) fn software_still_safe(mut file:File,rel:&str)->bool{
     use std::io::{Read,Seek,SeekFrom};
     if !still_needs_orientation(rel){return true}
     let mut prefix=Vec::new();
     if file.seek(SeekFrom::Start(0)).is_err()||file.take(256*1024).read_to_end(&mut prefix).is_err(){return false}
-    heif_untransformed(&prefix)
+    heif_untransformed(&prefix)&&direct_still_primary(&prefix)
 }
 /// Held file only, bounded bytes and pixel dimensions; no gallery-wide reads.
 fn browser_photo(mut file:File,rel:&str)->Option<String>{
@@ -215,6 +316,13 @@ fn jpeg_dimensions(bytes:&[u8])->Option<(u32,u32)>{
 /// A PNG thumbnail can be rendered without the Windows Shell provider,
 /// which sometimes has no thumbnail for iPhone screenshots. Decode only
 /// bounded verified held bytes; never cache/send the full original to grid.
+fn held_dng_thumbnail(mut file:File,rel:&str)->Option<String>{
+    if !Path::new(rel).extension()?.to_str()?.eq_ignore_ascii_case("dng"){return None}
+    let p=dng_preview::extract_dng_preview(&mut file,256)?;
+    // Browser applies normalized EXIF once. Grid only: never label this as a full RAW render.
+    if p.quality!=dng_preview::PreviewQuality::EmbeddedJpeg||p.jpeg.len()>2*1024*1024||p.display_width>2048||p.display_height>2048||p.encoded_width==0||p.encoded_height==0||!(1..=8).contains(&p.orientation){return None}
+    Some(format!("data:image/jpeg;base64,{}",STANDARD.encode(p.jpeg)))
+}
 fn held_png_thumbnail(mut file:File,rel:&str)->Option<String>{
     use std::io::{Read,Seek,SeekFrom};
     if !Path::new(rel).extension()?.to_str()?.eq_ignore_ascii_case("png"){return None}
@@ -386,7 +494,7 @@ pub(crate) fn usb_bundled_preview(app:&AppHandle,staged:&tempfile::NamedTempFile
     // Existing exact temporary handle, read-only access (not reopening its filename).
     let h=unsafe{ReOpenFile(HANDLE(staged.as_file().as_raw_handle()),GENERIC_READ.0,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,FILE_FLAGS_AND_ATTRIBUTES(0))}.ok()?;
     let file=unsafe{File::from_raw_handle(h.0)};
-    if !software_still_safe(file.try_clone().ok()?,rel){return None}
+    if !crate::native_player::primary_heif_available(rel)&&!software_still_safe(file.try_clone().ok()?,rel){return None}
     if file.metadata().ok()?.len()!=staged.as_file().metadata().ok()?.len(){return None}
     let decoder=crate::native_player::ThumbnailDecoder::new(&decoder_bundle(app)?)?;
     decoder.frame_png(file,rel,1600,cancel,std::time::Instant::now()+std::time::Duration::from_secs(6))
@@ -395,6 +503,26 @@ pub(crate) fn usb_bundled_preview(app:&AppHandle,staged:&tempfile::NamedTempFile
 pub(crate) fn usb_native_preview(path: &Path) -> Option<String> {
     let _permit = SLOTS.try_acquire().ok()?;
     native_image(path, 1600)
+}
+/// Grid-only thumbnail of an exact, held quarantine payload. Caller holds
+/// every ancestor and the regular non-writable file; path is used only for
+/// the existing Windows thumbnail service, never returned to the renderer.
+#[cfg(windows)]
+pub(crate) fn trash_grid_preview(app:&AppHandle,path:&Path,file:&File,rel:&str,cancel:Arc<std::sync::atomic::AtomicBool>,deadline:Instant)->Option<String>{
+    use std::sync::atomic::Ordering;
+    let _permit=SLOTS.try_acquire().ok()?;
+    if cancel.load(Ordering::Acquire)||Instant::now()>=deadline{return None}
+    let before=file_version(file);
+    let out=native_image(path,256).or_else(||{
+        if cancel.load(Ordering::Acquire)||Instant::now()>=deadline{return None}
+        if crate::native_player::thumbnail_supports(rel){
+            if !crate::native_player::primary_heif_available(rel)&&!software_still_safe(file.try_clone().ok()?,rel){return None}
+            let codec=crate::native_player::ThumbnailDecoder::new(&decoder_bundle(app)?)?;
+            codec.frame_png(file.try_clone().ok()?,rel,256,cancel.clone(),deadline)
+        }else{held_dng_thumbnail(file.try_clone().ok()?,rel).or_else(||held_png_thumbnail(file.try_clone().ok()?,rel))}
+    })?;
+    if cancel.load(Ordering::Acquire)||Instant::now()>=deadline||file_version(file)!=before||out.len()>3*1024*1024{return None}
+    Some(out)
 }
 #[tauri::command]
 pub async fn archive_thumbnails(
@@ -411,7 +539,7 @@ pub async fn archive_thumbnails(
     {
         return Err("Недопустимый пакет миниатюр".into());
     }
-    let (root, archive_meta, allowed, stop, browse_session) = {
+    let (root, archive_meta, allowed, stop, browse_session,browse_stop) = {
         let g = state.lock().map_err(|_| "Архив недоступен")?;
         let a = g.archive.as_ref().ok_or("Откройте архив")?;
         if a.root.to_string_lossy() != archive_path {
@@ -422,9 +550,9 @@ pub async fn archive_thumbnails(
             .map(|e| authorize_media(a,e.asset_id,&e.rel_path,e.browse_session))
             .collect::<Vec<_>>();
         let stop=g.importer.as_ref().ok_or("Archive unavailable")?.stop.clone();
-        (a.root.clone(),a.meta.clone(), allowed,stop,a.browse.session)
+        if let Ok(mut cache)=THUMB_CACHE.lock(){cache.activate(&a.root,a.browse.session);}
+        (a.root.clone(),a.meta.clone(), allowed,stop,a.browse.session,a.browse.cancel_flag())
     };
-    if let Ok(mut cache)=THUMB_CACHE.lock(){cache.activate(&root);}
     let permit = if size==1600 {
         tokio::time::timeout(std::time::Duration::from_secs(15),VIEWER_SLOT.acquire()).await.map_err(|_|"Предпросмотр занят")?.map_err(|_|"Предпросмотр недоступен")?
     }else{tokio::time::timeout(std::time::Duration::from_secs(3),SLOTS.acquire()).await.map_err(|_|"Миниатюры заняты, повторите")?.map_err(|_|"Миниатюры недоступны")?};
@@ -438,21 +566,22 @@ pub async fn archive_thumbnails(
             .into_iter()
             .map(|entry| {
                 use std::sync::atomic::Ordering;
-                if stop.load(Ordering::Acquire)||std::time::Instant::now()>=deadline{return None}
+                if stop.load(Ordering::Acquire)||browse_stop.load(Ordering::Acquire)||std::time::Instant::now()>=deadline{return None}
                 let grant = entry?;
                 let (p, holds) = grant.open(&root)?;
                 let meta=holds.last()?.metadata().ok()?;
                 let identity=grant.sha.clone().or_else(||grant.browse_identity.map(|(session,id)|format!("browse:{session}:{id}")))?;
-                let key=ThumbKey{root:root.clone(),rel:grant.rel.clone(),sha:identity,size,modified:meta.modified().ok()?};
+                let key=ThumbKey{root:root.clone(),rel:grant.rel.clone(),sha:identity,size,source_size:meta.len(),modified:meta.modified().ok()?,version:file_version(holds.last()?)};
+                let cancelled=||stop.load(Ordering::Acquire)||browse_stop.load(Ordering::Acquire)||grant.cancelled();
                 // Apple cached preview first for catalog grid, never replace the
                 // full-size photo viewer. Check before generated cache to avoid stale covers.
                 if size==256&&grant.sha.is_some(){
-                    if let Some(apple)=crate::apple_cover_cache::read_cover(&archive_meta,&key.sha){return Some(apple)}
+                    if let Some(apple)=crate::apple_cover_cache::read_cover(&archive_meta,&key.sha){return Some(apple).filter(|_|!cancelled())}
                 }
-                if let Some(cached)=THUMB_CACHE.lock().ok()?.get(&key){return Some(cached)}
-                let data=if crate::native_player::thumbnail_supports(&key.rel){
+                let data=cached_decode(&THUMB_CACHE,key.clone(),browse_session,deadline,||cancelled(),||{
+                    let data=if crate::native_player::thumbnail_supports(&key.rel){
                     let mut worker=||{
-                        if !software_still_safe(holds.last()?.try_clone().ok()?,&key.rel){return None}
+                        if !crate::native_player::primary_heif_available(&key.rel)&&!software_still_safe(holds.last()?.try_clone().ok()?,&key.rel){return None}
                         let codec=decoder.get_or_insert_with(||bundle.as_ref().and_then(|dir|crate::native_player::ThumbnailDecoder::new(dir)));
                         codec.as_ref().and_then(|c|c.frame_png(holds.last()?.try_clone().ok()?,&key.rel,size,stop.clone(),deadline))
                     };
@@ -461,11 +590,16 @@ pub async fn archive_thumbnails(
                     // instead requests the higher-resolution child first.
                     if size==256{native_image(&p,size).or_else(||worker())}
                     else if still_needs_orientation(&key.rel){
-                        native_image(&p,size).or_else(||grant.sha.as_ref().and_then(|sha|crate::apple_cover_cache::read_cover(&archive_meta,sha))).or_else(||worker())
+                        if crate::native_player::primary_heif_available(&key.rel){worker().or_else(||native_image(&p,size)).or_else(||grant.sha.as_ref().and_then(|sha|crate::apple_cover_cache::read_cover(&archive_meta,sha)))}
+                        else{native_image(&p,size).or_else(||grant.sha.as_ref().and_then(|sha|crate::apple_cover_cache::read_cover(&archive_meta,sha))).or_else(||worker())}
                     }else{worker().or_else(||native_image(&p,size))}
-                }else if size==1600{browser_photo(holds.last()?.try_clone().ok()?,&key.rel).or_else(||native_image(&p,size))}else{native_image(&p,size).or_else(||held_png_thumbnail(holds.last()?.try_clone().ok()?,&key.rel))}?;
-                if stop.load(Ordering::Acquire)||grant.cancelled()||holds.last()?.metadata().ok()?.modified().ok()?!=key.modified{return None}
-                if let Ok(mut cache)=THUMB_CACHE.lock(){cache.put(key,data.clone());}
+                    }else if size==1600{browser_photo(holds.last()?.try_clone().ok()?,&key.rel).or_else(||native_image(&p,size))}else{native_image(&p,size).or_else(||held_dng_thumbnail(holds.last()?.try_clone().ok()?,&key.rel)).or_else(||held_png_thumbnail(holds.last()?.try_clone().ok()?,&key.rel))}?;
+                    let held=holds.last()?;let meta=held.metadata().ok()?;
+                    if cancelled()||meta.len()!=key.source_size||meta.modified().ok()?!=key.modified||file_version(held)!=key.version{return None}
+                    Some(data)
+                })?;
+                let held=holds.last()?;let meta=held.metadata().ok()?;
+                if cancelled()||meta.len()!=key.source_size||meta.modified().ok()?!=key.modified||file_version(held)!=key.version{return None}
                 Some(data)
             })
             .collect::<Vec<_>>()
@@ -536,20 +670,112 @@ mod tests {
         drop(archive);
         assert!(grant.cancelled());
     }
+    fn synthetic_key(root:&Path)->ThumbKey{
+        ThumbKey{root:root.to_owned(),rel:"synthetic.png".into(),sha:"synthetic".into(),size:256,source_size:10,modified:std::time::UNIX_EPOCH,version:Some(FileVersion{identity:(1,2),changed:3})}
+    }
+    fn wait_for_follower(cache:&Mutex<ThumbCache>,key:&ThumbKey,session:u64){
+        let limit=Instant::now()+Duration::from_secs(2);
+        while Instant::now()<limit{
+            if cache.lock().unwrap().flights.get(&FlightKey{thumb:key.clone(),session}).is_some_and(|f|Arc::strong_count(f)>=3){return}
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("follower did not join the same flight");
+    }
+    #[test]
+    fn concurrent_exact_preview_decodes_real_png_once(){
+        use std::sync::{atomic::{AtomicUsize,Ordering},mpsc};
+        let dir=tempfile::tempdir().unwrap();let p=dir.path().join("synthetic.png");
+        let mut out=Vec::new();{
+            let mut e=png::Encoder::new(&mut out,1024,512);e.set_color(png::ColorType::Rgb);
+            let mut w=e.write_header().unwrap();let pixels=(0..1024*512*3).map(|n|(n%251) as u8).collect::<Vec<_>>();
+            w.write_image_data(&pixels).unwrap();w.finish().unwrap();
+        }
+        std::fs::write(&p,&out).unwrap();
+        let decode=||held_png_thumbnail(File::open(&p).unwrap(),"synthetic.png");
+        let before=Instant::now();let a=decode().unwrap();assert_eq!(decode().unwrap(),a);let baseline=before.elapsed();
+        let key=synthetic_key(dir.path());let cache=Mutex::new(ThumbCache::default());cache.lock().unwrap().activate(&key.root,1);
+        let decodes=AtomicUsize::new(0);let decode_elapsed=Mutex::new(Duration::ZERO);
+        let (started_tx,started_rx)=mpsc::channel();let (release_tx,release_rx)=mpsc::channel();
+        std::thread::scope(|scope|{
+            let cache_ref=&cache;let leader_key=key.clone();let count=&decodes;let render=&decode;let elapsed=&decode_elapsed;
+            let leader=scope.spawn(move||cached_decode(cache_ref,leader_key,1,Instant::now()+Duration::from_secs(5),||false,||{
+                count.fetch_add(1,Ordering::SeqCst);started_tx.send(()).unwrap();release_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                let start=Instant::now();let result=render();*elapsed.lock().unwrap()=start.elapsed();result
+            }));
+            started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            let follower=scope.spawn(||cached_decode(&cache,key.clone(),1,Instant::now()+Duration::from_secs(5),||false,||{decodes.fetch_add(1,Ordering::SeqCst);decode()}));
+            wait_for_follower(&cache,&key,1);release_tx.send(()).unwrap();
+            assert_eq!(leader.join().unwrap().as_deref(),Some(a.as_str()));assert_eq!(follower.join().unwrap().as_deref(),Some(a.as_str()));
+        });
+        assert_eq!(decodes.load(Ordering::SeqCst),1);assert!(cache.lock().unwrap().flights.is_empty());
+        assert_eq!(cached_decode(&cache,key,1,Instant::now()+Duration::from_secs(1),||false,||panic!("cache hit decoded again")).as_deref(),Some(a.as_str()));
+        eprintln!("Synthetic 1024x512 PNG: baseline=2 decodes {:?}, single-flight=1 decode {:?} (synchronization excluded, output identical)",baseline,*decode_elapsed.lock().unwrap());
+    }
+    #[test]
+    fn failed_flight_retries_and_cancelled_follower_never_decodes(){
+        use std::sync::{atomic::{AtomicBool,Ordering},mpsc};
+        let key=synthetic_key(Path::new("X:/synthetic"));let cache=Mutex::new(ThumbCache::default());cache.lock().unwrap().activate(&key.root,1);
+        assert!(cached_decode(&cache,key.clone(),1,Instant::now()+Duration::from_secs(1),||false,||None).is_none());
+        let (started_tx,started_rx)=mpsc::channel();let (release_tx,release_rx)=mpsc::channel();let cancelled=AtomicBool::new(false);
+        std::thread::scope(|scope|{
+            let cache_ref=&cache;let leader_key=key.clone();
+            let leader=scope.spawn(move||cached_decode(cache_ref,leader_key,1,Instant::now()+Duration::from_secs(5),||false,||{started_tx.send(()).unwrap();release_rx.recv_timeout(Duration::from_secs(3)).unwrap();Some("retry-success".into())}));
+            started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            let follower=scope.spawn(||cached_decode(&cache,key.clone(),1,Instant::now()+Duration::from_secs(5),||cancelled.load(Ordering::Acquire),||panic!("cancelled follower decoded")));
+            wait_for_follower(&cache,&key,1);cancelled.store(true,Ordering::Release);
+            assert!(follower.join().unwrap().is_none());
+            assert!(cached_decode(&cache,key.clone(),1,Instant::now()+Duration::from_millis(30),||false,||panic!("deadline follower decoded")).is_none());
+            release_tx.send(()).unwrap();assert_eq!(leader.join().unwrap().as_deref(),Some("retry-success"));
+        });
+        assert_eq!(cached_decode(&cache,key,1,Instant::now()+Duration::from_secs(1),||false,||panic!("cache hit decoded again")).as_deref(),Some("retry-success"));
+    }
+    #[test]
+    fn stale_session_cannot_repopulate_cache_even_after_switch_back(){
+        use std::sync::mpsc;
+        let key=synthetic_key(Path::new("X:/synthetic"));let cache=Mutex::new(ThumbCache::default());cache.lock().unwrap().activate(&key.root,1);
+        let (started_tx,started_rx)=mpsc::channel();let (release_tx,release_rx)=mpsc::channel();
+        std::thread::scope(|scope|{
+            let cache_ref=&cache;let leader_key=key.clone();
+            let old=scope.spawn(move||cached_decode(cache_ref,leader_key,1,Instant::now()+Duration::from_secs(5),||false,||{started_tx.send(()).unwrap();release_rx.recv_timeout(Duration::from_secs(3)).unwrap();Some("old".into())}));
+            started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            {let mut c=cache.lock().unwrap();c.activate(Path::new("Y:/other"),2);c.activate(&key.root,3);}
+            assert_eq!(cached_decode(&cache,key.clone(),3,Instant::now()+Duration::from_secs(1),||false,||Some("new".into())).as_deref(),Some("new"));
+            release_tx.send(()).unwrap();assert!(old.join().unwrap().is_none());
+        });
+        assert_eq!(cache.lock().unwrap().get(&key).as_deref(),Some("new"));
+        let mut changed=key.clone();changed.version.as_mut().unwrap().changed+=1;assert!(cache.lock().unwrap().get(&changed).is_none());
+        changed.version=None;assert_eq!(cached_decode(&cache,changed.clone(),3,Instant::now()+Duration::from_secs(1),||false,||Some("uncached".into())).as_deref(),Some("uncached"));
+        assert!(cache.lock().unwrap().get(&changed).is_none());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn held_file_version_detects_rewrite_with_unchanged_size_and_mtime(){
+        use std::io::{Seek,SeekFrom,Write};
+        let dir=tempfile::tempdir().unwrap();let p=dir.path().join("version.png");
+        std::fs::write(&p,b"abc").unwrap();
+        let before=File::open(&p).unwrap();let mtime=before.metadata().unwrap().modified().unwrap();let old=file_version(&before).expect("local Windows change stamp");drop(before);
+        std::thread::sleep(Duration::from_millis(25));
+        let mut f=std::fs::OpenOptions::new().write(true).open(&p).unwrap();f.seek(SeekFrom::Start(0)).unwrap();f.write_all(b"xyz").unwrap();f.set_times(std::fs::FileTimes::new().set_modified(mtime)).unwrap();f.sync_all().unwrap();drop(f);
+        let after=File::open(&p).unwrap();
+        assert_eq!(after.metadata().unwrap().len(),3);assert_eq!(after.metadata().unwrap().modified().unwrap(),mtime);
+        let current=file_version(&after).unwrap();assert_eq!(old.identity,current.identity);assert_ne!(old.changed,current.changed);
+    }
     #[test]
     fn thumbnail_cache_bounded_and_exact() {
         let mut c=ThumbCache::default();
-        let key=|i:u32|ThumbKey{root:PathBuf::from("X:/synthetic"),rel:format!("imported/{i}.mov"),sha:format!("{i}"),size:256,modified:std::time::UNIX_EPOCH};
-        c.activate(&key(0).root);
+        let key=|i:u32|ThumbKey{root:PathBuf::from("X:/synthetic"),rel:format!("imported/{i}.mov"),sha:format!("{i}"),size:256,source_size:10,modified:std::time::UNIX_EPOCH,version:Some(FileVersion{identity:(1,i as u64),changed:1})};
+        c.activate(&key(0).root,1);
         c.put(key(0),"first".into());
         assert_eq!(c.get(&key(0)).as_deref(),Some("first"));
         let mut changed=key(0);changed.size=1600;
         assert!(c.get(&changed).is_none());
+        let mut changed=key(0);changed.source_size+=1;assert!(c.get(&changed).is_none());
+        let mut changed=key(0);changed.version.as_mut().unwrap().identity=(1,999);assert!(c.get(&changed).is_none());
         for i in 1..=THUMB_CACHE_ITEMS as u32{c.put(key(i),format!("thumb{i}"));}
         assert_eq!(c.items.len(),THUMB_CACHE_ITEMS);
         assert!(c.get(&key(0)).is_none());
         assert!(c.bytes<=THUMB_CACHE_BYTES);
-        c.activate(Path::new("Y:/other"));
+        c.activate(Path::new("Y:/other"),2);
         assert_eq!(c.bytes,0);assert!(c.items.is_empty());
         c.put(key(1),"stale".into());assert!(c.items.is_empty());
     }

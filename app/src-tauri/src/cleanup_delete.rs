@@ -14,11 +14,38 @@ use std::{collections::HashSet,sync::Mutex};
 use tauri::{AppHandle,Manager,WebviewWindow};
 
 const MAX_SELECTION:usize=128;
+/// Evidence of an intentional quarantine move or a confirmed permanent purge,
+/// not evidence of a currently saved original. Only exact journal resources
+/// are represented. Cache lives within a single archive writer lease.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) enum IntentionalRemoval { InTrash, Purged }
+#[derive(Default)]
+pub(crate) struct RemovalEvidence {
+    entries:Option<std::collections::HashMap<(String,u64,String),IntentionalRemoval>>,
+}
+impl RemovalEvidence {
+    pub(crate) fn classify(&mut self,root:&std::path::Path,rel:&str,size:u64,sha:&str)->Option<IntentionalRemoval>{
+        // Do not treat a present/corrupt/replaced file as deliberate removal.
+        #[cfg(windows)]{
+            if !windows_impl::missing_original(root,rel){return None}
+            let entries=self.entries.get_or_insert_with(||windows_impl::verified_removal_evidence(root));
+            entries.get(&(rel.to_owned(),size,sha.to_ascii_lowercase())).copied()
+        }
+        #[cfg(not(windows))]{let _=(root,rel,size,sha);None}
+    }
+}
 
+/// Exact positive removal evidence for cloud dedup under the already-held
+/// importer gate. Missing/unreadable evidence never proves a user wanted a
+/// deleted original restored. Never read arbitrary media, only managed journal.
+#[cfg(all(windows,feature="experimental-cloud-sync-app"))]
+pub(crate) fn known_removed_content(root:&std::path::Path,size:u64,sha:&str)->Result<bool,String>{
+    windows_impl::known_removed_content(root,size,sha)
+}
 #[derive(Serialize)]
 pub struct Failure { #[serde(flatten)] entry:CleanupRef, error:String }
 #[derive(Serialize)]
-pub struct Removed { removed:Vec<CleanupRef>, failed:Vec<Failure>, quarantine_path:String }
+pub struct Removed { removed:Vec<CleanupRef>, failed:Vec<Failure>, quarantine_path:String, remaining_results:Option<usize> }
 #[derive(Serialize)]
 pub struct TrashEntry { operation_id:String, rel_path:String, size:u64, file_count:usize, is_live:bool, purge_started:bool }
 #[derive(Serialize)]
@@ -99,6 +126,25 @@ pub async fn cleanup_trash_list(window:WebviewWindow,app:AppHandle,archive_path:
     }).await.map_err(|_|"Не удалось прочитать корзину".to_owned())? }
     #[cfg(not(windows))]
     { let _=(app,archive_path);Ok(vec![]) }
+}
+/// Exact operation IDs only; no archive media paths or quarantine URLs leave this command.
+#[tauri::command]
+pub async fn cleanup_trash_thumbnails(window:WebviewWindow,app:AppHandle,archive_path:String,operation_ids:Vec<String>)->Result<Vec<Option<String>>,String>{
+    if window.label()!="main"||operation_ids.is_empty()||operation_ids.len()>8||operation_ids.iter().collect::<HashSet<_>>().len()!=operation_ids.len(){return Err("Недопустимый пакет миниатюр корзины".into())}
+    #[cfg(windows)]{
+        let (root,session,stop)={
+            let state=app.state::<Mutex<AppState>>();let g=state.lock().map_err(|_|"Архив недоступен")?;
+            let a=g.archive.as_ref().filter(|a|a.root.to_string_lossy()==archive_path).ok_or("Архив изменился")?;
+            (a.root.clone(),a.browse.session,a.browse.cancel_flag())
+        };
+        let worker_app=app.clone();
+        let task=tauri::async_runtime::spawn_blocking(move||windows_impl::trash_thumbnails(&worker_app,&root,&operation_ids,stop));
+        let result=tokio::time::timeout(std::time::Duration::from_secs(30),task).await.map_err(|_|"Миниатюры корзины заняты")?.map_err(|_|"Миниатюры корзины недоступны")?;
+        let state=app.state::<Mutex<AppState>>();let g=state.lock().map_err(|_|"Архив недоступен")?;
+        if g.archive.as_ref().is_none_or(|a|a.root.to_string_lossy()!=archive_path||a.browse.session!=session){return Err("Архив изменился".into())}
+        Ok(result)
+    }
+    #[cfg(not(windows))]{let _=(app,archive_path);Ok(vec![None;operation_ids.len()])}
 }
 #[tauri::command]
 pub async fn cleanup_restore(window:WebviewWindow,app:AppHandle,archive_path:String,operation_ids:Vec<String>,confirm:bool)->Result<Restored,String>{
@@ -243,6 +289,77 @@ mod windows_impl {
         let mut out=intents(&a.root)?.into_iter().filter(|i|!is_absent(&a.root.join(TRASH).join(&i.operation_id).join(&i.payload))).map(|i|TrashEntry{purge_started:purge::marked(&a.root.join(TRASH).join(&i.operation_id)),operation_id:i.operation_id,rel_path:i.rel_path,size:i.size,file_count:1,is_live:false}).collect::<Vec<_>>();
         out.extend(manual::trash_entries(&a.root)?);Ok(out)
     }
+    /// Resolve only a valid operation journal to a checked exact payload.
+    /// No path is accepted from the renderer. Reparse and hardlink checks,
+    /// share protections, identity and size hold for the lifetime of decode.
+    fn trash_preview_payload(op:&Path,id:&str)->Option<(PathBuf,File,String)>{
+        if purge::marked(op){return None}
+        let mut parts=if manual::group_id(id){manual::purge_parts(op,id).ok()?}else{
+            let i=read_intent(op,id).ok()?;
+            vec![purge::Payload{name:i.payload,rel:i.rel_path,size:i.size,sha:i.sha256,identity:(i.volume,i.file_index)}]
+        };
+        parts.sort_by_key(|p|crate::state::is_video(Path::new(&p.rel)));
+        for p in parts{
+            let path=op.join(&p.name);
+            let Ok(f)=checked_handle(&path,false)else{continue};
+            let Ok(m)=f.metadata()else{continue};
+            if m.file_attributes()&(0x2|0x4|0x400)!=0||m.len()!=p.size||cleanup_file_identity(&f)!=Some(p.identity){continue}
+            return Some((path,f,p.rel))
+        }
+        None
+    }
+    pub(super) fn trash_thumbnails(app:&AppHandle,root:&Path,ids:&[String],stop:std::sync::Arc<std::sync::atomic::AtomicBool>)->Vec<Option<String>>{
+        let Ok(Some((trash,_root,_trash)))=hold_trash(root,false)else{return vec![None;ids.len()]};
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(25);
+        ids.iter().map(|id|{
+            if stop.load(Ordering::Acquire)||std::time::Instant::now()>=deadline||!(valid_id(id)||manual::group_id(id)){return None}
+            let op=trash.join(id);let _op=ordinary_dir(&op).ok()?;
+            let (path,file,rel)=trash_preview_payload(&op,id)?;
+            crate::archive_preview::trash_grid_preview(app,&path,&file,&rel,stop.clone(),deadline)
+        }).collect()
+    }
+    pub(super) fn missing_original(root:&Path,rel:&str)->bool{
+        if !crate::folder_browse::within_archive_scope(root,rel){return false}
+        // Hold exact ordinary parents; a wrong-size replacement or an
+        // inaccessible/reparse path is not proof of intentional deletion.
+        parent_handles(root,rel).is_ok_and(|(dir,_holds,name)|is_absent(&dir.join(name)))
+    }
+    #[cfg(feature="experimental-cloud-sync-app")]
+    pub(super) fn known_removed_content(root:&Path,size:u64,sha:&str)->Result<bool,String>{
+        if size==0||sha.len()!=64||!sha.bytes().all(|b|b.is_ascii_hexdigit()){return Err("Invalid media receipt".into())}
+        if is_absent(&root.join(TRASH)){return Ok(false)}
+        let Some((trash,_root,_trash))=hold_trash(root,false)? else{return Ok(false)};
+        let entries=fs::read_dir(&trash).map_err(io_error)?;
+        for (index,entry) in entries.enumerate(){
+            if index>=MAX_INTENTS{return Err("Trash receipt limit".into())}
+            let entry=entry.map_err(io_error)?;
+            let id=entry.file_name().to_str().map(str::to_owned).ok_or("Invalid trash receipt")?;
+            if !valid_id(&id)&&!manual::group_id(&id){continue}
+            let op=trash.join(&id);let _op=ordinary_dir(&op)?;
+            let parts=purge::removal_evidence(&op,&id).ok_or("Invalid trash receipt")?;
+            if parts.iter().any(|(part,_)|part.size==size&&part.sha.eq_ignore_ascii_case(sha)){return Ok(true)}
+        }
+        Ok(false)
+    }
+    pub(super) fn verified_removal_evidence(root:&Path)->HashMap<(String,u64,String),IntentionalRemoval>{
+        let mut out=HashMap::new();
+        let Ok(Some((trash,_root,_trash)))=hold_trash(root,false)else{return out};
+        let Ok(entries)=fs::read_dir(&trash)else{return out};
+        for (index,entry) in entries.enumerate(){
+            if index>=MAX_INTENTS{return HashMap::new()}
+            let Ok(entry)=entry else{continue};let Some(id)=entry.file_name().to_str().map(str::to_owned)else{continue};
+            if !valid_id(&id)&&!manual::group_id(&id){continue}
+            let op=trash.join(&id);let Ok(_op)=ordinary_dir(&op)else{continue};
+            let Some(parts)=purge::removal_evidence(&op,&id)else{continue};
+            for (part,kind) in parts{
+                let key=(part.rel,part.size,part.sha.to_ascii_lowercase());
+                // Prefer actual extant payload over an earlier purge of an
+                // identical restored and later removed resource.
+                out.entry(key).and_modify(|old|{if kind==IntentionalRemoval::InTrash{*old=kind}}).or_insert(kind);
+            }
+        }
+        out
+    }
     pub(super) fn missing_assets(a:&Archive)->Result<HashSet<i64>,String>{
         let intents=intents(&a.root)?;
         if intents.is_empty(){return Ok(HashSet::new())}
@@ -323,6 +440,18 @@ mod windows_impl {
         // No fallible post-rename step can misreport a completed move.
         Ok(())
     }
+    // Hold every retained original through all moves; its identity and
+    // complete content are reverified, not inferred from an old scan or cache.
+    fn verify_retained(a:&Archive,p:&CleanupProof)->Result<Vec<File>,String>{
+        let invalid=||"Оставляемая копия недоступна или изменилась. Повторите анализ.".to_owned();
+        let grant=crate::archive_preview::authorize_media(a,p.asset_id,&p.rel_path,p.browse_session).ok_or_else(invalid)?;
+        let (_,mut holds)=grant.open(&a.root).ok_or_else(invalid)?;
+        let file=holds.last_mut().ok_or_else(invalid)?;let meta=file.metadata().map_err(|_|invalid())?;
+        if p.file_identity.is_none()||cleanup_file_identity(file)!=p.file_identity||meta.len()!=p.size||meta.modified().ok()!=Some(p.modified)||p.size==0||p.size>MAX_BYTES{return Err(invalid())}
+        let (size,sha)=hash(file).map_err(|_|invalid())?;
+        if size!=p.size||p.expected_sha.as_ref()!=Some(&sha)||file.metadata().ok().and_then(|m|m.modified().ok())!=Some(p.modified){return Err(invalid())}
+        Ok(holds)
+    }
     fn proof_ref(p:&CleanupProof)->CleanupRef{CleanupRef{asset_id:p.asset_id,rel_path:p.rel_path.clone(),browse_session:p.browse_session}}
     pub(super) fn remove(app:&AppHandle,archive_path:&str,token:u64,entries:&[CleanupRef])->Result<Removed,String>{
         let state=app.state::<Mutex<AppState>>();let mut guard=state.lock().map_err(|_|"Архив недоступен")?;
@@ -332,22 +461,31 @@ mod windows_impl {
         queue_idle(a,&worker)?;
         if !a.browse.status().done{return Err("Дождитесь окончания сканирования папки.".into())}
         let cleanup=app.state::<CleanupState>();
-        let proofs=deletion_candidates(&cleanup,a,token,entries)?;
+        let plan=deletion_candidates(&cleanup,a,token,entries)?;
+        let proofs=plan.selected;
         if proofs.iter().try_fold(0u64,|n,p|n.checked_add(p.size)).is_none_or(|s|s>MAX_BATCH_BYTES){
             return Err("Выберите меньшую группу фотографий (до 512 МБ).".into())
         }
+        let _retained=plan.retained.iter().map(|p|verify_retained(a,p)).collect::<Result<Vec<_>,_>>()?;
         let rows=a.catalog.library().map_err(|e|e.to_string())?;
         let live_shas=a.catalog.live_links().map_err(|e|e.to_string())?.into_iter().map(|l|l.sha256).collect();
         let live_ids=a.catalog.live_protected_assets().map_err(|e|e.to_string())?;
         let (trash,_root,_trash)=hold_trash(&a.root,true)?.ok_or("Корзина недоступна")?;
-        let mut result=Removed{removed:vec![],failed:vec![],quarantine_path:trash.to_string_lossy().into_owned()};
+        let mut result=Removed{removed:vec![],failed:vec![],quarantine_path:trash.to_string_lossy().into_owned(),remaining_results:None};
         for p in &proofs{
             match move_one(a,p,&rows,&live_shas,&live_ids,&trash){
                 Ok(())=>result.removed.push(proof_ref(p)),
                 Err(error)=>result.failed.push(Failure{entry:proof_ref(p),error}),
             }
         }
-        if !result.removed.is_empty(){a.browse=crate::folder_browse::FolderBrowse::start_prioritized(a.root.clone(),a.catalog.latest_browse_paths(256).unwrap_or_default())}
+        let paths=result.removed.iter().map(|r|r.rel_path.clone()).collect::<HashSet<_>>();
+        if paths.is_empty()||a.browse.forget_moved_paths(&paths){
+            result.remaining_results=crate::cleanup::forget_moved_candidates(&cleanup,a,token,&result.removed);
+        }else{
+            // Rare poisoned/obsolete browse state: fail closed rather than
+            // continue with unrevoked grants. A new explicit analysis required.
+            a.browse=crate::folder_browse::FolderBrowse::start_prioritized(a.root.clone(),a.catalog.latest_browse_paths(256).unwrap_or_default());
+        }
         Ok(result)
     }
     fn restore_one(root:&Path,trash:&Path,id:&str)->Result<(),String>{
@@ -399,6 +537,20 @@ mod windows_impl {
             drop(f);(dir,a,proof)
         }
         #[test]
+        fn keeper_is_held_and_fresh_hash_detects_rewrite_even_same_size_and_mtime(){
+            use std::io::{Seek,SeekFrom};
+            let (_d,a,p)=fixture();let original=a.root.join(&p.rel_path);
+            for _ in 0..100 {if a.browse.status().done{break}std::thread::sleep(std::time::Duration::from_millis(20));}
+            let held=verify_retained(&a,&p).unwrap();
+            assert!(OpenOptions::new().write(true).open(&original).is_err());
+            assert!(fs::remove_file(&original).is_err());drop(held);
+            let mut f=OpenOptions::new().write(true).open(&original).unwrap();f.seek(SeekFrom::Start(0)).unwrap();
+            f.write_all(&vec![b'x';p.size as usize]).unwrap();f.set_times(std::fs::FileTimes::new().set_modified(p.modified)).unwrap();f.sync_all().unwrap();drop(f);
+            assert_eq!(fs::metadata(&original).unwrap().modified().unwrap(),p.modified);
+            assert!(verify_retained(&a,&p).is_err());
+            assert_eq!(fs::read(&original).unwrap(),vec![b'x';p.size as usize]);assert!(!a.root.join(TRASH).exists());
+        }
+        #[test]
         fn managed_still_quarantine_preserves_metadata_and_exact_bytes_then_restores(){
             let (_d,a,p)=fixture();let original=a.root.join(&p.rel_path);let bytes=fs::read(&original).unwrap();
             let album=a.catalog.create_album("Synthetic").unwrap();a.catalog.add_album_assets(album,&[p.asset_id]).unwrap();
@@ -411,8 +563,21 @@ mod windows_impl {
             assert_eq!(a.catalog.album_items(album).unwrap().len(),1);
             let items=list(&a).unwrap();assert_eq!(items.len(),1);assert!(missing_assets(&a).unwrap().contains(&p.asset_id));assert_eq!(a.catalog.albums_excluding(&missing_assets(&a).unwrap()).unwrap()[0].visible_members,0);
             let id=&items[0].operation_id;let backup=trash.join(id).join("synthetic.jpg");
+            let mut evidence=RemovalEvidence::default();
+            assert_eq!(evidence.classify(&a.root,&p.rel_path,p.size,p.expected_sha.as_deref().unwrap()),Some(IntentionalRemoval::InTrash));
+            assert_eq!(evidence.classify(&a.root,&p.rel_path,p.size+1,p.expected_sha.as_deref().unwrap()),None);
+            assert_eq!(evidence.classify(&a.root,&p.rel_path,p.size,&"0".repeat(64)),None);
             assert_eq!(fs::read(&backup).unwrap(),bytes);
-            fs::write(&original,b"new collision").unwrap();assert!(restore_one(&a.root,&trash,id).is_err());
+            let op=trash.join(id);
+            let (preview_path,held,preview_rel)=trash_preview_payload(&op,id).unwrap();
+            assert_eq!(preview_path,backup);assert_eq!(preview_rel,p.rel_path);
+            assert!(OpenOptions::new().write(true).open(&backup).is_err());drop(held);
+            let alias=op.join("synthetic-hardlink.jpg");fs::hard_link(&backup,&alias).unwrap();
+            assert!(trash_preview_payload(&op,id).is_none());fs::remove_file(alias).unwrap();
+            assert!(trash_preview_payload(&op,"op-unrelated-123456789").is_none());
+            fs::write(&original,b"new collision").unwrap();
+            assert_eq!(evidence.classify(&a.root,&p.rel_path,p.size,p.expected_sha.as_deref().unwrap()),None);
+            assert!(restore_one(&a.root,&trash,id).is_err());
             assert_eq!(fs::read(&original).unwrap(),b"new collision");assert_eq!(fs::read(&backup).unwrap(),bytes);
             fs::remove_file(&original).unwrap(); // only freshly created collision fixture
             restore_one(&a.root,&trash,id).unwrap();assert_eq!(fs::read(&original).unwrap(),bytes);

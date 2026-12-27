@@ -64,7 +64,7 @@ mod tests{
         let asset=cat.upsert_asset(dev,"synthetic-photo","photo",None,None,true,false,false).unwrap();
         let sha="a".repeat(64);cat.record_resource(asset,ResourceKind::Original,"imported/synthetic.jpg",42,&sha).unwrap();
         let album=cat.create_album("Local album").unwrap();cat.add_album_assets(album,&[asset]).unwrap();
-        cat.db.execute_batch("DROP TABLE apple_album_folders; DROP TABLE apple_album_hierarchy; DROP TABLE apple_media_subtypes; DROP TABLE apple_locations; PRAGMA user_version=4;").unwrap();drop(cat);
+        cat.db.execute_batch("DROP TABLE cloud_capture_dates;DROP TABLE apple_person_face_crops;DROP TABLE embedded_capture_dates;DROP TABLE apple_album_source_fields; DROP TABLE apple_person_key_photos; DROP TABLE apple_album_folders; DROP TABLE apple_album_hierarchy; DROP TABLE apple_media_subtypes; DROP TABLE apple_locations; PRAGMA user_version=4;").unwrap();drop(cat);
         let cat=Catalog::open(&path).unwrap();assert_eq!(cat.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),SCHEMA_VERSION);
         assert_eq!(cat.album_items(album).unwrap()[0].asset_id,asset);assert!(cat.library().unwrap()[0].favorite);
         assert!(!cat.link_apple_location("phone-1",&sha,43,0.0,0.0).unwrap());

@@ -11,6 +11,10 @@ pub struct LanInterface {
     network_id: String,
 }
 impl LanInterface {
+    #[cfg(test)]
+    pub(crate) fn test_fixture(adapter:&str,network:&str,n:u8)->Self{
+        Self{ip:Ipv4Addr::new(192,168,1,n),prefix:24,label:"fixture".into(),kind:"Ethernet",index:n.into(),adapter_id:adapter.into(),network_id:network.into()}
+    }
     /// Native-only stable components for a local hash of the approved network.
     /// Do not serialize these identifiers to the webview or logs.
     pub fn network_identity(&self)->(&str,&str){(&self.adapter_id,&self.network_id)}
@@ -117,8 +121,9 @@ pub fn select_interface(ip: Ipv4Addr) -> Result<LanInterface, String> {
 #[derive(serde::Serialize)]
 pub struct LanInterfaceDto { ip:String, label:String, kind:String }
 #[tauri::command]
-pub async fn apple_auto_interfaces()->Result<Vec<LanInterfaceDto>,String>{
-    tauri::async_runtime::spawn_blocking(||local_interfaces().map(|rows|rows.into_iter().map(|v|LanInterfaceDto{ip:v.ip.to_string(),label:v.label,kind:v.kind.into()}).collect()))
+pub async fn apple_auto_interfaces(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<Vec<LanInterfaceDto>,String>{
+    if window.label()!="main"{return Err("Недоступно в этом окне".into())}
+    tauri::async_runtime::spawn_blocking(move||crate::apple_auto::enrollment_interfaces(&app).map(|rows|rows.into_iter().map(|v|LanInterfaceDto{ip:v.ip.to_string(),label:v.label,kind:v.kind.into()}).collect()))
         .await.map_err(|_|"Сетевые адаптеры недоступны".to_string())?
 }
 #[cfg(test)]

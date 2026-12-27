@@ -34,6 +34,9 @@ try{
  await call('Runtime.enable');await call('Page.enable');
  await call('Page.navigate',{url:'http://127.0.0.1:'+server.address().port+'/'});
  await wait("document.querySelector('.archive-gallery') && document.querySelector('.photo-open')");
+ await wait("window.__mock.thumbnailBlockActive&&[...document.querySelectorAll('.archive-gallery .photo-open')].some(x=>x.title==='SYNTH_LIVE.JPG'&&x.querySelector('img'))");
+ assert(await ev("![...document.querySelectorAll('.archive-gallery .photo-open')].some(x=>x.title==='SYNTH_VIDEO.MOV'&&x.querySelector('img'))"));
+ await ev("window.__releaseVideo()");console.log("PASS quick JPEG previews render while complex video lane is blocked");
  await wait("[...document.querySelectorAll('.archive-gallery .photo-open')].some(x=>x.title==='SYNTH_VIDEO.MOV'&&x.querySelector('img'))");
  const recovered=await ev("window.__mock.thumbnailAttempts['imported/SYNTH_VIDEO.MOV']");
  assert(recovered>=2&&recovered<=3);console.log('PREVIEW_RETRY',recovered,'video attempts after busy/null, thumbnail rendered');
@@ -41,17 +44,39 @@ try{
  const library=await ev("(()=>{const h=document.querySelector('.archive-head').getBoundingClientRect(),f=document.querySelector('.filters').getBoundingClientRect(),t=document.querySelector('.archive-title').getBoundingClientRect();return {height:h.height,right:f.x>t.right,global:!!document.querySelector('.toolbar')}})()");
  assert(library.height<=45&&library.right&&!library.global);console.log('LIBRARY',JSON.stringify(library));
  const rawTile="document.querySelector('.photo-open[title=\"SYNTH_RAW.DNG\"]').parentElement";
- assert(await ev("(()=>{const t="+rawTile+",b=t.querySelector('.local-fav');return t.querySelectorAll('.local-fav,.tile-heart').length===1&&b.getAttribute('aria-pressed')==='true'&&getComputedStyle(b).backgroundColor==='rgba(0, 0, 0, 0)'&&getComputedStyle(b.querySelector('path')).fill==='rgb(217, 107, 125)'&&b.getBoundingClientRect().right>t.getBoundingClientRect().right-10&&b.querySelector('svg').getBoundingClientRect().width===20})()"));
+ assert(await ev("(()=>{const t="+rawTile+",b=t.querySelector('.local-fav');return t.querySelectorAll('.local-fav,.tile-heart').length===1&&b.getAttribute('aria-pressed')==='true'&&getComputedStyle(b).backgroundColor==='rgba(0, 0, 0, 0)'&&getComputedStyle(b.querySelector('path')).fill==='rgb(217, 107, 125)'&&Math.abs(b.getBoundingClientRect().left-t.getBoundingClientRect().left-6)<1&&b.querySelector('svg').getBoundingClientRect().width===20})()"));
  await ev(rawTile+".querySelector('.local-fav').click()");
  await wait(rawTile+".querySelector('.local-fav').getAttribute('aria-pressed')==='false'");
  await ev(rawTile+".querySelector('.local-fav').click()");
  await wait(rawTile+".querySelector('.local-fav').getAttribute('aria-pressed')==='true'");
- console.log('PASS single red SVG favorite in upper-right, toggles both ways');
+ console.log('PASS single red SVG favorite in upper-left, toggles both ways');
+ async function verifySelection(scope){
+   await ev("document.querySelector("+JSON.stringify("[aria-label=\"Выбрать фото и видео\"]")+")?.click()");
+   await wait("document.querySelector("+JSON.stringify(scope+" .photo-check")+")");
+   const tile="(document.querySelector("+JSON.stringify(scope+" .photo-tile:has(.tile-heart)")+")||document.querySelector("+JSON.stringify(scope+" .photo-tile:has(.photo-check)") + "))";
+   const geometry="(()=>{const t="+tile+",c=t.querySelector('.photo-check'),h=t.querySelector('.tile-heart'),a=t.getBoundingClientRect(),b=c.getBoundingClientRect(),r=h?.getBoundingClientRect();return {w:b.width,h:b.height,top:b.top-a.top,right:a.right-b.right,radius:getComputedStyle(c).borderRadius,heart:r?{left:r.left-a.left,top:r.top-a.top}:null,x:b.x+b.width/2,y:b.y+b.height/2}})()";
+   const g=await ev(geometry);
+   assert(Math.abs(g.w-24)<1&&Math.abs(g.h-24)<1&&Math.abs(g.top-6)<1&&Math.abs(g.right-6)<1&&g.radius==='50%',JSON.stringify(g));
+   if(g.heart)assert(Math.abs(g.heart.left-6)<1&&Math.abs(g.heart.top-6)<1);
+   await call('Input.dispatchMouseEvent',{type:'mouseMoved',x:g.x,y:g.y});
+   const hover=await ev(geometry);
+   assert.deepEqual(hover,g);
+   await ev(tile+".querySelector('.photo-check').click()");
+   await wait(tile+".querySelector('.photo-check').getAttribute('aria-pressed')==='true'");
+   assert.deepEqual(await ev(geometry),g);
+   await ev("document.querySelector("+JSON.stringify("[aria-label=\"Снять выбор\"]")+")?.click()");
+   await wait("!document.querySelector("+JSON.stringify(scope+" .photo-check")+")");
+   console.log('PASS stable left heart/right 24px round selection in '+scope);
+ }
+ await verifySelection('.archive-gallery');
  const tileNames=()=>ev("[...document.querySelectorAll('.archive-gallery .photo-open')].map(x=>x.title).sort()");
  assert.deepEqual(await tileNames(),['SYNTH_LIVE.JPG','SYNTH_OLD.JPG','SYNTH_RAW.DNG','SYNTH_VIDEO.MOV']);
+ assert.equal(await ev("document.querySelector('.archive-count').innerText"),'4');
  for(const [label,expected] of [['Видео',['SYNTH_VIDEO.MOV']],['Live',['SYNTH_LIVE.JPG']],['Фото',['SYNTH_LIVE.JPG','SYNTH_OLD.JPG','SYNTH_RAW.DNG']]]){
    await ev("[...document.querySelectorAll('.archive-head .filters button')].find(x=>x.innerText==="+JSON.stringify(label)+").click()");
    await wait("JSON.stringify([...document.querySelectorAll('.archive-gallery .photo-open')].map(x=>x.title).sort())==="+JSON.stringify(JSON.stringify(expected)));
+   assert.equal(await ev("document.querySelector('.archive-count').innerText"),expected.length+' / 4');
+   assert.match(await ev("document.querySelector('.archive-count').getAttribute('aria-label')"),new RegExp(expected.length+' из 4'));
  }
  await ev("[...document.querySelectorAll('.archive-head .filters button')].find(x=>x.innerText==='Все').click()");
  await wait("document.querySelectorAll('.archive-gallery .photo-open').length===4");
@@ -123,6 +148,7 @@ try{
  await wait("document.querySelector('.archive-head .filters button[aria-pressed=true]').innerText==='Видео'");
  await ev("[...document.querySelectorAll('.archive-head .filters button')].find(x=>x.innerText==='Все').click()");
  await wait("document.querySelector('.archive-gallery .photo-open')");
+ await verifySelection('.archive-gallery');
  const favoritesScreenshot=await screenshot('compact-favorites');
  await ev("document.querySelector('.sidebar-bottom .sidebar-settings[aria-label=Настройки]').click()");
  await wait("document.querySelector('.storage-settings')");
@@ -140,6 +166,7 @@ try{
  assert(await ev("document.querySelectorAll('.year-months .date-card').length===1"));
  await ev("document.querySelector('.year-months .date-card').click()");
  await wait("document.querySelector('.collection-feed .photo-open')");
+ await verifySelection('.collection-feed');
  await ev("document.querySelector('.back-link').click()");
  await wait("document.querySelectorAll('.collection-card').length===6");
  assert(await ev("[...document.querySelectorAll('.collection-card')].some(x=>x.innerText.includes('Недавние'))&&[...document.querySelectorAll('.collection-card')].some(x=>x.innerText.includes('RAW'))"));
@@ -147,13 +174,46 @@ try{
  const collectionsScreenshot=await screenshot('compact-collections');
  await wait("[...document.querySelectorAll('.source-group-heading')].some(x=>x.innerText.includes('Люди'))&&document.querySelector('[aria-label^=\"Фото с координатами iPhone\"]')");
  assert(await ev("!document.querySelector('.source-group-heading')?.innerText.includes('Воспоминания')&&!document.body.innerText.includes('Пустая подборка')"));
- assert(await ev("document.querySelector('.people-review')&&!document.querySelector('.people-review').open&&!document.querySelector('.people-review .album-card')&&!document.querySelector('.source-group [aria-label^=\"Группа без имени\"]')"));
- await ev("document.querySelector('.people-review summary').click()");await wait("document.querySelector('.people-review .album-card')");
- assert(await ev("document.querySelector('.people-review .album-card').innerText.includes('Группа без имени')"));await ev("document.querySelector('.people-review summary').click()");
- await ev("[...document.querySelectorAll('.source-group .album-card')].find(x=>x.innerText.includes('Синтетический человек')).click()");
+ assert(await ev("!document.querySelector('.people-review')&&!document.body.innerText.includes('Группа без имени')&&document.querySelector('.people-partial').innerText.includes('неполный')"));
+ console.log('PASS unverified stored face groups are not People cards; partial transfer is explicit');
+ await wait("document.querySelectorAll('.person-card img').length===12");
+ await ev("Promise.all([...document.querySelectorAll('.person-card img')].map(img=>{img.loading='eager';return img.decode()}))");
+ console.log('FACE_QA',await ev("JSON.stringify({cards:document.querySelectorAll('.person-card').length,images:[...document.querySelectorAll('.person-card img')].map(x=>[x.src===window.__mock.faceCropData,x.naturalWidth]),placeholders:document.querySelectorAll('.person-card svg').length,names:[...document.querySelectorAll('.person-card')].filter(x=>x.querySelector('strong')).length,batches:window.__mock.faceCropBatches.map(b=>b.length),radius:getComputedStyle(document.querySelector('.person-art')).borderRadius})"));
+ assert(await ev("document.querySelectorAll('.person-card').length===14&&[...document.querySelectorAll('.person-card img:not(.person-key-photo)')].length===11&&[...document.querySelectorAll('.person-card img:not(.person-key-photo)')].every(x=>x.src===window.__mock.faceCropData&&x.naturalWidth===64)&&document.querySelectorAll('.person-card img.person-key-photo').length===1&&document.querySelector('.person-card img.person-key-photo').src===window.__mock.keyThumb&&document.querySelector('.person-card img.person-key-photo').naturalWidth===32&&getComputedStyle(document.querySelector('.person-card img.person-key-photo')).objectFit==='contain'&&document.querySelector('.person-card img.person-key-photo').closest('button').title.includes('лицо не выделено')&&document.querySelectorAll('.person-card svg').length===2&&[...document.querySelectorAll('.person-card')].every(x=>!x.querySelector('strong'))&&window.__mock.faceCropBatches.every(b=>b.length<=8)&&getComputedStyle(document.querySelector('.person-art')).borderRadius==='50%'"));
+ console.log('PASS 11 exact Apple face crops plus one exact un-cropped key photo, missing/hidden key neutral');
+ // A synthetically corrupted new crop must degrade to that album's exact
+ // Apple key photo, not a black image. Restoring the revision prefers crop.
+ await ev("window.__mock.badFaceCrop=true;document.querySelector('[aria-label=\"Обновить коллекции\"]').click()");
+ await wait("document.querySelectorAll('.person-card img.person-key-photo').length===2");
+ assert(await ev("[...document.querySelectorAll('.person-card img.person-key-photo')].every(x=>x.src===window.__mock.keyThumb)"));
+ await ev("window.__mock.badFaceCrop=false;document.querySelector('[aria-label=\"Обновить коллекции\"]').click()");
+ await wait("document.querySelectorAll('.person-card img.person-key-photo').length===1&&document.querySelectorAll('.person-card img:not(.person-key-photo)').length===11");
+ console.log('PASS corrupt exact crop falls back to Apple key photo, clean revision restores exact crop');
+ await ev("window.__mock.addPersonHeic();document.querySelector('.person-card').click()");
  await wait("document.querySelector('.collection-feed .photo-open')");
  assert(await ev("!document.querySelector('[aria-label=\"Удалить альбом\"]')&&!document.querySelector('[aria-label=\"Добавить снимки\"]')"));
- await ev("document.querySelector('.back-link').click()");
+ await wait("window.__mock.heicDetailAttempts>=3&&!document.querySelector('.photo-open[title=\"SYNTH_PERSON.HEIC\"] img')",140);
+ assert(await ev("window.__mock.heicDetailAttempts===3"));
+ assert(await ev("window.__mock.heicReady=true;window.__mock.emitDecoder('ready')"));
+ await wait("document.querySelector('.collection-feed .photo-open[title=\"SYNTH_PERSON.HEIC\"] img')");
+ assert(await ev("window.__mock.heicDetailAttempts>=4"));
+ console.log('PASS failed People HEIC retries when decoder becomes ready, without leaving collection');
+ // Same asset ID with a different verified resource and an old in-flight
+ // response: refresh the collection, then reject the stale reply.
+ await ev("document.querySelector('.back-link').click();window.__mock.renamePersonHeic('SYNTH_PENDING.HEIC')");
+ await wait("document.querySelectorAll('.person-card').length===14");
+ await ev("document.querySelector('.person-card').click()");
+ await wait("window.__mock.personThumbPending&&document.querySelector('.photo-open[title=\"SYNTH_PENDING.HEIC\"]')");
+ await ev("document.querySelector('.back-link').click();window.__mock.renamePersonHeic('SYNTH_NEW.HEIC')");
+ await wait("document.querySelectorAll('.person-card').length===14");
+ await ev("document.querySelector('.person-card').click()");
+ await wait("document.querySelector('.collection-feed .photo-open[title=\"SYNTH_NEW.HEIC\"]')");
+ assert(await ev("!document.querySelector('.photo-open[title=\"SYNTH_NEW.HEIC\"] img')"));
+ await ev("window.__mock.releasePersonThumb()");
+ await wait("document.querySelector('.collection-feed .photo-open[title=\"SYNTH_NEW.HEIC\"] img')?.src===window.__mock.newPersonThumb");
+ assert(await ev("document.querySelector('.photo-open[title=\"SYNTH_NEW.HEIC\"] img').src!==window.__mock.pendingPersonThumb"));
+ console.log('PASS old in-flight People thumbnail discarded after rescan/resource change');
+ await ev("window.__mock.removePersonHeic();document.querySelector('.back-link').click()");
  await wait("document.querySelector('[aria-label^=\"Фото с координатами iPhone\"]')");
  await ev("document.querySelector('[aria-label^=\"Фото с координатами iPhone\"]').click()");
  await wait("document.querySelector('.collection-feed .photo-open')");
@@ -196,9 +256,12 @@ try{
  await ev("window.__mock.hideRaw=false;document.querySelector('[aria-label=\"Обновить коллекции\"]').click()");
  await wait("document.querySelectorAll('.collection-card').length===6&&Array.from(document.querySelectorAll('.collection-card')).some(x=>x.innerText==='RAW')");
  await wait("document.querySelector('.album-art img') && [...document.querySelectorAll('.collection-card')].every(x=>x.querySelector('.pin-art img'))");
- await ev("window.__mock.thumbnailVideoFail=1;window.__mock.thumbnailVideoNull=1;window.__mock.thumbnailAttempts={}");
+ await ev("window.__mock.thumbnailVideoFail=1;window.__mock.thumbnailVideoNull=1;window.__mock.thumbnailAttempts={};window.__mock.thumbnailBlockVideo=true");
  await ev("[...document.querySelectorAll('.collection-card')].find(x=>x.innerText.includes('Недавние')).click()");
  await wait("document.querySelector('.collection-feed .photo-open')");
+ await wait("window.__mock.thumbnailBlockActive&&[...document.querySelectorAll('.collection-feed .photo-open')].some(x=>x.title==='SYNTH_LIVE.JPG'&&x.querySelector('img'))");
+ assert(await ev("![...document.querySelectorAll('.collection-feed .photo-open')].some(x=>x.title==='SYNTH_VIDEO.MOV'&&x.querySelector('img'))"));
+ await ev("window.__releaseVideo()");console.log("PASS collection quick JPEG not blocked by complex video");
  await wait("[...document.querySelectorAll('.collection-feed .photo-open')].some(x=>x.title==='SYNTH_VIDEO.MOV'&&x.querySelector('img'))");
  const collectionRecovered=await ev("window.__mock.thumbnailAttempts['imported/SYNTH_VIDEO.MOV']");
  assert(collectionRecovered>=2&&collectionRecovered<=3);console.log('COLLECTION_PREVIEW_RETRY',collectionRecovered,'video attempts');

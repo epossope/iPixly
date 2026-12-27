@@ -218,6 +218,8 @@ pub fn update_install_readiness(app:AppHandle,window:WebviewWindow)->Result<Upda
     if BUSY.load(Ordering::Acquire){return Ok(blocked("Выполняется проверка или скачивание обновления"))}
     let result=(||->Result<()>{
         helper::readiness()?;
+        #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app"))]
+        if app.state::<crate::cloud_sync_runtime::CloudSyncRuntime>().busy(){return Err("Дождитесь завершения синхронизации iCloud".into())}
         if app.state::<crate::apple_auto::AutoState>().busy(){return Err("Дождитесь завершения автоимпорта iPhone".into())}
         let slot=READY.try_lock().map_err(|_|"Состояние загрузки занято")?;
         let ready=slot.as_ref().ok_or("Сначала скачайте проверенное обновление")?;
@@ -245,6 +247,10 @@ pub async fn install_update(app:AppHandle,window:WebviewWindow)->Result<()>{
     tauri::async_runtime::spawn_blocking(move||{let _busy=_busy;install_verified(&app)}).await.map_err(|_|"Установка обновления прервана")?
 }
 fn install_verified(app:&AppHandle)->Result<()>{
+    #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app"))]
+    let cloud=app.state::<crate::cloud_sync_runtime::CloudSyncRuntime>();
+    #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app"))]
+    let _cloud_inhibit=cloud.inhibit(false)?;
     let auto=app.state::<crate::apple_auto::AutoState>();let _auto=auto.inhibit_if_idle()?;
     let state=app.state::<Mutex<AppState>>();
     let (_registered_parent,_registered_holds)=crate::uninstall_data::registered_parent().map_err(|_|"Портативная или незарегистрированная версия. Закройте приложение и установите обновление вручную: https://github.com/epossope/iPixly/releases")?;

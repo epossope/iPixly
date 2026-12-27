@@ -97,8 +97,13 @@ try{
  await wait("window.__mock.video.length===0&&window.__mock.native.opens.length===3");
  assert.deepEqual(await ev("window.__mock.video"),[],"archive auto Live uses one delayed native launch, no original path or preconversion");
  assert.equal((await ev("window.__mock.native.opens[2]")).assetId,6);
+ const liveGeometry="(()=>{const p=document.querySelector('.live-play'),b=p.getBoundingClientRect(),s=p.querySelector('svg').getBoundingClientRect(),t=p.querySelector('span').getBoundingClientRect();return {w:b.width,h:b.height,r:getComputedStyle(p).borderRadius,aligned:Math.abs((s.top+s.height/2)-(t.top+t.height/2))<1,inside:s.left>=b.left&&t.right<=b.right,gap:t.left-s.right}})()";
+ const liveInitial=await ev(liveGeometry);
+ assert(liveInitial.w===64&&liveInitial.h===28&&liveInitial.r==='14px'&&liveInitial.aligned&&liveInitial.inside&&liveInitial.gap>=3,JSON.stringify(liveInitial));
+
  await ev("document.querySelector('.live-play').click()");
  await wait("!document.querySelector('.native-pane')&&window.__mock.native.stops.includes(window.__mock.native.opens[2].request)");
+ assert.deepEqual(await ev(liveGeometry),liveInitial);
  await ev("document.querySelector('.live-play').click()");
  await wait("window.__mock.native.opens.length===4");
  assert.equal((await ev("window.__mock.native.opens[3]")).assetId,6);

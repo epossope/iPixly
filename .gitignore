@@ -25,3 +25,11 @@ Thumbs.db
 # Local retained media and desktop metadata; never publish
 /iPixly-retained-media/
 desktop.ini
+
+# Verified decoder-only local packaging resources (never commit binaries/source tarballs)
+/app/src-tauri/native-heif/
+
+# Local-only reviewed iCloud provider runtime; never public or committed
+/app/src-tauri/cloud-provider-local/
+/app/src-tauri/cloud-provider-v4-local/
+/app/src-tauri/cloud-provider-v4-session-local/

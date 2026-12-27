@@ -12,9 +12,60 @@ pub struct AppleAlbumTag {
     /// Root-to-leaf source folders, excluding the hidden library root.
     /// None means unsupported or ambiguous, not a confirmed top-level album.
     pub folders: Option<Vec<AppleFolderTag>>,
+    /// Raw, typed source album observations. Not a UI ordering contract.
+    pub source_fields:AppleAlbumSourceFields,
 }
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub struct AppleFolderTag {pub uuid:String,pub title:String}
+
+/// An explicitly stored SQLite INTEGER or NULL, not a guessed default.
+/// None at field level means this column was absent, unsupported or malformed.
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum AppleAlbumRawValue{Integer(i64),Null}
+impl AppleAlbumRawValue{
+    pub(crate) fn value(self)->Option<i64>{match self{Self::Integer(n)=>Some(n),Self::Null=>None}}
+}
+#[derive(Debug,Clone,Copy,Default,PartialEq,Eq)]
+pub struct AppleAlbumSourceFields{
+    pub custom_sort_key:Option<AppleAlbumRawValue>,
+    pub custom_sort_ascending:Option<AppleAlbumRawValue>,
+    pub is_pinned:Option<AppleAlbumRawValue>,
+}
+const SOURCE_COLUMNS:[&str;3]=["ZCUSTOMSORTKEY","ZCUSTOMSORTASCENDING","ZISPINNED"];
+impl AppleAlbumSourceFields{
+    pub(crate) fn observations(self)->[(&'static str,Option<AppleAlbumRawValue>);3]{
+        [(SOURCE_COLUMNS[0],self.custom_sort_key),(SOURCE_COLUMNS[1],self.custom_sort_ascending),(SOURCE_COLUMNS[2],self.is_pinned)]
+    }
+}
+/// iOS Ph21 records these source columns. Preserve only observations from
+/// actual INTEGER-declared columns and INTEGER/NULL SQLite storage classes.
+/// Do not coerce text/real/blob or assign native UI semantics to integer codes.
+fn source_columns(db:&Connection)->rusqlite::Result<[bool;3]>{
+    // Existing membership adapter supports legacy shapes, but source-order
+    // metadata needs an ordinary Core Data album table with its exact PK.
+    let ordinary:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_list WHERE schema='main' AND name='ZGENERICALBUM' AND type='table')",[],|r|r.get(0))?;
+    if !ordinary{return Ok([false;3])}
+    let mut q=db.prepare("PRAGMA table_info(ZGENERICALBUM)")?;
+    let mut rows=q.query([])?;let mut present=[false;3];let mut pk_count=0;let mut exact_pk=false;
+    while let Some(r)=rows.next()?{
+        let name:String=r.get(1)?;let ty:String=r.get(2)?;let pk:i64=r.get(5)?;
+        if pk>0{pk_count+=1;exact_pk|=name=="Z_PK"&&ty.eq_ignore_ascii_case("INTEGER")&&pk==1;}
+        if let Some(i)=SOURCE_COLUMNS.iter().position(|c|*c==name){present[i]=ty.eq_ignore_ascii_case("INTEGER");}
+    }
+    Ok(if exact_pk&&pk_count==1{present}else{[false;3]})
+}
+fn source_fields(row:&rusqlite::Row<'_>,present:[bool;3])->rusqlite::Result<AppleAlbumSourceFields>{
+    use rusqlite::types::ValueRef;
+    let raw=|i:usize|->rusqlite::Result<Option<AppleAlbumRawValue>>{
+        if !present[i]{return Ok(None)}
+        Ok(match row.get_ref(3+i)?{
+            ValueRef::Integer(n)=>Some(AppleAlbumRawValue::Integer(n)),
+            ValueRef::Null=>Some(AppleAlbumRawValue::Null),
+            _=>None,
+        })
+    };
+    Ok(AppleAlbumSourceFields{custom_sort_key:raw(0)?,custom_sort_ascending:raw(1)?,is_pinned:raw(2)?})
+}
 const MAX_ALBUMS: usize = 10_000;
 const MAX_LINKS: usize = 500_000;
 fn columns(db: &Connection, table: &str) -> rusqlite::Result<BTreeSet<String>> {
@@ -169,7 +220,11 @@ fn read_impl(
     // as inactive; apply the same guard to the user album itself. Old schemas
     // lacking this column retain the existing legacy trash-state guard.
     let cloud_guard=if album_cols.contains("ZCLOUDDELETESTATE"){" AND ZCLOUDDELETESTATE=0"}else{""};
-    let album_sql=format!("SELECT Z_PK,ZUUID,ZTITLE FROM ZGENERICALBUM WHERE ZKIND=2 AND ZTRASHEDSTATE=0{cloud_guard} LIMIT 10001");
+    // Fixed allowlisted identifiers only; missing fields select NULL but are
+    // distinguished from actually observed SQL NULL by the presence flags.
+    let source_present=source_columns(db)?;
+    let raw_cols=SOURCE_COLUMNS.iter().zip(source_present).map(|(name,present)|if present{*name}else{"NULL"}).collect::<Vec<_>>().join(",");
+    let album_sql=format!("SELECT Z_PK,ZUUID,ZTITLE,{raw_cols} FROM ZGENERICALBUM WHERE ZKIND=2 AND ZTRASHEDSTATE=0{cloud_guard} LIMIT 10001");
     let mut q = db.prepare(&album_sql)?;
     let mut rows = q.query([])?;
     while let Some(row) = rows.next()? {
@@ -191,6 +246,7 @@ fn read_impl(
                     uuid: uuid.clone(),
                     title,
                     folders: folders.get(&id).cloned(),
+                    source_fields:source_fields(row,source_present)?,
                 },
             )
             .is_some()
@@ -232,7 +288,7 @@ mod tests {
     use super::*;
     fn fixture() -> Connection {
         let db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE Z_PRIMARYKEY(Z_ENT INTEGER,Z_NAME TEXT); INSERT INTO Z_PRIMARYKEY VALUES(27,'Album'),(3,'Asset'),(26,'GenericAlbum'); CREATE TABLE ZGENERICALBUM(Z_PK INTEGER,ZUUID TEXT,ZTITLE TEXT,ZKIND INTEGER,ZTRASHEDSTATE INTEGER); CREATE TABLE Z_27ASSETS(Z_27ALBUMS INTEGER,Z_3ASSETS INTEGER); INSERT INTO ZGENERICALBUM VALUES(1,'11111111-1111-1111-1111-111111111111','Family',2,0),(2,'22222222-2222-2222-2222-222222222222','Travel',2,0),(3,'33333333-3333-3333-3333-333333333333','Hidden',2,1),(4,'44444444-4444-4444-4444-444444444444','Smart',1000,0); INSERT INTO Z_27ASSETS VALUES (1,100),(1,100),(2,100),(1,101),(3,100),(4,100);").unwrap();
+        db.execute_batch("CREATE TABLE Z_PRIMARYKEY(Z_ENT INTEGER,Z_NAME TEXT); INSERT INTO Z_PRIMARYKEY VALUES(27,'Album'),(3,'Asset'),(26,'GenericAlbum'); CREATE TABLE ZGENERICALBUM(Z_PK INTEGER PRIMARY KEY,ZUUID TEXT,ZTITLE TEXT,ZKIND INTEGER,ZTRASHEDSTATE INTEGER); CREATE TABLE Z_27ASSETS(Z_27ALBUMS INTEGER,Z_3ASSETS INTEGER); INSERT INTO ZGENERICALBUM VALUES(1,'11111111-1111-1111-1111-111111111111','Family',2,0),(2,'22222222-2222-2222-2222-222222222222','Travel',2,0),(3,'33333333-3333-3333-3333-333333333333','Hidden',2,1),(4,'44444444-4444-4444-4444-444444444444','Smart',1000,0); INSERT INTO Z_27ASSETS VALUES (1,100),(1,100),(2,100),(1,101),(3,100),(4,100);").unwrap();
         db
     }
     #[test]
@@ -258,6 +314,35 @@ mod tests {
         assert!(read_memberships(&db, &visible).is_none());
         let empty = Connection::open_in_memory().unwrap();
         assert!(read_memberships(&empty, &visible).is_none());
+    }
+    #[test]
+    fn raw_source_states_distinguish_absent_null_invalid_and_unknown(){
+        use AppleAlbumRawValue::{Integer,Null};
+        let db=fixture();let visible=BTreeSet::from([100]);
+        let baseline=read_memberships(&db,&visible).unwrap();
+        assert!(baseline[&100].iter().all(|t|t.source_fields==AppleAlbumSourceFields::default()));
+        db.execute_batch("ALTER TABLE ZGENERICALBUM ADD COLUMN ZCUSTOMSORTKEY INTEGER;
+            ALTER TABLE ZGENERICALBUM ADD COLUMN ZCUSTOMSORTASCENDING INTEGER;
+            ALTER TABLE ZGENERICALBUM ADD COLUMN ZISPINNED TEXT;
+            UPDATE ZGENERICALBUM SET ZCUSTOMSORTKEY=5,ZCUSTOMSORTASCENDING=NULL,ZISPINNED='1' WHERE Z_PK=1;
+            UPDATE ZGENERICALBUM SET ZCUSTOMSORTKEY=93,ZCUSTOMSORTASCENDING='bad',ZISPINNED='0' WHERE Z_PK=2;").unwrap();
+        let tags=read_memberships(&db,&visible).unwrap();
+        assert_eq!(tags[&100][0].source_fields,AppleAlbumSourceFields{custom_sort_key:Some(Integer(5)),custom_sort_ascending:Some(Null),is_pinned:None});
+        assert_eq!(tags[&100][1].source_fields,AppleAlbumSourceFields{custom_sort_key:Some(Integer(93)),custom_sort_ascending:None,is_pinned:None});
+        db.execute_batch("ALTER TABLE ZGENERICALBUM DROP COLUMN ZISPINNED;
+            ALTER TABLE ZGENERICALBUM ADD COLUMN ZISPINNED INTEGER;
+            UPDATE ZGENERICALBUM SET ZISPINNED=1 WHERE Z_PK=1;
+            UPDATE ZGENERICALBUM SET ZISPINNED=0,ZCUSTOMSORTASCENDING=0.5 WHERE Z_PK=2;").unwrap();
+        let tags=read_memberships(&db,&visible).unwrap();
+        assert_eq!(tags[&100][0].source_fields.is_pinned,Some(Integer(1)));
+        assert_eq!(tags[&100][1].source_fields.is_pinned,Some(Integer(0)));
+        assert_eq!(tags[&100][1].source_fields.custom_sort_ascending,None);
+        assert_eq!(tags.len(),1);assert_eq!(tags[&100].len(),2); // no hidden/deleted or smart album
+        // Do not trust an aliased view as an ordinary source album table.
+        db.execute_batch("ALTER TABLE ZGENERICALBUM RENAME TO old_album;
+            CREATE VIEW ZGENERICALBUM AS SELECT * FROM old_album;").unwrap();
+        let no_new_claims=read_memberships(&db,&visible).unwrap();
+        assert!(no_new_claims[&100].iter().all(|t|t.source_fields==AppleAlbumSourceFields::default()));
     }
     #[test]
     fn cloud_deleted_or_unknown_album_is_not_membership(){

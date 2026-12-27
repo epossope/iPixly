@@ -515,6 +515,100 @@ Function ${PREFIX}CheckDecoderTargets
   Call ${PREFIX}CheckOptionalInstallFile
   Pop $R1
 FunctionEnd
+; Local HEIF package targets must be ordinary, singly linked files. The
+; public profile never calls these checks and leaves the optional package alone.
+Function ${PREFIX}CheckHeifOptionalInstallFile
+  Call ${PREFIX}CheckOptionalInstallFile
+  Pop $R1
+  ${If} $R1 = 0
+    Return
+  ${EndIf}
+  System::Call 'kernel32::CreateFileW(w "$R0", i 0x80, i 7, p 0, i 3, i 0x00200000, p 0) p .r7'
+  ${If} $7 = -1
+    !insertmacro IPIXLY_REFUSE "HEIF target handle could not be verified."
+  ${EndIf}
+  System::Alloc 52
+  Pop $R5
+  ${If} $R5 = 0
+    System::Call 'kernel32::CloseHandle(p r7)'
+    !insertmacro IPIXLY_REFUSE "HEIF target verification allocation failed."
+  ${EndIf}
+  System::Call 'kernel32::GetFileInformationByHandle(p r7, p R5) i .r6'
+  ${If} $6 = 0
+    System::Free $R5
+    System::Call 'kernel32::CloseHandle(p r7)'
+    !insertmacro IPIXLY_REFUSE "HEIF target identity could not be verified."
+  ${EndIf}
+  ; BY_HANDLE_FILE_INFORMATION: attrs then 9 DWORDs then nNumberOfLinks.
+  System::Call '*$R5(i .r8,i,i,i,i,i,i,i,i,i,i .r6,i,i)'
+  System::Free $R5
+  System::Call 'kernel32::CloseHandle(p r7)'
+  IntOp $R2 $8 & 0x414
+  ${If} $R2 != 0
+  ${OrIf} $6 != 1
+    !insertmacro IPIXLY_REFUSE "HEIF target is linked or not an ordinary file."
+  ${EndIf}
+FunctionEnd
+Function ${PREFIX}CheckHeifTargets
+  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\native-heif") i .r8 ?e'
+  Pop $R2
+  ${If} $8 = -1
+    ${If} $R2 != 2
+    ${AndIf} $R2 != 3
+      !insertmacro IPIXLY_REFUSE "HEIF package directory could not be verified."
+    ${EndIf}
+    Return
+  ${EndIf}
+  IntOp $R2 $8 & 0x410
+  ${If} $R2 <> 16
+    !insertmacro IPIXLY_REFUSE "HEIF package directory is linked or not an ordinary directory."
+  ${EndIf}
+  ClearErrors
+  FindFirst $R3 $R4 "$INSTDIR\native-heif\*"
+  ${If} ${Errors}
+    !insertmacro IPIXLY_REFUSE "HEIF package directory contents could not be verified."
+  ${EndIf}
+  ${Do}
+    ${If} $R4 != "."
+    ${AndIf} $R4 != ".."
+    ${AndIf} $R4 != "heif.dll"
+    ${AndIf} $R4 != "libde265.dll"
+    ${AndIf} $R4 != "libheif-1.23.7-COPYING.txt"
+    ${AndIf} $R4 != "libde265-1.1.3-COPYING.txt"
+    ${AndIf} $R4 != "libheif-1.23.7.tar.gz"
+    ${AndIf} $R4 != "libde265-1.1.3.tar.gz"
+    ${AndIf} $R4 != "build-heif-decoder.ps1"
+    ${AndIf} $R4 != "manifest.json"
+    ${AndIf} $R4 != "NATIVE_HEIF_DECODER.md"
+      FindClose $R3
+      !insertmacro IPIXLY_REFUSE "Unexpected HEIF package file."
+    ${EndIf}
+    ClearErrors
+    FindNext $R3 $R4
+    ${If} ${Errors}
+      ${ExitDo}
+    ${EndIf}
+  ${Loop}
+  FindClose $R3
+  Push "$INSTDIR\native-heif\heif.dll"
+  Call ${PREFIX}CheckHeifOptionalInstallFile
+  Push "$INSTDIR\native-heif\libde265.dll"
+  Call ${PREFIX}CheckHeifOptionalInstallFile
+  Push "$INSTDIR\native-heif\libheif-1.23.7-COPYING.txt"
+  Call ${PREFIX}CheckHeifOptionalInstallFile
+  Push "$INSTDIR\native-heif\libde265-1.1.3-COPYING.txt"
+  Call ${PREFIX}CheckHeifOptionalInstallFile
+  Push "$INSTDIR\native-heif\libheif-1.23.7.tar.gz"
+  Call ${PREFIX}CheckHeifOptionalInstallFile
+  Push "$INSTDIR\native-heif\libde265-1.1.3.tar.gz"
+  Call ${PREFIX}CheckHeifOptionalInstallFile
+  Push "$INSTDIR\native-heif\build-heif-decoder.ps1"
+  Call ${PREFIX}CheckHeifOptionalInstallFile
+  Push "$INSTDIR\native-heif\manifest.json"
+  Call ${PREFIX}CheckHeifOptionalInstallFile
+  Push "$INSTDIR\native-heif\NATIVE_HEIF_DECODER.md"
+  Call ${PREFIX}CheckHeifOptionalInstallFile
+FunctionEnd
 !macroend
 
 !insertmacro IPIXLY_DEFINE_PATH_CHECKS ""
@@ -642,6 +736,12 @@ Function ValidateRegisteredDestination
   {{#each resources}}
     !if "{{this.[1]}}" == "native-decoder\libmpv-2.dll"
       Call CheckDecoderTargets
+    !endif
+    !if "{{this.[1]}}" == "native-heif\heif.dll"
+      Call CheckHeifTargets
+    !endif
+    !if "{{this.[1]}}" == "native-heif/heif.dll"
+      Call CheckHeifTargets
     !endif
   {{/each}}
   ; Prevent PageLeaveReinstall from executing the old uninstall command.
@@ -1019,7 +1119,12 @@ Section Uninstall
   {{#each resources}}
     !if "{{this.[1]}}" != "native-decoder\libmpv-2.dll"
       !if "{{this.[1]}}" != "native-decoder/libmpv-2.dll"
-        Delete "$INSTDIR\\{{this.[1]}}"
+        ; Keep the local HEIF package, source and any user replacement.
+        StrCpy $R0 "{{this.[1]}}" 12
+        ${If} $R0 != "native-heif\"
+        ${AndIf} $R0 != "native-heif/"
+          Delete "$INSTDIR\\{{this.[1]}}"
+        ${EndIf}
       !endif
     !endif
   {{/each}}
@@ -1049,7 +1154,9 @@ Section Uninstall
   Delete "$INSTDIR\uninstall.exe"
 
   {{#each resources_ancestors}}
-  RMDir /REBOOTOK "$INSTDIR\\{{this}}"
+  !if "{{this}}" != "native-heif"
+    RMDir /REBOOTOK "$INSTDIR\\{{this}}"
+  !endif
   {{/each}}
   RMDir "$INSTDIR"
 

@@ -50,6 +50,16 @@ struct Row {
     udid: String,
     id: u32,
     network: bool,
+    network_ipv4: Option<std::net::Ipv4Addr>,
+}
+// ListDevices -> NetworkAddress is a binary sockaddr. Only a locator,
+// never an identity, port override, service name or arbitrary string.
+fn mux_ipv4(value: Option<&Value>) -> Option<std::net::Ipv4Addr> {
+    let Value::Data(bytes) = value? else { return None };
+    if bytes.len()!=16 || !matches!(bytes[..2], [16,2] | [2,0]) || bytes[8..]!=[0;8] {
+        return None;
+    }
+    Some(std::net::Ipv4Addr::new(bytes[4],bytes[5],bytes[6],bytes[7]))
 }
 fn valid_udid(v: &str) -> bool {
     !v.is_empty() && v.len() <= 100 && v.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
@@ -209,6 +219,7 @@ fn rows(d: &Dictionary) -> Result<Vec<Row>> {
             udid: udid.to_owned(),
             id,
             network,
+            network_ipv4: if network { mux_ipv4(p.get("NetworkAddress")) } else { None },
         });
     }
     Ok(out)
@@ -280,6 +291,7 @@ pub(crate) async fn unique_approved_usb()->Result<ApprovedDevice>{
     ApprovedDevice::from_existing_trusted_usb_selection(&one.udid,true)
 }
 impl ApprovedDevice {
+    pub(crate) fn udid(&self)->&str{&self.udid}
     pub(crate) fn from_existing_trusted_usb_selection(
         udid: &str,
         trusted_lan_confirmed: bool,
@@ -735,8 +747,18 @@ mod tests {
         Row {
             udid: udid.into(),
             id,
-            network: net,
+            network: net,network_ipv4:None,
         }
+    }
+    #[test]
+    fn mux_ipv4_is_binary_address_only(){
+        let mut data=vec![16,2,0,0,192,168,1,77,0,0,0,0,0,0,0,0];
+        assert_eq!(mux_ipv4(Some(&Value::Data(data.clone()))),Some(std::net::Ipv4Addr::new(192,168,1,77)));
+        data[0]=2;data[1]=0;assert!(mux_ipv4(Some(&Value::Data(data.clone()))).is_some());
+        data[1]=30;assert!(mux_ipv4(Some(&Value::Data(data.clone()))).is_none());
+        data.truncate(7);assert!(mux_ipv4(Some(&Value::Data(data))).is_none());
+        assert!(mux_ipv4(Some(&Value::String("192.168.1.77".into()))).is_none());
+        assert!(mux_ipv4(None).is_none());
     }
     #[tokio::test]
     async fn wait_detached_accepts_delayed_selected_only() {

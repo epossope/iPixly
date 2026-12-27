@@ -44,10 +44,12 @@ pub struct BrowseStatus {
 struct Snapshot {
     rows:Vec<BrowseRow>,
     ids:HashMap<i64,usize>,
+    paths:HashSet<String>,
     status:BrowseStatus,
 }
 pub struct FolderBrowse {
     root:PathBuf,
+    managed_at_start:bool,
     pub session:u64,
     snapshot:Arc<Mutex<Snapshot>>,
     stop:Arc<AtomicBool>,
@@ -55,15 +57,31 @@ pub struct FolderBrowse {
 impl FolderBrowse {
     pub fn start(root:PathBuf)->Self{Self::start_prioritized(root,Vec::new())}
     pub fn start_prioritized(root:PathBuf,priority:Vec<String>)->Self{
+        let managed_at_start=managed_layout(&root);
         let snapshot=Arc::new(Mutex::new(Snapshot::default()));
         let stop=Arc::new(AtomicBool::new(false));
         let (r,s,c)=(root.clone(),snapshot.clone(),stop.clone());
         let spawned=std::thread::Builder::new().name("ifoto-folder-browse".into()).spawn(move||scan_prioritized(&r,&s,&c,&priority));
         if spawned.is_err(){if let Ok(mut g)=snapshot.lock(){g.status.done=true;g.status.limited=true;g.status.limit_reason=Some(BrowseLimit::WorkerUnavailable);g.status.revision+=1}}
-        Self{root,session:NEXT_SESSION.fetch_add(1,Ordering::Relaxed),snapshot,stop}
+        Self{root,managed_at_start,session:NEXT_SESSION.fetch_add(1,Ordering::Relaxed),snapshot,stop}
     }
+    /// A newly created Imported tree narrows the previously plain folder.
+    /// Never expand a managed session automatically if its tree disappears.
+    pub(crate) fn scope_narrowed(&self)->bool{ !self.managed_at_start&&managed_layout(&self.root) }
     pub fn status(&self)->BrowseStatus{self.snapshot.lock().map(|s|s.status.clone()).unwrap_or_default()}
-    pub fn rows(&self)->Vec<BrowseRow>{self.snapshot.lock().map(|s|s.rows.clone()).unwrap_or_default()}
+    pub fn rows(&self)->Vec<BrowseRow>{self.snapshot.lock().map(|s|if s.rows.len()==s.ids.len(){s.rows.clone()}else{s.rows.iter().filter(|r|s.ids.contains_key(&r.id)).cloned().collect()}).unwrap_or_default()}
+    /// Revoke just the exact successfully moved paths in a completed session.
+    /// Keep tombstoned row slots, so no negative browse ID can ever alias a
+    /// later publication in this session. Worker must already have finished.
+    pub(crate) fn forget_moved_paths(&self,paths:&HashSet<String>)->bool{
+        let Ok(mut s)=self.snapshot.lock()else{return false};
+        if !s.status.done||self.stop.load(Ordering::Acquire)||self.scope_narrowed(){return false}
+        let ids=s.rows.iter().filter(|r|paths.contains(&r.rel)).map(|r|r.id).collect::<Vec<_>>();
+        for id in ids{s.ids.remove(&id);}
+        for p in paths{s.paths.remove(p);}
+        s.status.found=s.ids.len();s.status.revision=s.status.revision.saturating_add(1);
+        true
+    }
     pub fn lookup_id(&self,id:i64)->Option<BrowseRow>{
         let s=self.snapshot.lock().ok()?;s.rows.get(*s.ids.get(&id)?).cloned()
     }
@@ -71,6 +89,19 @@ impl FolderBrowse {
         let s=self.snapshot.lock().ok()?;
         let row=s.rows.get(*s.ids.get(&id)?)?;
         (row.rel==rel).then(||row.clone())
+    }
+    /// Remember a just-published, exact checked catalog resource after the scan
+    /// is complete. This adds a row without revoking any existing browse grant.
+    /// No media bytes are read, and the worker remains the only writer while scanning.
+    pub(crate) fn remember_catalog_row(&self,rel:&str,path:&Path,meta:&fs::Metadata,identity:Option<(u32,u64)>) {
+        if self.stop.load(Ordering::Acquire)||self.scope_narrowed()||!ordinary(meta,false)||meta.len()==0||relative(&self.root,path).as_deref()!=Some(rel){return}
+        let Ok(mut g)=self.snapshot.lock() else{return};
+        if !g.status.done||g.paths.contains(rel){return}
+        if g.rows.len()>=MAX_ROWS{if !g.status.limited {g.status.limited=true;g.status.limit_reason=Some(BrowseLimit::ResidentRows);g.status.revision+=1;}return}
+        let index=g.rows.len();let id=-((index+1) as i64);
+        let row=BrowseRow{id,rel:rel.to_owned(),size:meta.len(),modified:meta.modified().ok(),file_identity:identity,is_video:crate::state::is_video(path)};
+        g.paths.insert(row.rel.clone());g.ids.insert(id,index);g.rows.push(row);
+        g.status.found=g.ids.len();g.status.examined=g.status.examined.saturating_add(1);g.status.revision+=1;
     }
     pub fn root(&self)->&Path{&self.root}
     pub fn cancel_flag(&self)->Arc<AtomicBool>{self.stop.clone()}
@@ -163,7 +194,7 @@ impl Walk<'_>{
         self.last_flush=Instant::now();
         if let Ok(mut g)=self.snapshot.lock(){
             let changed=!self.batch.is_empty()||self.status.done!=g.status.done||self.status.limited!=g.status.limited;
-            for row in self.batch.drain(..){let index=g.rows.len();g.ids.insert(row.id,index);g.rows.push(row)}
+            for row in self.batch.drain(..){let index=g.rows.len();g.paths.insert(row.rel.clone());g.ids.insert(row.id,index);g.rows.push(row)}
             // Counters can update during non-media enumeration without causing
             // a redundant full snapshot IPC response or resetting scroll.
             self.status.revision=g.status.revision+u64::from(changed);g.status=self.status.clone();

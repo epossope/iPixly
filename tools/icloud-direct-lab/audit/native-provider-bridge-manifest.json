@@ -1,0 +1,25 @@
+{
+  "children": {
+    "offline_lab.py": "730af4f490165eadac324515206aaec0d3239f874c0a29f03b2fc6fe7858566a",
+    "prepared_gate.py": "357e4873cf847a70d06c866067479797e643101d0b3c4749dee72f6ce53946d0",
+    "metadata_probe.py": "a2ca2d40f1a173133ab653d3f430d985d47657a3c213a73415766a156743ce0a",
+    "owner_console.py": "5460038db0d9172a06bc790c09eb4acb19b12f3ec3f4b4f0aeee3f64f4f86a8f",
+    "metadata_login_child.py": "5cedba6badad2c4ba3163aeb996cf775583203e3c090fd99fb5b5ee39892ab7d",
+    "inert_container_child.py": "2c23f300e674e9064cc8843868c4594ca06d02d8d319067c787ac84d65c5323f",
+    "metadata_entry.py": "e96da59743317d64e8865d1e4c9565b50fb4e0c4b4e32a66bfdb223d6ed0e2ed",
+    "one_original.py": "bf1fc246e4b0ded0e60a25ca0fb27d97e115b4e62a848548dde62d505ee51b1f",
+    "one_original_entry.py": "b37a400266870a06230dd11e616a3ed2313614ddb25c204de03001d872cafd1d",
+    "reference_input.py": "2fed1fac9d6c0bad7caf7bb6783f2e5a4c822d27a81ab85b1cbee81e6ab18ef3",
+    "provider_worker.py": "a7bd21a1aced7d709868572629aa01f1a7a0b79c5422aa58bba1d326f1aa5e0b",
+    "worker_ipc.py": "7f51938cceff68812061659431c3e453c8d44b53921be2372d43357e4427952c",
+    "worker_ipc_winpipe.py": "10a718faa5e5ce038459bf5adeaccf30a3216482657e5f9058641390afa4694c",
+    "worker_native_input.py": "7ad02530f9e1ab9f73d649f24b5e9405d91de9d7f31f6000f9703518a271a603",
+    "provider_ipc_child.py": "63a7ca5ccf7d37eba75a1e863cdbf7f4024e255fcb9924cd8e3376b5c18e4e1b"
+  },
+  "build_sources": {
+    "memory_patch.py": "72af880e49c2061e04696ec0ef637ca3b6013e10bc23443b0486b0db94a1856b",
+    "prepared_patch.py": "3260043e593219b0fd945cd24d728814175a4a3bce0ccb1501565f5e874d2ab4",
+    "prepare_import.py": "d1fe793ee115a7b7a55836a63ec69ef77d21fc4a347209a3bbe736b192ffec4d",
+    "metadata_trial_native.py": "74da6a9a695a0150897fb39826a65987dc962e4506f2e9d4250e4c0c48fcc2d0"
+  }
+}

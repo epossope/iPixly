@@ -35,9 +35,10 @@ pub enum AcquisitionError {
     LocalIo,
     UnsupportedMetadata,
 }
-impl fmt::Display for AcquisitionError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
+impl AcquisitionError {
+    // Fixed non-sensitive codes: no paths, SQL, identifiers, or bytes.
+    pub(crate) fn reason(self)->&'static str {
+        match self {
             Self::Unavailable => "Apple metadata unavailable",
             Self::Timeout => "Apple metadata read timed out",
             Self::InvalidRemoteFile => "Apple metadata file is invalid",
@@ -46,8 +47,11 @@ impl fmt::Display for AcquisitionError {
             Self::Busy => "Apple metadata changed during transfer",
             Self::LocalIo => "Apple metadata scratch I/O failed",
             Self::UnsupportedMetadata => "Apple metadata schema/snapshot unsupported",
-        })
+        }
     }
+}
+impl fmt::Display for AcquisitionError {
+    fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Result {f.write_str(self.reason())}
 }
 impl std::error::Error for AcquisitionError {}
 
@@ -241,7 +245,10 @@ async fn exact_copy(
         while left != 0 {
             let max = left.min(CHUNK as u64) as usize;
             let bytes = source.read(handle, max, deadline).await?;
-            if bytes.is_empty() || bytes.len() > max {
+            if bytes.len() > max {
+                return Err(AcquisitionError::InvalidRemoteFile);
+            }
+            if bytes.is_empty() {
                 return Err(AcquisitionError::Partial);
             }
             bounded(deadline, sink.write_all(&bytes))
@@ -250,8 +257,10 @@ async fn exact_copy(
             left -= bytes.len() as u64;
         }
         // Detect growth even if remote mtime has coarse granularity.
-        if !source.read(handle, 1, deadline).await?.is_empty() {
-            return Err(AcquisitionError::Partial);
+        match source.read(handle, 1, deadline).await?.len() {
+            0 => {}
+            1 => return Err(AcquisitionError::Partial),
+            _ => return Err(AcquisitionError::InvalidRemoteFile),
         }
         bounded(deadline, sink.flush())
             .await?
@@ -268,14 +277,30 @@ async fn exact_copy(
     ) {
         return result;
     }
-    let closed = source.close(handle, deadline).await;
-    result.and(closed)
+    // A failed close must not be hidden by a short read. A new stat on a
+    // stream with uncertain framing would make the next snapshot unsafe.
+    source.close(handle, deadline).await?;
+    result
+}
+
+/// Advisory only. The cursor also requires a digest of these exact bytes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct CatalogRevision {
+    pub(crate) db: (u64, i64),
+    pub(crate) wal: Option<(u64, i64)>,
 }
 
 async fn snapshot(
     source: &mut impl SnapshotSource,
     deadline: Instant,
 ) -> Result<tempfile::TempDir> {
+    snapshot_with_revision(source, deadline).await.map(|(dir, _)| dir)
+}
+
+async fn snapshot_with_revision(
+    source: &mut impl SnapshotSource,
+    deadline: Instant,
+) -> Result<(tempfile::TempDir, CatalogRevision)> {
     for attempt in 0..ATTEMPTS {
         let db = source
             .stat(DB, deadline)
@@ -295,22 +320,36 @@ async fn snapshot(
             .tempdir()
             .map_err(|_| AcquisitionError::LocalIo)?;
         let local_db = scratch.path().join("Photos.sqlite");
-        exact_copy(source, DB, &local_db, db, deadline).await?;
-        if let Some(wal) = wal {
-            exact_copy(
-                source,
-                WAL,
-                &scratch.path().join("Photos.sqlite-wal"),
-                wal,
-                deadline,
-            )
-            .await?;
+        let copied = async {
+            exact_copy(source, DB, &local_db, db, deadline).await?;
+            if let Some(wal) = wal {
+                exact_copy(
+                    source,
+                    WAL,
+                    &scratch.path().join("Photos.sqlite-wal"),
+                    wal,
+                    deadline,
+                )
+                .await?;
+            }
+            Ok(())
         }
-        // Check in reverse order: bracket both reads with stat observations.
+        .await;
+        // A growing WAL can trip the EOF check before the post-copy stat.
+        // Retry only a cleanly closed pair with an observed revision change.
+        // Never resume a prefix, reuse one half, or retry a transport error.
+        if !matches!(copied, Ok(()) | Err(AcquisitionError::Partial)) {
+            copied?;
+        }
         let final_wal = source.stat(WAL, deadline).await?;
         let final_db = source.stat(DB, deadline).await?;
         if final_db == Some(db) && final_wal == wal {
-            return Ok(scratch);
+            copied?;
+            let revision = CatalogRevision {
+                db: (db.size, db.modified),
+                wal: wal.map(|m| (m.size, m.modified)),
+            };
+            return Ok((scratch, revision));
         }
         drop(scratch);
         if attempt + 1 != ATTEMPTS {
@@ -394,14 +433,66 @@ fn check_wal(db: &Path, wal: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Hash the coherent scratch snapshot before its parser can create a local
+/// -shm or alter a SQLite journal. Digest only, never persist these bytes.
+fn snapshot_fingerprint(db:&Path,wal:&Path)->Result<[u8;32]>{
+    use sha2::{Digest,Sha256};
+    use std::io::Read;
+    let mut h=Sha256::new();h.update(b"iPixly PhotoDB snapshot v1\0");
+    let mut buf=vec![0u8;1024*1024];
+    for (path,limit) in [(db,MAX_DB),(wal,MAX_WAL)]{
+        let mut f=match std::fs::File::open(path){
+            Ok(f)=>f,Err(e) if e.kind()==std::io::ErrorKind::NotFound&&path==wal=>{h.update([0]);continue},
+            Err(_)=>return Err(AcquisitionError::LocalIo)
+        };
+        let len=f.metadata().map_err(|_|AcquisitionError::LocalIo)?.len();
+        if len>limit{return Err(AcquisitionError::TooLarge)}
+        h.update([1]);h.update(len.to_le_bytes());let mut read=0u64;
+        loop{let n=f.read(&mut buf).map_err(|_|AcquisitionError::LocalIo)?;if n==0{break}read+=n as u64;if read>len{return Err(AcquisitionError::Partial)}h.update(&buf[..n]);}
+        if read!=len{return Err(AcquisitionError::Partial)}
+    }
+    Ok(h.finalize().into())
+}
+fn parse_with_fingerprint(scratch:tempfile::TempDir)->Result<(PhotoIndex,[u8;32])>{
+    let db=scratch.path().join("Photos.sqlite");let wal=scratch.path().join("Photos.sqlite-wal");
+    let digest=snapshot_fingerprint(&db,&wal)?;
+    Ok((parse(scratch)?,digest))
+}
+// Developer opt-in: collect exactly once on a *natural* successful acquisition.
+// No additional device read, no default file/log, no network access. The output
+// path is supplied explicitly by the local operator; an existing file is never overwritten.
+fn people_probe_output()->Option<std::path::PathBuf>{
+    use std::sync::atomic::{AtomicBool,Ordering};
+    static CLAIMED:AtomicBool=AtomicBool::new(false);
+    let path=std::path::PathBuf::from(std::env::var_os("IPIXLY_PEOPLE_DIAGNOSTIC_OUTPUT")?);
+    if !path.is_absolute()||path.exists(){return None}
+    #[cfg(windows)]
+    if !matches!(path.components().next(),Some(std::path::Component::Prefix(p)) if matches!(p.kind(),std::path::Prefix::Disk(_)|std::path::Prefix::VerbatimDisk(_))){return None}
+    if CLAIMED.compare_exchange(false,true,Ordering::AcqRel,Ordering::Relaxed).is_err(){return None}
+    Some(path)
+}
 fn parse(scratch: tempfile::TempDir) -> Result<PhotoIndex> {
     let db = scratch.path().join("Photos.sqlite");
     let wal = scratch.path().join("Photos.sqlite-wal");
-    let result = check_wal(&db, &wal)
-        .and_then(|_| read_photo_db(&db).map_err(|_| AcquisitionError::UnsupportedMetadata));
+    let mut report=None;
+    let result=check_wal(&db,&wal).and_then(|_| {
+        report=people_probe_output();
+        if report.is_some(){
+            ifoto_core::apple_metadata::read_photo_db_with_people_diagnostics(&db)
+        }else{read_photo_db(&db).map(|index|(index,None))}.map_err(|_|AcquisitionError::UnsupportedMetadata)
+    });
     // Close removes DB/WAL and the SQLite-generated local -shm, if any.
     scratch.close().map_err(|_| AcquisitionError::LocalIo)?;
-    result
+    let (index,aggregate)=result?;
+    if let Some(path)=report{write_people_probe(&path,aggregate);}
+    Ok(index)
+}
+fn write_people_probe(path:&std::path::Path,aggregate:Option<std::collections::BTreeMap<String,u64>>){
+    use std::io::Write;
+    let json=serde_json::json!({"contract":7,"scope":"aggregate_only","native_ui_visibility":"unproven","counts":aggregate});
+    if let Ok(mut f)=std::fs::OpenOptions::new().write(true).create_new(true).open(path){
+        let _=writeln!(f,"{}",json);
+    }
 }
 /// A dedicated read-only AFC connection is consumed, never returned.
 /// On timeout/cancellation it drops and device reclaims its read-only handles.
@@ -423,10 +514,50 @@ pub(crate) async fn read_index_from_source(mut afc:impl SnapshotSource)->Result<
         .map_err(|_| AcquisitionError::UnsupportedMetadata)?
 }
 
+pub(crate) async fn read_index_with_fingerprint(
+    mut afc: impl SnapshotSource,
+) -> Result<(PhotoIndex, [u8; 32], CatalogRevision)> {
+    let (scratch, revision) = snapshot_with_revision(&mut afc, Instant::now() + BUDGET).await?;
+    drop(afc);
+    let (index, digest) = tokio::task::spawn_blocking(move || parse_with_fingerprint(scratch))
+        .await
+        .map_err(|_| AcquisitionError::UnsupportedMetadata)??;
+    Ok((index, digest, revision))
+}
+
+/// Native-only coherent snapshot path. No raw database retained and no renderer
+/// command; caller owns exact current enrolled connection/binding guard.
+#[cfg(feature="experimental-cloud-phone-roster")]
+pub(crate) async fn read_cloud_roster_with_fingerprint(mut afc:impl SnapshotSource,ctx:ifoto_core::apple_metadata::CloudCommitmentContext)->Result<(PhotoIndex,ifoto_core::apple_metadata::CloudIdentityRoster,[u8;32])>{
+    let scratch=snapshot(&mut afc,Instant::now()+BUDGET).await?;drop(afc);
+    tokio::task::spawn_blocking(move||{
+        let db=scratch.path().join("Photos.sqlite");let wal=scratch.path().join("Photos.sqlite-wal");
+        check_wal(&db,&wal)?;let digest=snapshot_fingerprint(&db,&wal)?;
+        let (index,roster)=ifoto_core::apple_metadata::read_photo_db_with_cloud_roster(&db,&ctx).map_err(|_|AcquisitionError::UnsupportedMetadata)?;
+        if snapshot_fingerprint(&db,&wal)?!=digest{return Err(AcquisitionError::UnsupportedMetadata)}
+        Ok((index,roster,digest))
+    }).await.map_err(|_|AcquisitionError::UnsupportedMetadata)?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::VecDeque;
+    #[test]
+    fn diagnostic_report_is_explicit_aggregate_and_cannot_overwrite(){
+        let dir=tempfile::tempdir().unwrap();let path=dir.path().join("report.json");
+        write_people_probe(&path,Some(std::collections::BTreeMap::from([("source_person_rows".into(),12)])));
+        let before=std::fs::read(&path).unwrap();let json:serde_json::Value=serde_json::from_slice(&before).unwrap();
+        assert_eq!(json["contract"],7);assert_eq!(json["scope"],"aggregate_only");assert_eq!(json["counts"]["source_person_rows"],12);
+        write_people_probe(&path,None);assert_eq!(std::fs::read(&path).unwrap(),before);
+    }
+    #[test]
+    fn snapshot_fingerprint_distinguishes_same_length_bytes_and_absent_wal(){
+        let d=tempfile::tempdir().unwrap();let db=d.path().join("Photos.sqlite");let wal=d.path().join("Photos.sqlite-wal");
+        std::fs::write(&db,b"abc").unwrap();let a=snapshot_fingerprint(&db,&wal).unwrap();
+        std::fs::write(&db,b"xyz").unwrap();let b=snapshot_fingerprint(&db,&wal).unwrap();assert_ne!(a,b);
+        std::fs::write(&wal,b"").unwrap();assert_ne!(b,snapshot_fingerprint(&db,&wal).unwrap());
+    }
     struct Fixture {
         moments: VecDeque<(&'static str, Result<Option<Moment>>)>,
         db: Vec<u8>,
@@ -434,6 +565,7 @@ mod tests {
         pos: usize,
         active: Option<&'static str>,
         closes: usize,
+        fail_close: bool,
     }
     impl SnapshotSource for Fixture {
         async fn stat(&mut self, path: &'static str, _: Instant) -> Result<Option<Moment>> {
@@ -461,6 +593,7 @@ mod tests {
         async fn close(&mut self, _: u64, _: Instant) -> Result<()> {
             self.active = None;
             self.closes += 1;
+            if self.fail_close { return Err(AcquisitionError::Timeout); }
             Ok(())
         }
     }
@@ -479,6 +612,7 @@ mod tests {
             pos: 0,
             active: None,
             closes: 0,
+            fail_close: false,
         }
     }
     fn deadline() -> Instant {
@@ -646,12 +780,44 @@ mod tests {
         assert_eq!(f.closes, 4);
     }
     #[tokio::test]
+    async fn resized_wal_during_db_read_requires_a_whole_fresh_pair() {
+        let d = moment(100, 1);
+        let w = moment(32, 2);
+        for first in [0, 31, 33] {
+            let mut f = fixture(
+                vec![1; 100], vec![2; 32],
+                vec![
+                    (DB, Ok(d)), (WAL, Ok(moment(first, 1))), (WAL, Ok(w)), (DB, Ok(d)),
+                    (DB, Ok(d)), (WAL, Ok(w)), (WAL, Ok(w)), (DB, Ok(d)),
+                ],
+            );
+            let (sc, revision) = snapshot_with_revision(&mut f, deadline()).await.unwrap();
+            assert_eq!(revision, CatalogRevision { db: (100, 1), wal: Some((32, 2)) });
+            assert_eq!(std::fs::read(sc.path().join("Photos.sqlite-wal")).unwrap(), f.wal);
+            assert_eq!(f.closes, 4);
+            assert!(f.moments.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_close_after_eof_never_reuses_the_transport() {
+        let mut f = fixture(
+            vec![0; 99], vec![],
+            vec![(DB, Ok(moment(100, 1))), (WAL, Ok(None))],
+        );
+        f.fail_close = true;
+        assert!(matches!(snapshot(&mut f, deadline()).await, Err(AcquisitionError::Timeout)));
+        assert_eq!(f.closes, 1);
+    }
+
+    #[tokio::test]
     async fn rejects_short_and_grown_copy() {
         for size in [99, 101] {
             let mut f = fixture(
                 vec![0; size],
                 vec![],
-                vec![(DB, Ok(moment(100, 1))), (WAL, Ok(None))],
+                vec![(DB, Ok(moment(100, 1))), (WAL, Ok(None)),
+                     (WAL, Ok(None)), (DB, Ok(moment(100, 1)))],
             );
             assert!(matches!(
                 snapshot(&mut f, deadline()).await,
