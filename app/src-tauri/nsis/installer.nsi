@@ -1036,7 +1036,7 @@ Function ValidateRegisteredDestination
     StrCpy $R0 "{{this.[1]}}" 32
     ${If} $R0 == "cloud-provider-v4-session-local\"
     ${OrIf} $R0 == "cloud-provider-v4-session-local/"
-      Push "$INSTDIR\{{this.[1]}}"
+      Push "$INSTDIR\\{{this.[1]}}"
       Call CheckProviderResource
     ${EndIf}
   {{/each}}
@@ -1396,7 +1396,7 @@ Section Uninstall
     StrCpy $R0 "{{this.[1]}}" 32
     ${If} $R0 == "cloud-provider-v4-session-local\"
     ${OrIf} $R0 == "cloud-provider-v4-session-local/"
-      Push "$INSTDIR\{{this.[1]}}"
+      Push "$INSTDIR\\{{this.[1]}}"
       Call un.CheckProviderResource
     ${EndIf}
   {{/each}}

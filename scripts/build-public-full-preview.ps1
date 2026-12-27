@@ -24,6 +24,9 @@ try{
 if((& git -C $root rev-parse HEAD) -ne $commit){throw 'Source revision changed during build'}
 & git -C $root diff --quiet HEAD
 if($LASTEXITCODE -ne 0){throw 'Source changed during build'}
+$rendered=Join-Path $env:CARGO_TARGET_DIR 'release/nsis/x64/installer.nsi'
+& (Join-Path $root 'scripts/test-public-provider-rendered-path.ps1') -GeneratedInstaller $rendered -TestWorkspace (Join-Path $env:CARGO_TARGET_DIR ('rendered-path-regression-'+[Guid]::NewGuid().ToString('N')))
+if($LASTEXITCODE -ne 0){throw 'Rendered installer regression failed'}
 $setup=Join-Path $env:CARGO_TARGET_DIR ('release/bundle/nsis/'+$id.Setup)
 $app=Join-Path $env:CARGO_TARGET_DIR ('release/'+$id.App)
 & node (Join-Path $root 'scripts/verify-pe-icons.mjs') (Join-Path $root 'app/src-tauri/icons/icon.ico') $app $setup

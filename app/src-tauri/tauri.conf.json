@@ -1,6 +1,6 @@
 {
     "productName": "iPixly",
-    "version": "0.3.5",
+    "version": "0.3.6",
     "identifier": "com.ifoto.app",
     "build": {
         "beforeDevCommand": "pnpm dev",
