@@ -8,6 +8,8 @@ use ipixly_core::jobs::QueueSummary;
 const OPEN:&str="ipixly.tray.open";
 const TOGGLE:&str="ipixly.tray.toggle";
 const CLOSE:&str="ipixly.tray.close";
+const SYNC:&str="ipixly.tray.sync";
+const AUTO_PAUSE:&str="ipixly.tray.auto-pause";
 static ACTION:AtomicBool=AtomicBool::new(false);
 static READY:AtomicBool=AtomicBool::new(false);
 pub(crate) fn can_hide(app:&AppHandle)->bool{
@@ -61,9 +63,19 @@ fn snapshot(app:&AppHandle)->Option<Display>{
         let paused=w.paused.load(Ordering::Acquire);
         display(Some(&summary),paused,w.resetting.load(Ordering::Acquire),wifi)
     }else{display(None,false,false,wifi)};
-    Some(with_cloud_activity(observed, cloud))
+    let mut observed = with_cloud_activity(observed, cloud);
+    let other_running = g.background.iter().filter(|archive| archive.worker.progress().running).count();
+    if other_running > 0 {
+        observed.tooltip.push_str(&format!(" · фоновые архивы: {other_running}"));
+        if observed.bar == Bar::None { observed.bar = Bar::Indeterminate; }
+    }
+    Some(observed)
 }
-pub(crate) fn open(app:&AppHandle){if let Some(w)=app.get_webview_window("main"){let _=w.unminimize();let _=w.show();let _=w.set_focus();}}
+pub(crate) fn open(app: &AppHandle) {
+    let app = app.clone();
+    let owner = app.clone();
+    let _ = app.run_on_main_thread(move || { let _ = crate::mini::show_main(&owner); });
+}
 fn inform(app:&AppHandle,message:impl Into<String>){open(app);app.dialog().message(message.into()).title("iPixly").show(|_|{});}
 fn toggle(app:&AppHandle)->Result<(),String>{
     // Re-read the current worker on the actual menu action, never trust text.
@@ -93,6 +105,7 @@ fn request_exit(app:&AppHandle)->Result<(),String>{
     let exit_app=app.clone();
     app.run_on_main_thread(move||{
         crate::native_player_commands::stop_all_on_main();
+        READY.store(false, Ordering::Release);
         exit_app.exit(0);
     }).map_err(|_|"Не удалось завершить iPixly; очередь сохранена.".into())
 }
@@ -111,59 +124,65 @@ fn close_safely(app:&AppHandle)->Result<(),String>{
     let _cloud_inhibit=cloud.inhibit(true)?;
     let auto=app.state::<crate::apple_auto::AutoState>();let _auto=auto.inhibit_close()?;
     let state=app.state::<Mutex<AppState>>();
-    let owner={
-        let g=state.lock().map_err(|_|"Архив недоступен")?;
-        if let (Some(a),Some(w))=(&g.archive,&g.importer){
-            if w.resetting.load(Ordering::Acquire){return Err("Дождитесь завершения сброса очереди.".into())}
-            let s=a.jobs.queue_summary().map_err(|_|"Очередь недоступна")?;
-            if s.discovered+s.queued+s.copying+s.verifying+s.paused>0{w.pause();a.jobs.park_folder().map_err(|_|"Не удалось приостановить очередь")?;}
-            Some(w.clone())
-        }else{None}
-    };
-    // Wait off the UI thread for the one current verified import; do not
-    // terminate the process or force-close the window if the lease is busy.
+    let owners = state.lock().map_err(|_| "Архив недоступен")?.manual_archives();
+    let mut queues = Vec::new();
+    for owner in &owners {
+        if owner.worker.resetting.load(Ordering::Acquire) { return Err("Дождитесь сброса очереди".into()) }
+        queues.push(owner.jobs(false)?);
+    }
+    for (owner, jobs) in owners.iter().zip(&queues) {
+        owner.worker.pause();
+        jobs.park_folder().map_err(|_| "Не удалось приостановить очередь")?;
+    }
     let deadline=Instant::now()+Duration::from_secs(30);
-    loop{
+    loop {
         #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app"))]
-        if cloud.busy(){if Instant::now()>=deadline{return Err("Дождитесь завершения синхронизации iCloud".into())}std::thread::sleep(Duration::from_millis(100));continue}
-        if auto.busy(){if Instant::now()>=deadline{return Err("Дождитесь завершения автоимпорта iPhone".into())}std::thread::sleep(Duration::from_millis(100));continue}
-        if let Ok(g)=state.try_lock(){
-            let same=match (&owner,&g.importer){(None,None)=>true,(Some(a),Some(b))=>Arc::ptr_eq(a,b),_=>false};
-            if !same{return Err("Архив сменился. Повторите закрытие.".into())}
-            if let Some(w)=&owner{
-                if w.resetting.load(Ordering::Acquire){return Err("Дождитесь завершения сброса очереди.".into())}
-                if let Ok(_gate)=w.gate.try_lock(){
-                    let a=g.archive.as_ref().ok_or("Архив недоступен")?;
-                    let s=a.jobs.queue_summary().map_err(|_|"Очередь недоступна")?;
-                    if s.copying==0&&s.verifying==0{
-                        // A concurrent resume from the visible UI cannot start
-                        // a new lease after this final archive/gate check.
-                        w.pause();if a.jobs.folder_pending().map_err(|_|"Очередь недоступна")?>0{a.jobs.park_folder().map_err(|_|"Очередь недоступна")?;}
-                        w.stop.store(true,Ordering::Release);w.wake();
-                        return request_exit(app)
-                    }
+        let cloud_busy = cloud.busy();
+        #[cfg(not(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app")))]
+        let cloud_busy = false;
+        if !cloud_busy && !auto.busy() {
+            if let Ok(current) = state.try_lock() {
+                let active = current.manual_archives();
+                if active.len() != owners.len() || !active.iter().all(|a| owners.iter().any(|b| Arc::ptr_eq(&a.worker, &b.worker))) {
+                    return Err("Открытые архивы изменились. Повторите выход.".into());
                 }
-            }else{
-                return request_exit(app)
+                let gates = owners.iter().map(|owner| owner.worker.gate.try_lock()).collect::<Result<Vec<_>,_>>();
+                if let Ok(_gates) = gates {
+                    for (owner, jobs) in owners.iter().zip(&queues) {
+                        if owner.worker.resetting.load(Ordering::Acquire) { return Err("Дождитесь сброса очереди".into()) }
+                        owner.worker.pause();
+                        jobs.park_folder().map_err(|_| "Не удалось сохранить очередь")?;
+                    }
+                    for owner in &owners {
+                        owner.worker.stop.store(true,Ordering::Release);
+                        owner.worker.wake();
+                    }
+                    return request_exit(app);
+                }
             }
         }
-        if Instant::now()>=deadline{return Err("Очередь поставлена на паузу. Дождитесь завершения текущего файла и закройте приложение ещё раз.".into())}
+        if Instant::now()>=deadline{return Err("Очереди поставлены на паузу. Дождитесь завершения текущего файла и повторите выход.".into())}
         std::thread::sleep(Duration::from_millis(150));
     }
 }
+
 pub fn setup(app:&AppHandle)->tauri::Result<()>{
     READY.store(false,Ordering::Release);
     let Some(tray)=app.tray_by_id("ipixly-tray") else{return Ok(())};
-    let item_open=MenuItem::with_id(app,OPEN,"Развернуть",true,None::<&str>)?;
+    let item_open=MenuItem::with_id(app,OPEN,"Открыть iPixly",true,None::<&str>)?;
     let item_toggle=MenuItem::with_id(app,TOGGLE,"Пауза",false,None::<&str>)?;
-    let item_close=MenuItem::with_id(app,CLOSE,"Закрыть",true,None::<&str>)?;
-    let menu=Menu::with_items(app,&[&item_open,&item_toggle,&item_close])?;
+    let item_sync=MenuItem::with_id(app,SYNC,"Синхронизировать сейчас",true,None::<&str>)?;
+    let item_auto=MenuItem::with_id(app,AUTO_PAUSE,"Пауза автоимпорта",true,None::<&str>)?;
+    let item_close=MenuItem::with_id(app,CLOSE,"Выйти",true,None::<&str>)?;
+    let menu=Menu::with_items(app,&[&item_open,&item_sync,&item_auto,&item_toggle,&item_close])?;
     tray.set_menu(Some(menu))?;
     tray.set_show_menu_on_left_click(false)?;
     tray.on_menu_event(|app,event|{
         let id=event.id().as_ref();
         if id==OPEN{open(app);return}
         if id==CLOSE{request_close(app);return}
+        if id==SYNC{crate::mini::sync_now(app);return}
+        if id==AUTO_PAUSE{crate::mini::toggle_automatic_pause(app);return}
         if id!=TOGGLE{return}
         let Some(action)=Action::enter() else{return};
         let app=app.clone();
@@ -177,8 +196,16 @@ pub fn setup(app:&AppHandle)->tauri::Result<()>{
     let app=app.clone();
     std::thread::spawn(move||{
         let mut last:Option<Display>=None;
-        while app.get_webview_window("main").is_some(){
-            if let Some(d)=snapshot(&app){
+        let mut last_auto_pause = false;
+        while READY.load(Ordering::Acquire){
+            let paused = crate::mini::automatic_paused();
+            if paused != last_auto_pause {
+                let _ = item_auto.set_text(if paused { "Продолжить автоимпорт" } else { "Пауза автоимпорта" });
+                let _ = item_sync.set_enabled(!paused);
+                last_auto_pause = paused;
+            }
+            if let Some(mut d)=snapshot(&app){
+                if paused { d.tooltip.push_str(" · автоимпорт на паузе"); }
                 if last.as_ref()!=Some(&d){
                     let _=tray.set_tooltip(Some(&d.tooltip));
                     let _=item_toggle.set_text(d.label);

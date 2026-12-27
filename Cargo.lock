@@ -1778,7 +1778,7 @@ dependencies = [
 
 [[package]]
 name = "ipixly-app"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "base64 0.22.1",
  "flate2",

@@ -1,44 +1,109 @@
 use crate::{importer::ImporterHandle, state::AppState, usb::{self,GalleryMeta,UsbFile}};
 use serde::Serialize;
-use std::{collections::{HashMap,HashSet},sync::{Arc,Mutex,atomic::{AtomicBool,AtomicU64,Ordering}}};
+use std::{collections::{HashMap,HashSet},sync::{Arc,Mutex,Weak,atomic::{AtomicBool,AtomicU64,Ordering}}};
 use tauri::{AppHandle,Manager,State};
 
 const MAX_ITEMS:usize=100_000;
 static NEXT_TOKEN:AtomicU64=AtomicU64::new(1);
 
 #[derive(Default)]
-pub struct UsbSessionState(Arc<Mutex<Registry>>,Arc<Mutex<()>>);
-impl UsbSessionState{pub fn io_gate(&self)->Arc<Mutex<()>>{self.1.clone()}}
-impl UsbSessionState{
+struct UsbTransport {
+    gate: Arc<Mutex<()>>,
+    pairing: Arc<AtomicBool>,
+}
+
+#[derive(Clone, Default)]
+pub struct UsbSessionState(Arc<Mutex<Registry>>, Arc<Mutex<HashMap<String, Weak<UsbTransport>>>>);
+impl UsbSessionState {
+    fn transport(&self, device: &str) -> Result<Arc<UsbTransport>, String> {
+        let mut transports = self.1.lock().map_err(|_| "USB connection unavailable")?;
+        transports.retain(|_, lane| lane.strong_count() != 0);
+        if let Some(lane) = transports.get(device).and_then(Weak::upgrade) { return Ok(lane); }
+        let lane = Arc::new(UsbTransport::default());
+        transports.insert(device.to_owned(), Arc::downgrade(&lane));
+        Ok(lane)
+    }
+
+    pub(crate) fn with_device_io<T>(&self, device: &str, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let lane = self.transport(device)?;
+        let _io = lane.gate.lock().map_err(|_| "USB connection unavailable")?;
+        f()
+    }
+
     /// Exact current scan identity, in addition to the importer's device/path
     /// allowlist. Stale pages cannot read a replacement scan of the same phone.
     pub(crate) fn thumbnail_grant(&self,worker:&Arc<ImporterHandle>,token:&str,device:&str,paths:&[String])->Result<(Vec<UsbFile>,Arc<AtomicBool>),String>{
         let r=self.0.lock().map_err(|_|"USB session unavailable")?;
-        let s=r.scan.as_ref().filter(|s|matches(s,token)&&s.device==device&&Arc::ptr_eq(&s.worker,worker)).ok_or("USB gallery replaced")?;
+        let s=r.scans.get(token).filter(|s|matches(s,token)&&s.device==device&&Arc::ptr_eq(&s.worker,worker)).ok_or("USB gallery replaced")?;
         if paths.is_empty()||paths.len()>8||paths.iter().any(|p|!s.paths.contains(p)){return Err("File not in current USB scan".into())}
         Ok((worker.usb_preview_files(device,paths)?,s.cancel.clone()))
     }
     pub(crate) fn thumbnail_grant_current(&self,worker:&Arc<ImporterHandle>,token:&str,device:&str,cancel:&Arc<AtomicBool>)->bool{
-        self.0.lock().ok().and_then(|r|r.scan.as_ref().map(|s|matches(s,token)&&s.device==device&&Arc::ptr_eq(&s.worker,worker)&&Arc::ptr_eq(&s.cancel,cancel))).unwrap_or(false)
+        self.0.lock().ok().and_then(|r|r.scans.get(token).map(|s|matches(s,token)&&s.device==device&&Arc::ptr_eq(&s.worker,worker)&&Arc::ptr_eq(&s.cancel,cancel))).unwrap_or(false)
     }
-    /// Hold registry while the caller matches and commits a resumed queue.
-    /// A replaced/cancelled scan or archive switch cannot race validation.
+    pub(crate) fn enqueue_scope_current(&self, worker: &Arc<ImporterHandle>, token: &str, device: &str) -> bool {
+        self.0.lock().is_ok_and(|registry| registry.scans.get(token).is_some_and(|scan| {
+            matches(scan, token) && scan.device == device && Arc::ptr_eq(&scan.worker, worker)
+        }))
+    }
+    /// USB identity is available as soon as the user selects the device.
+    /// The caller validates the cable and Apple trust independently of AFC.
+    pub(crate) fn wifi_setup_selection(&self, worker: &Arc<ImporterHandle>) -> Option<WifiSelection> {
+        let registry = self.0.lock().ok()?;
+        let scan = registry.for_worker(worker).filter(|scan| matches(scan, &scan.token))?;
+        Some(WifiSelection {
+            token: scan.token.clone(),
+            device: scan.device.clone(),
+            replaced: scan.wifi_replaced.clone(),
+        })
+    }
+
+    pub(crate) fn prioritize_wifi_setup(&self, device: &str) -> Result<WifiSetupPriority, String> {
+        let lane = self.transport(device)?;
+        lane.pairing.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| "Подключение уже настраивается".to_string())?;
+        Ok(WifiSetupPriority(lane))
+    }
+
+    // Other features that require a complete USB inventory keep that check.
     pub(crate) fn wifi_selection(&self,worker:&Arc<ImporterHandle>)->Result<WifiSelection,String>{
         let r=self.0.lock().map_err(|_|"USB session unavailable")?;
-        let s=r.scan.as_ref().filter(|s|s.phase=="done"&&matches(s,&s.token)&&Arc::ptr_eq(&s.worker,worker)).ok_or("Сначала выберите iPhone и дождитесь полного списка USB")?;
-        if r.preview.as_ref().is_some_and(|p|p.pending||p.fallback_busy||p.file.is_some()){return Err("Закройте просмотр USB перед проверкой Wi-Fi".into())}
+        let s=r.for_worker(worker).filter(|s|s.phase=="done"&&matches(s,&s.token)).ok_or("Сначала выберите iPhone и дождитесь полного списка USB")?;
+        if r.preview.as_ref().is_some_and(|p|p.scan_token==s.token&&(p.pending||p.fallback_busy||p.file.is_some())){return Err("Закройте просмотр USB перед проверкой Wi-Fi".into())}
         Ok(WifiSelection{token:s.token.clone(),device:s.device.clone(),replaced:s.wifi_replaced.clone()})
     }
     /// Cable loss cancels scan but not this exact selected generation; replacement does.
     pub(crate) fn wifi_selection_current(&self,worker:&Arc<ImporterHandle>,selection:&WifiSelection)->bool{
-        self.0.lock().ok().and_then(|r|r.scan.as_ref().map(|s|Arc::ptr_eq(&s.worker,worker)&&s.token==selection.token&&s.device==selection.device&&Arc::ptr_eq(&s.wifi_replaced,&selection.replaced)&&!selection.replaced.load(Ordering::Acquire)&&!worker.stop.load(Ordering::Acquire))).unwrap_or(false)
+        self.0.lock().ok().and_then(|r|r.scans.get(&selection.token).map(|s|Arc::ptr_eq(&s.worker,worker)&&s.token==selection.token&&s.device==selection.device&&Arc::ptr_eq(&s.wifi_replaced,&selection.replaced)&&!selection.replaced.load(Ordering::Acquire)&&!worker.stop.load(Ordering::Acquire))).unwrap_or(false)
     }
     pub(crate) fn with_completed_scan<T>(&self,worker:&Arc<ImporterHandle>,f:impl FnOnce(Option<&str>)->Result<T,String>)->Result<T,String>{
         let r=self.0.lock().map_err(|_|"Список USB недоступен")?;
-        let device=r.scan.as_ref().filter(|s|s.phase=="done"&&matches(s,&s.token)&&Arc::ptr_eq(&s.worker,worker)).map(|s|s.device.as_str());
+        let device=r.for_worker(worker).filter(|s|s.phase=="done"&&matches(s,&s.token)).map(|s|s.device.as_str());
         f(device)
     }
 }
+pub(crate) struct WifiSetupPriority(Arc<UsbTransport>);
+impl WifiSetupPriority {
+    pub(crate) fn lock(&self) -> Result<std::sync::MutexGuard<'_, ()>, String> {
+        use std::{sync::TryLockError, time::{Duration, Instant}};
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            match self.0.gate.try_lock() {
+                Ok(lease) => return Ok(lease),
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(_) => return Err("Завершите просмотр USB и повторите подключение".into()),
+            }
+        }
+    }
+}
+impl Drop for WifiSetupPriority {
+    fn drop(&mut self) {
+        self.0.pairing.store(false, Ordering::Release);
+    }
+}
+
 #[cfg(windows)]
 pub(crate) struct NativeUsbGrant {
     pub(crate) owner: Arc<tempfile::NamedTempFile>,
@@ -52,8 +117,8 @@ impl UsbSessionState {
     pub(crate) fn native_video_grant(&self, request: &str) -> Result<NativeUsbGrant,String> {
         if !valid_request(request) { return Err("Invalid preview request".into()) }
         let r = self.0.lock().map_err(|_|"USB session unavailable")?;
-        let s = r.scan.as_ref().filter(|s|matches(s,&s.token)).ok_or("USB scan cancelled")?;
         let p = r.preview.as_ref().filter(|p|p.request==request&&!p.pending&&!p.cancel.load(Ordering::Acquire)).ok_or("USB preview cancelled")?;
+        let s = r.scans.get(&p.scan_token).filter(|s|matches(s,&s.token)).ok_or("USB scan cancelled")?;
         let f = s.files.iter().find(|f|f.path==p.source_path&&f.size==p.source_size&&f.modified==p.source_modified&&is_movie(f)).ok_or("Video no longer in gallery")?;
         let owner = p.file.clone().ok_or("USB video original unavailable")?;
         if p.allowed_path.is_none() || f.size==0 || owner.as_file().metadata().map_err(|_|"USB preview unavailable")?.len()!=f.size {
@@ -68,14 +133,24 @@ impl UsbSessionState {
 #[derive(Clone)]
 pub(crate) struct WifiSelection{pub(crate) token:String,pub(crate) device:String,pub(crate) replaced:Arc<AtomicBool>}
 #[derive(Default)]
-struct Registry {scan:Option<Scan>,preview:Option<Preview>}
+struct Registry {scans:HashMap<String,Scan>,preview:Option<Preview>}
+impl Registry {
+    fn for_worker(&self, worker: &Arc<ImporterHandle>) -> Option<&Scan> {
+        self.scans.values().find(|scan| Arc::ptr_eq(&scan.worker, worker))
+    }
+    fn active_preview_scan(&self, request: &str) -> bool {
+        self.preview.as_ref().filter(|p| p.request==request)
+            .and_then(|p| self.scans.get(&p.scan_token))
+            .is_some_and(|s| matches(s,&s.token))
+    }
+}
 struct Scan {
     token:String,device:String,worker:Arc<ImporterHandle>,cancel:Arc<AtomicBool>,wifi_replaced:Arc<AtomicBool>,
     phase:&'static str,metadata_available:Option<bool>,error:Option<String>,
     files:Vec<UsbFile>,media:HashMap<String,GalleryMeta>,paths:HashSet<String>,
     db_counts:Option<ipixly_core::apple_metadata::PhotoCounts>,collection_capabilities:Option<CollectionCapabilities>,scanned_candidates:usize,excluded_or_unknown:usize,observed_primary_rows:HashSet<i64>,
 }
-struct Preview {request:String,cancel:Arc<AtomicBool>,file:Option<Arc<tempfile::NamedTempFile>>,allowed_path:Option<std::path::PathBuf>,pending:bool,
+struct Preview {request:String,scan_token:String,cancel:Arc<AtomicBool>,file:Option<Arc<tempfile::NamedTempFile>>,allowed_path:Option<std::path::PathBuf>,pending:bool,
     source_path:String,source_size:u64,source_modified:i64,fallback:Option<tempfile::NamedTempFile>,allowed_fallback:Option<std::path::PathBuf>,fallback_busy:bool}
 #[derive(Serialize)]
 pub struct ScanStarted {token:String}
@@ -138,27 +213,58 @@ fn revoke<R:tauri::Runtime>(app:&AppHandle<R>,preview:&mut Option<Preview>){
 }
 fn matches(scan:&Scan,token:&str)->bool{scan.token==token&&!scan.cancel.load(Ordering::Acquire)&&!scan.worker.stop.load(Ordering::Acquire)}
 fn finish(reg:&Arc<Mutex<Registry>>,token:&str,phase:&'static str,error:Option<String>){
-    if let Ok(mut r)=reg.lock(){if let Some(s)=r.scan.as_mut().filter(|s|matches(s,token)){s.phase=phase;s.error=error;}}
+    if let Ok(mut r)=reg.lock(){if let Some(s)=r.scans.get_mut(token).filter(|s|matches(s,token)){s.phase=phase;s.error=error;}}
 }
 async fn cancelled(flag:&AtomicBool){
     while !flag.load(Ordering::Acquire){tokio::time::sleep(std::time::Duration::from_millis(150)).await;}
-}fn scan_loop(reg:Arc<Mutex<Registry>>,token:String,device:String,worker:Arc<ImporterHandle>,cancel:Arc<AtomicBool>,raw:bool,io_gate:Arc<Mutex<()>>,meta:std::path::PathBuf)->Result<(),String>{
+}
+
+fn scan_io<T, F: std::future::Future<Output = Result<T, String>>>(
+    rt: &tokio::runtime::Runtime, gate: &Mutex<()>, stop: &AtomicBool,
+    pairing: &AtomicBool, device: &str, mut operation: impl FnMut() -> F,
+) -> Result<Option<T>, String> {
+    while !stop.load(Ordering::Acquire) {
+        if pairing.load(Ordering::Acquire) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            continue;
+        }
+        let _io = gate.lock().map_err(|_| "USB connection unavailable")?;
+        if pairing.load(Ordering::Acquire) { continue; }
+        let _device = match crate::wifi_apple_probe::lan::DeviceLease::take(device) {
+            Ok(lease) => lease,
+            Err(_) => {
+                drop(_io);
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                continue;
+            }
+        };
+        let result = rt.block_on(async {
+            tokio::select! {
+                biased;
+                _ = cancelled(stop) => None,
+                _ = cancelled(pairing) => None,
+                value = operation() => Some(value),
+            }
+        });
+        if let Some(value) = result { return value.map(Some); }
+        // Dropping an interrupted read disposes of its AFC and scratch. Wait
+        // for explicit pairing to finish, then retry from the same cursor.
+    }
+    Ok(None)
+}
+
+fn scan_loop(reg:Arc<Mutex<Registry>>,token:String,device:String,worker:Arc<ImporterHandle>,cancel:Arc<AtomicBool>,raw:bool,lane:Arc<UsbTransport>,meta:std::path::PathBuf)->Result<(),String>{
     let rt=usb::runtime()?;
     let acquired=if raw{None}else{
-        let _io=io_gate.lock().map_err(|_|"USB connection unavailable")?;
-        if cancel.load(Ordering::Acquire){return Ok(())}
-        // Fresh, dedicated owned AFC, no prior operations. Acquisition owns
-        // its scratch and bounds reads, which disappear when it returns.
-        rt.block_on(async{
-            tokio::select!{
-                _=cancelled(&cancel)=>Ok(None),
-                value=async{let afc=usb::connect(&device).await?;Ok::<_,String>(crate::apple_photo_acquisition::read_apple_photo_index(afc).await.ok())}=>value
-            }
-        })?
+        let Some(index) = scan_io(&rt, &lane.gate, &cancel, &lane.pairing, &device, || async {
+            let afc = usb::connect(&device).await?;
+            Ok(crate::apple_photo_acquisition::read_apple_photo_index(afc).await.ok())
+        })? else { return Ok(()) };
+        index
     };
     {
         let mut r=reg.lock().map_err(|_|"Scan unavailable")?;
-        let Some(s)=r.scan.as_mut().filter(|s|matches(s,&token)) else{return Ok(())};
+        let Some(s)=r.scans.get_mut(&token).filter(|s|matches(s,&token)) else{return Ok(())};
         s.metadata_available=Some(acquired.is_some());s.db_counts=acquired.as_ref().map(|i|i.counts());s.collection_capabilities=acquired.as_ref().map(|i|CollectionCapabilities::from_index(i));
         if acquired.is_none()&&!raw{s.phase="needs_raw";return Ok(())}
         s.phase="scanning";
@@ -174,21 +280,15 @@ async fn cancelled(flag:&AtomicBool){
     loop{
         if cancel.load(Ordering::Acquire)||worker.stop.load(Ordering::Acquire){return Ok(())}
         // Give visible thumbnails and an explicit viewer priority at each batch boundary.
-        while reg.lock().map_err(|_|"Scan unavailable")?.preview.as_ref().is_some_and(|p|p.pending){
+        while reg.lock().map_err(|_|"Scan unavailable")?.preview.as_ref().is_some_and(|p|p.scan_token==token&&p.pending){
             if cancel.load(Ordering::Acquire)||worker.stop.load(Ordering::Acquire){return Ok(())}
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        let _io=io_gate.lock().map_err(|_|"USB connection unavailable")?;
-        if cancel.load(Ordering::Acquire){return Ok(())}
-        let batch=rt.block_on(async{tokio::select!{
-            _=cancelled(&cancel)=>Ok(None),
-            value=usb::gallery(&device,cursor,acquired.as_ref(),raw)=>value.map(Some)
-        }})?;
-        let Some(batch)=batch else{return Ok(())};
-        drop(_io);
+        let Some(batch) = scan_io(&rt, &lane.gate, &cancel, &lane.pairing, &device, ||
+            usb::gallery(&device, cursor.clone(), acquired.as_ref(), raw))? else { return Ok(()) };
         cursor=batch.next;
         let mut r=reg.lock().map_err(|_|"Scan unavailable")?;
-        let Some(s)=r.scan.as_mut().filter(|s|matches(s,&token)) else{return Ok(())};
+        let Some(s)=r.scans.get_mut(&token).filter(|s|matches(s,&token)) else{return Ok(())};
         s.scanned_candidates+=batch.scanned_candidates;s.excluded_or_unknown+=batch.excluded_or_unknown;s.observed_primary_rows.extend(batch.observed_primary_rows);
         let unique:Vec<_>=batch.files.into_iter().filter(|f|!s.paths.contains(&f.path)).collect();
         if s.files.len().saturating_add(unique.len())>MAX_ITEMS{
@@ -205,24 +305,31 @@ async fn cancelled(flag:&AtomicBool){
 }
 
 #[tauri::command]
-pub fn usb_scan_start(app:AppHandle,state:State<'_,Mutex<AppState>>,sessions:State<'_,UsbSessionState>,device:String,raw:bool)->Result<ScanStarted,String>{
+pub fn usb_scan_start(app:AppHandle,state:State<'_,Mutex<AppState>>,sessions:State<'_,UsbSessionState>,archive:String,device:String,raw:bool)->Result<ScanStarted,String>{
     let worker=get_worker(&state)?;
     let meta={let g=state.lock().map_err(|_|"Archive unavailable")?;
         if !g.importer.as_ref().is_some_and(|w|Arc::ptr_eq(w,&worker)){return Err("Archive changed".into())}
-        g.archive.as_ref().ok_or("Archive unavailable")?.meta.clone()
+        g.archive.as_ref().filter(|selected| selected.root==std::path::Path::new(&archive)).ok_or("Archive changed")?.meta.clone()
     };
     let token=NEXT_TOKEN.fetch_add(1,Ordering::Relaxed).to_string();
     let cancel=Arc::new(AtomicBool::new(false));
     {
         let mut r=sessions.0.lock().map_err(|_|"USB session unavailable")?;
-        if let Some(old)=r.scan.take(){old.wifi_replaced.store(true,Ordering::Release);old.cancel.store(true,Ordering::Release);let _=old.worker.remember_usb_gallery(old.device,&[],false);}
-        revoke(&app,&mut r.preview);
+        r.scans.retain(|_, scan| !scan.worker.stop.load(Ordering::Acquire));
+        if let Some(prior) = r.for_worker(&worker).map(|scan| scan.token.clone()) {
+            if let Some(old) = r.scans.remove(&prior) {
+                old.wifi_replaced.store(true,Ordering::Release);
+                old.cancel.store(true,Ordering::Release);
+                let _ = old.worker.remember_usb_gallery(old.device,&[],false);
+            }
+            if r.preview.as_ref().is_some_and(|p| p.scan_token==prior) { revoke(&app,&mut r.preview); }
+        }
         worker.remember_usb_gallery(device.clone(),&[],false)?;
-        r.scan=Some(Scan{token:token.clone(),device:device.clone(),worker:worker.clone(),cancel:cancel.clone(),wifi_replaced:Arc::new(AtomicBool::new(false)),phase:if raw{"scanning"}else{"metadata"},metadata_available:None,error:None,files:Vec::new(),media:HashMap::new(),paths:HashSet::new(),db_counts:None,collection_capabilities:None,scanned_candidates:0,excluded_or_unknown:0,observed_primary_rows:HashSet::new()});
+        r.scans.insert(token.clone(),Scan{token:token.clone(),device:device.clone(),worker:worker.clone(),cancel:cancel.clone(),wifi_replaced:Arc::new(AtomicBool::new(false)),phase:if raw{"scanning"}else{"metadata"},metadata_available:None,error:None,files:Vec::new(),media:HashMap::new(),paths:HashSet::new(),db_counts:None,collection_capabilities:None,scanned_candidates:0,excluded_or_unknown:0,observed_primary_rows:HashSet::new()});
     }
-    let reg=sessions.0.clone();let id=token.clone();let io_gate=sessions.io_gate();
+    let reg=sessions.0.clone();let id=token.clone();let lane=sessions.transport(&device)?;
     if std::thread::Builder::new().name("ipixly-usb-scan".into()).spawn(move||{
-        if let Err(e)=scan_loop(reg.clone(),id.clone(),device,worker,cancel,raw,io_gate,meta){finish(&reg,&id,"error",Some(e))}
+        if let Err(e)=scan_loop(reg.clone(),id.clone(),device,worker,cancel,raw,lane,meta){finish(&reg,&id,"error",Some(e))}
     }).is_err(){finish(&sessions.0,&token,"error",Some("Could not start USB scan".into()))}
     Ok(ScanStarted{token})
 }
@@ -233,7 +340,7 @@ fn page_end(loaded:usize,offset:usize,limit:usize)->Result<usize,String>{
 pub fn usb_scan_poll(sessions:State<'_,UsbSessionState>,token:String,offset:usize,limit:usize)->Result<ScanPage,String>{
     if limit==0||limit>500{return Err("Invalid gallery page size".into())}
     let r=sessions.0.lock().map_err(|_|"USB session unavailable")?;
-    let s=r.scan.as_ref().filter(|s|s.token==token).ok_or("USB session replaced")?;
+    let s=r.scans.get(&token).ok_or("USB session replaced")?;
     let end=page_end(s.files.len(),offset,limit)?;
     let files=s.files[offset..end].to_vec();
     let media=files.iter().filter_map(|f|s.media.get(&f.path).map(|m|(f.path.clone(),m.clone()))).collect();
@@ -242,10 +349,10 @@ pub fn usb_scan_poll(sessions:State<'_,UsbSessionState>,token:String,offset:usiz
 #[tauri::command]
 pub fn usb_scan_cancel(app:AppHandle,sessions:State<'_,UsbSessionState>,token:String)->Result<(),String>{
     let mut r=sessions.0.lock().map_err(|_|"USB session unavailable")?;
-    if let Some(s)=r.scan.as_mut().filter(|s|s.token==token){
+    if let Some(s)=r.scans.get_mut(&token){
         s.cancel.store(true,Ordering::Release);s.phase="cancelled";
         let _=s.worker.remember_usb_gallery(s.device.clone(),&[],false);
-        revoke(&app,&mut r.preview);
+        if r.preview.as_ref().is_some_and(|p| p.scan_token==token) { revoke(&app,&mut r.preview); }
     }
     Ok(())
 }
@@ -263,21 +370,21 @@ fn cached_preview(p:&Preview,f:&UsbFile)->Option<Arc<tempfile::NamedTempFile>>{
 pub async fn usb_preview_open(app:AppHandle,state:State<'_,Mutex<AppState>>,sessions:State<'_,UsbSessionState>,token:String,device:String,path:String,request:String)->Result<PreviewDto,String>{
     if !valid_request(&request){return Err("Invalid viewer request".into())}
     let worker=get_worker(&state)?;
-    let reg=sessions.0.clone(); let preview_gate=sessions.1.clone();
+    let reg=sessions.0.clone(); let lane=sessions.transport(&device)?;
     let cancel=Arc::new(AtomicBool::new(false));
     let (file,companion)={
         let mut r=reg.lock().map_err(|_|"USB session unavailable")?;
-        let s=r.scan.as_ref().filter(|s|matches(s,&token)&&s.device==device&&Arc::ptr_eq(&s.worker,&worker)).ok_or("USB gallery is stale")?;
+        let s=r.scans.get(&token).filter(|s|matches(s,&token)&&s.device==device&&Arc::ptr_eq(&s.worker,&worker)).ok_or("USB gallery is stale")?;
         let file=s.files.iter().find(|f|f.path==path).cloned().ok_or("Item is not in the current gallery")?;
         let _=worker.usb_preview_files(&device,&[path.clone()])?;
         let companion=reciprocal_candidate(&s.media,&s.paths,&path);
         revoke(&app,&mut r.preview);
-        r.preview=Some(Preview{request:request.clone(),cancel:cancel.clone(),file:None,allowed_path:None,pending:true,source_path:file.path.clone(),source_size:file.size,source_modified:file.modified,fallback:None,allowed_fallback:None,fallback_busy:false});
+        r.preview=Some(Preview{request:request.clone(),scan_token:token.clone(),cancel:cancel.clone(),file:None,allowed_path:None,pending:true,source_path:file.path.clone(),source_size:file.size,source_modified:file.modified,fallback:None,allowed_fallback:None,fallback_busy:false});
         (file,companion)
     };
     let final_reg=reg.clone();let final_cancel=cancel.clone();let final_request=request.clone();
     let result=tauri::async_runtime::spawn_blocking(move||{
-        let _gate=preview_gate.lock().map_err(|_|"Viewer unavailable")?;if cancel.load(Ordering::Acquire){return Err("Viewer request cancelled".into())}
+        let _gate=lane.gate.lock().map_err(|_|"Viewer unavailable")?;if cancel.load(Ordering::Acquire){return Err("Viewer request cancelled".into())}
         let rt=usb::runtime()?;
         let format=usb::preview_format(&file);let unavailable_reason=preview_limit_reason(&file);
         // A small iOS JPEG thumbnail is also provided as a codec fallback.
@@ -286,7 +393,7 @@ pub async fn usb_preview_open(app:AppHandle,state:State<'_,Mutex<AppState>>,sess
             rt.block_on(usb::preview_original(&device,&file,&cancel)).ok()
         }else{None};
         let mut r=reg.lock().map_err(|_|"USB session unavailable")?;
-        if !r.scan.as_ref().is_some_and(|s|matches(s,&token))||!r.preview.as_ref().is_some_and(|p|p.request==request&&Arc::ptr_eq(&p.cancel,&cancel)&&!p.cancel.load(Ordering::Acquire)){return Err("Viewer request cancelled".into())}
+        if !r.scans.get(&token).is_some_and(|s|matches(s,&token))||!r.preview.as_ref().is_some_and(|p|p.request==request&&Arc::ptr_eq(&p.cancel,&cancel)&&!p.cancel.load(Ordering::Acquire)){return Err("Viewer request cancelled".into())}
         r.preview.as_mut().unwrap().pending=false;
         // Let the USB scan continue while Windows decodes a local HEIF still.
         // Do not hold the gallery registry or AFC gate for a native codec call.
@@ -296,7 +403,7 @@ pub async fn usb_preview_open(app:AppHandle,state:State<'_,Mutex<AppState>>,sess
             original.as_ref().and_then(|f|crate::archive_preview::usb_native_preview(f.path())).or(thumb).or_else(||original.as_ref().and_then(|f|crate::archive_preview::usb_bundled_preview(&app,f,&file.path,cancel.clone())))
         } else {thumb};
         let mut r=reg.lock().map_err(|_|"USB session unavailable")?;
-        if !r.scan.as_ref().is_some_and(|s|matches(s,&token))||!r.preview.as_ref().is_some_and(|p|p.request==request&&Arc::ptr_eq(&p.cancel,&cancel)&&!p.cancel.load(Ordering::Acquire)){return Err("Viewer request cancelled".into())}
+        if !r.scans.get(&token).is_some_and(|s|matches(s,&token))||!r.preview.as_ref().is_some_and(|p|p.request==request&&Arc::ptr_eq(&p.cancel,&cancel)&&!p.cancel.load(Ordering::Acquire)){return Err("Viewer request cancelled".into())}
         if let Some(f)=original{
             let p=f.path().canonicalize().map_err(|_|"Preview unavailable")?;
             let path=p.to_str().ok_or("Preview path unavailable")?.to_string();
@@ -315,21 +422,21 @@ pub async fn usb_preview_open(app:AppHandle,state:State<'_,Mutex<AppState>>,sess
 #[tauri::command]
 pub async fn usb_live_preview_open(app:AppHandle,state:State<'_,Mutex<AppState>>,sessions:State<'_,UsbSessionState>,token:String,device:String,still_path:String,request:String)->Result<PreviewDto,String>{
     if !valid_request(&request){return Err("Недопустимый запрос просмотра".into())}
-    let worker=get_worker(&state)?;let reg=sessions.0.clone();let gate=sessions.1.clone();let cancel=Arc::new(AtomicBool::new(false));
+    let worker=get_worker(&state)?;let reg=sessions.0.clone();let lane=sessions.transport(&device)?;let cancel=Arc::new(AtomicBool::new(false));
     let (still,motion,cached_still)={
         let mut r=reg.lock().map_err(|_|"USB просмотр недоступен")?;
-        let s=r.scan.as_ref().filter(|s|matches(s,&token)&&s.device==device&&Arc::ptr_eq(&s.worker,&worker)).ok_or("Обновите медиатеку iPhone")?;
+        let s=r.scans.get(&token).filter(|s|matches(s,&token)&&s.device==device&&Arc::ptr_eq(&s.worker,&worker)).ok_or("Обновите медиатеку iPhone")?;
         let motion_path=reciprocal_candidate(&s.media,&s.paths,&still_path).ok_or("Видео Live Photo не найдено или связь неоднозначна")?;
         let mut files=worker.usb_preview_files(&device,&[still_path.clone(),motion_path])?;
         let motion=files.pop().ok_or("Видео Live Photo недоступно")?;
         let still=files.pop().ok_or("Снимок Live Photo недоступен")?;
-        let cached_still=r.preview.as_ref().and_then(|p|cached_preview(p,&still));
-        revoke(&app,&mut r.preview);r.preview=Some(Preview{request:request.clone(),cancel:cancel.clone(),file:None,allowed_path:None,pending:true,source_path:motion.path.clone(),source_size:motion.size,source_modified:motion.modified,fallback:None,allowed_fallback:None,fallback_busy:false});
+        let cached_still=r.preview.as_ref().filter(|p|p.scan_token==token).and_then(|p|cached_preview(p,&still));
+        revoke(&app,&mut r.preview);r.preview=Some(Preview{request:request.clone(),scan_token:token.clone(),cancel:cancel.clone(),file:None,allowed_path:None,pending:true,source_path:motion.path.clone(),source_size:motion.size,source_modified:motion.modified,fallback:None,allowed_fallback:None,fallback_busy:false});
         (still,motion,cached_still)
     };
     let final_reg=reg.clone();let final_request=request.clone();let final_cancel=cancel.clone();
     let result=tauri::async_runtime::spawn_blocking(move||{
-        let _io=gate.lock().map_err(|_|"USB просмотр недоступен")?;
+        let _io=lane.gate.lock().map_err(|_|"USB просмотр недоступен")?;
         if cancel.load(Ordering::Acquire){return Err("Просмотр отменён".into())}
         let rt=usb::runtime()?;
         if let Some(reason)=preview_limit_reason(&motion){return Err(format!("Live Photo: {reason}"))}
@@ -348,12 +455,12 @@ pub async fn usb_live_preview_open(app:AppHandle,state:State<'_,Mutex<AppState>>
         }        drop(image);drop(_io);
         {
             let mut r=reg.lock().map_err(|_|"USB просмотр недоступен")?;
-            if !r.scan.as_ref().is_some_and(|s|matches(s,&token))||!r.preview.as_ref().is_some_and(|p|p.request==request&&Arc::ptr_eq(&p.cancel,&cancel)&&!p.cancel.load(Ordering::Acquire)){return Err("Просмотр отменён".into())}
+            if !r.scans.get(&token).is_some_and(|s|matches(s,&token))||!r.preview.as_ref().is_some_and(|p|p.request==request&&Arc::ptr_eq(&p.cancel,&cancel)&&!p.cancel.load(Ordering::Acquire)){return Err("Просмотр отменён".into())}
             r.preview.as_mut().unwrap().pending=false;
         }
         let f=movie;
         let mut r=reg.lock().map_err(|_|"USB просмотр недоступен")?;
-        if !r.scan.as_ref().is_some_and(|s|matches(s,&token))||!r.preview.as_ref().is_some_and(|p|p.request==request&&Arc::ptr_eq(&p.cancel,&cancel)&&!p.cancel.load(Ordering::Acquire)){return Err("Просмотр отменён".into())}
+        if !r.scans.get(&token).is_some_and(|s|matches(s,&token))||!r.preview.as_ref().is_some_and(|p|p.request==request&&Arc::ptr_eq(&p.cancel,&cancel)&&!p.cancel.load(Ordering::Acquire)){return Err("Просмотр отменён".into())}
         let p=f.path().canonicalize().map_err(|_|"Видео недоступно")?;
         let path=p.to_str().ok_or("Видео недоступно")?.to_string();
         app.asset_protocol_scope().allow_file(&p).map_err(|_|"Видео недоступно")?;
@@ -372,7 +479,7 @@ pub async fn usb_preview_compatible(app:AppHandle,sessions:State<'_,UsbSessionSt
     let reg=sessions.0.clone();
     let (source,cancel)={
         let mut r=reg.lock().map_err(|_|"USB просмотр недоступен")?;
-        if !r.scan.as_ref().is_some_and(|s|!s.cancel.load(Ordering::Acquire)&&!s.worker.stop.load(Ordering::Acquire)){return Err("Медиатека iPhone изменилась".into())}
+        if !r.active_preview_scan(&request){return Err("Медиатека iPhone изменилась".into())}
         let p=r.preview.as_mut().filter(|p|p.request==request&&!p.pending&&!p.fallback_busy&&!p.cancel.load(Ordering::Acquire)).ok_or("Просмотр уже закрыт или готовится")?;
         let source=p.file.clone().ok_or("Оригинал USB недоступен")?;
         if !crate::state::is_video(source.path()){return Err("Не видеозапись".into())}
@@ -383,7 +490,7 @@ pub async fn usb_preview_compatible(app:AppHandle,sessions:State<'_,UsbSessionSt
         let converted=crate::video_preview::compatible_video_mode(source.path(),&cancel,force_transcode.unwrap_or(true));
         let reason=if converted.is_none(){Some(crate::video_preview::fallback_reason(source.path(),&cancel))}else{None};
         let mut r=reg.lock().map_err(|_|"USB просмотр недоступен")?;
-        if !r.scan.as_ref().is_some_and(|s|!s.cancel.load(Ordering::Acquire)&&!s.worker.stop.load(Ordering::Acquire)){return Err("Просмотр отменён".into())}
+        if !r.active_preview_scan(&request){return Err("Просмотр отменён".into())}
         let active=r.preview.as_mut().filter(|p|p.request==request&&Arc::ptr_eq(&p.cancel,&cancel)&&!p.cancel.load(Ordering::Acquire)).ok_or("Просмотр отменён")?;
         active.fallback_busy=false;
         if let Some(file)=converted{
@@ -407,6 +514,93 @@ pub fn usb_preview_close(app:AppHandle,sessions:State<'_,UsbSessionState>,reques
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn selecting_another_archive_retains_the_previous_scan_and_writer() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let a = crate::state::Archive::open(first.path().to_owned()).unwrap();
+        let b = crate::state::Archive::open(second.path().to_owned()).unwrap();
+        let wa = crate::importer::spawn_parked_importer_at(|_|{},a.root.clone(),a.meta.clone(),vec![]).unwrap();
+        let wb = crate::importer::spawn_parked_importer_at(|_|{},b.root.clone(),b.meta.clone(),vec![]).unwrap();
+        let paths=[a.root.clone(),b.root.clone()];
+        let meta=[a.meta.clone(),b.meta.clone()];
+        wa.pause();
+        a.jobs.enqueue_usb("fixture-a", "IMG_A.JPG", "imported/a.jpg", 12).unwrap();
+        let mut state = AppState::default();
+        state.select_manual_archive(a, wa.clone());
+        state.select_manual_archive(b, wb.clone());
+        assert_eq!(state.background.len(), 1);
+        assert!(Arc::ptr_eq(&state.archive_worker(&paths[0], &meta[0]).unwrap(), &wa));
+        assert!(Arc::ptr_eq(&state.archive_worker(&paths[1], &meta[1]).unwrap(), &wb));
+        assert_eq!(state.background[0].jobs(true).unwrap().folder_pending().unwrap(), 1);
+        assert!(!wa.stop.load(Ordering::Acquire));
+        assert!(!wb.stop.load(Ordering::Acquire));
+        let sessions = UsbSessionState::default();
+        {
+            let mut registry = sessions.0.lock().unwrap();
+            for (i, worker) in [wa.clone(), wb.clone()].into_iter().enumerate() {
+                let token = format!("fixture-{i}");
+                registry.scans.insert(token.clone(), Scan {
+                    token, device: format!("synthetic-{i}"), worker,
+                    cancel: Arc::new(AtomicBool::new(false)), wifi_replaced: Arc::new(AtomicBool::new(false)),
+                    phase: "done", metadata_available: Some(true), error: None, files: Vec::new(),
+                    media: HashMap::new(), paths: HashSet::new(), db_counts: None, collection_capabilities: None,
+                    scanned_candidates: 0, excluded_or_unknown: 0, observed_primary_rows: HashSet::new(),
+                });
+            }
+        }
+        assert!(sessions.enqueue_scope_current(&wa, "fixture-0", "synthetic-0"));
+        assert!(!sessions.enqueue_scope_current(&wb, "fixture-0", "synthetic-0"));
+        assert!(!sessions.enqueue_scope_current(&wa, "fixture-0", "synthetic-1"));
+        assert_eq!(sessions.wifi_setup_selection(&wa).unwrap().device, "synthetic-0");
+        assert_eq!(sessions.wifi_setup_selection(&wb).unwrap().device, "synthetic-1");
+        let lane_a = sessions.transport("synthetic-0").unwrap();
+        let lane_b = sessions.transport("synthetic-1").unwrap();
+        let priority = sessions.prioritize_wifi_setup("synthetic-0").unwrap();
+        assert!(lane_a.pairing.load(Ordering::Acquire));
+        assert!(!lane_b.pairing.load(Ordering::Acquire));
+        drop(priority);
+        for worker in [wa,wb] {
+            let gate=worker.gate.lock().unwrap();
+            worker.retire_locked(&gate);
+        }
+    }
+
+    #[test]
+    fn wifi_setup_pauses_an_inflight_gallery_read_and_resumes_it() {
+        use std::time::Duration;
+        let session = UsbSessionState::default();
+        let shared = session.clone();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (finished_tx, finished_rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let rt = usb::runtime().unwrap();
+            let stop = AtomicBool::new(false);
+            let mut attempts = 0;
+            let lane = shared.transport("synthetic-pairing").unwrap();
+            let result = scan_io(&rt, &lane.gate, &stop, &lane.pairing, "synthetic-pairing", || {
+                attempts += 1;
+                let attempt = attempts;
+                let started_tx = started_tx.clone();
+                async move {
+                    if attempt == 1 {
+                        started_tx.send(()).unwrap();
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(attempt)
+                }
+            });
+            finished_tx.send(result).unwrap();
+        });
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let priority = session.prioritize_wifi_setup("synthetic-pairing").unwrap();
+        let io = priority.lock().unwrap();
+        assert!(finished_rx.try_recv().is_err());
+        drop(io);
+        drop(priority);
+        assert_eq!(finished_rx.recv_timeout(Duration::from_secs(2)).unwrap().unwrap(), Some(2));
+        worker.join().unwrap();
+    }
     use super::*;
     #[test]
     fn usb_thumbnail_grant_requires_current_token_device_and_exact_file(){
@@ -417,7 +611,7 @@ mod tests{
         worker.remember_usb_gallery(device.clone(),&[file.clone()],false).unwrap();
         let state=UsbSessionState::default();
         let cancel=Arc::new(AtomicBool::new(false));
-        state.0.lock().unwrap().scan=Some(Scan{token:"original".into(),device:device.clone(),worker:worker.clone(),cancel:cancel.clone(),wifi_replaced:Arc::new(AtomicBool::new(false)),phase:"done",metadata_available:Some(true),error:None,files:vec![file.clone()],media:HashMap::new(),paths:HashSet::from([file.path.clone()]),db_counts:None,collection_capabilities:None,scanned_candidates:1,excluded_or_unknown:0,observed_primary_rows:HashSet::new()});
+        state.0.lock().unwrap().scans.insert("original".into(),Scan{token:"original".into(),device:device.clone(),worker:worker.clone(),cancel:cancel.clone(),wifi_replaced:Arc::new(AtomicBool::new(false)),phase:"done",metadata_available:Some(true),error:None,files:vec![file.clone()],media:HashMap::new(),paths:HashSet::from([file.path.clone()]),db_counts:None,collection_capabilities:None,scanned_candidates:1,excluded_or_unknown:0,observed_primary_rows:HashSet::new()});
         let wanted=[file.path.clone()];
         let (files,grant)=state.thumbnail_grant(&worker,"original",&device,&wanted).unwrap();
         assert_eq!(files[0].path,file.path);
@@ -429,7 +623,7 @@ mod tests{
         cancel.store(true,Ordering::Release);
         assert!(!state.thumbnail_grant_current(&worker,"original",&device,&grant));
         assert!(state.thumbnail_grant(&worker,"original",&device,&wanted).is_err());
-        let mut r=state.0.lock().unwrap();let scan=r.scan.as_mut().unwrap();scan.cancel=Arc::new(AtomicBool::new(false));scan.token="replacement".into();drop(r);
+        let mut r=state.0.lock().unwrap();let mut scan=r.scans.remove("original").unwrap();scan.cancel=Arc::new(AtomicBool::new(false));scan.token="replacement".into();r.scans.insert("replacement".into(),scan);drop(r);
         assert!(!state.thumbnail_grant_current(&worker,"original",&device,&grant));
         assert!(state.thumbnail_grant(&worker,"replacement",&device,&wanted).is_ok());
         let gate=worker.gate.lock().unwrap();worker.retire_locked(&gate);
@@ -464,7 +658,7 @@ mod tests{
         let fallback=tempfile::Builder::new().suffix(".mp4").tempfile().unwrap();
         let path=file.path().canonicalize().unwrap();let other=fallback.path().canonicalize().unwrap();
         let cancel=Arc::new(AtomicBool::new(false));
-        let mut active=Some(Preview{request:"test".into(),cancel:cancel.clone(),file:Some(Arc::new(file)),allowed_path:Some(path.clone()),pending:false,source_path:"/DCIM/100APPLE/test.jpg".into(),source_size:1,source_modified:2,fallback:Some(fallback),allowed_fallback:Some(other.clone()),fallback_busy:false});
+        let mut active=Some(Preview{request:"test".into(),scan_token:"test-scan".into(),cancel:cancel.clone(),file:Some(Arc::new(file)),allowed_path:Some(path.clone()),pending:false,source_path:"/DCIM/100APPLE/test.jpg".into(),source_size:1,source_modified:2,fallback:Some(fallback),allowed_fallback:Some(other.clone()),fallback_busy:false});
         let mut f=UsbFile{path:"/DCIM/100APPLE/test.jpg".into(),name:"test.jpg".into(),size:1,modified:2,rel:"x".into(),iso:"x".into(),verified_metadata:None};
         let held=cached_preview(active.as_ref().unwrap(),&f).unwrap();f.modified=3;assert!(cached_preview(active.as_ref().unwrap(),&f).is_none());f.modified=2;f.path="/DCIM/100APPLE/other.jpg".into();assert!(cached_preview(active.as_ref().unwrap(),&f).is_none());
         assert!(!app.asset_protocol_scope().is_allowed(&path));app.asset_protocol_scope().allow_file(&path).unwrap();app.asset_protocol_scope().allow_file(&other).unwrap();

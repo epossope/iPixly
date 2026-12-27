@@ -4,6 +4,7 @@ const row=(id,name,attrs={})=>({asset_id:id,asset_uuid:'synthetic-'+id,kind:'pho
 const rows=[row(1,'SYNTH_VIDEO.MOV',{kind:'video'}),row(2,'SYNTH_RAW.DNG',{favorite:true}),row(3,'SYNTH_OLD.JPG',{imported_at:'2000-01-01 00:00:00'}),row(4,'SYNTH_HIDDEN.JPG',{hidden:true}),row(5,'SYNTH_LIVE.JPG',{live_companion_asset_id:6,live_companion_rel_path:'imported/SYNTH_MOTION.MOV'}),row(6,'SYNTH_MOTION.MOV',{kind:'video',live_is_motion:true})];
 let callback=0; const callbacks=new Map(),listeners=new Map();
 const emit=(event,payload)=>{for(const [id,l] of listeners)if(l.event===event)callbacks.get(l.handler)?.({event,id,payload});};
+window.__mock.emit=emit;
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 const thumb='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128"><rect width="128" height="128" fill="#567"/></svg>');
 const emptyQueue=()=>({total:0,discovered:0,queued:0,copying:0,verifying:0,done:0,paused:0,error:0,source_unavailable:0,verified_bytes:0,known_total_bytes:0,unknown_sizes:0});
@@ -13,7 +14,7 @@ case 'list_library':case 'search':return rows;
 case 'list_local_collection_items':return rows;
 case 'list_local_albums':return [{id:1,uuid:'synthetic-album',name:'Тестовый альбом',visible_members:1}];
 case 'list_local_album_items':return [rows[1]];
-case 'usb_devices':return [];
+case 'usb_devices':return window.__mock.cableAttached?['synthetic-cable-device']:[];
 case 'get_jobs':return [];
 case 'get_jobs_page':{
     const rows=[

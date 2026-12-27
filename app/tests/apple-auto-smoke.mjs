@@ -6,7 +6,7 @@ import http from 'node:http';
 import {spawn} from 'node:child_process';
 import assert from 'node:assert/strict';
 const root=path.dirname(fileURLToPath(import.meta.url));
-const dist=path.join(root,'../dist'),mock=fs.readFileSync(path.join(root,'mock-wifi-apple.js'),'utf8');
+const dist=path.join(root,'../dist'),mock=fs.readFileSync(path.join(root,'mock-wifi-apple.js'),'utf8')+'\nwindow.__mock.cableAttached=true;';
 const server=http.createServer((req,res)=>{
  let name=req.url==='/'?'index.html':req.url.replace(/^\//,'');
  if(name.includes('..'))return res.writeHead(404).end();
@@ -36,7 +36,8 @@ try{
  await call('Page.navigate',{url:'http://127.0.0.1:'+server.address().port+'/'});
  await wait("document.querySelector('.archive-gallery')");
  await ev("document.querySelector('[aria-label=\"Приём по Wi-Fi\"]').click()");
- await wait("document.querySelector('.apple-auto .setup-row')");
+ await wait("document.querySelector('.apple-auto .setup-row') && window.__mock.calls.usb_devices > 0");
+ assert.equal(await ev("window.__mock.calls.usb_scan_start ?? 0"),0);
  // Add iPhone directly opens USB setup, but unavailable enrollment cannot start.
  await ev("document.querySelector('.auto-add').click()");
  await wait("document.querySelector('.connection-dialog[open]')");

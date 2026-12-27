@@ -11,7 +11,7 @@
     export let devices:string[]=[];
     export let discovering=false;
     export let discoveryError='';
-    export let archiveReady=true;
+    export let archive:string;
     export let autoplayLive=true;export let usbNavigation=0;let lastUsbNavigation=0;
     $: if(usbNavigation!==lastUsbNavigation){lastUsbNavigation=usbNavigation;closeViewer()}
     export let decoderBootstrap='';
@@ -91,20 +91,20 @@
         files=[];fileMap.clear();metaMap.clear();offset=0;loaded=0;metadata=null;selected=new Set();allMode=false;selectMode=false;filter='all';includeLiveVideos=true;
         cache.clear();retries.clear();thumbs={};wanted=[];error='';queuedCount=0;preparedCount=0;importTotal=0;counts=null;collectionCapabilities=null;showScanDetails=false;
     }
-    function reconcile(list:string[]){
+    function reconcile(list:string[], visible:boolean, checking:boolean){
         if(disposed||importing)return;
         if(device&&!list.includes(device)){
             stopScan();reset();device='';phase='idle';raw=false;
         }
-        if(!device&&list.length===1&&archiveReady){device=list[0];void start(false)}
+        if(visible&&!checking&&!device&&list.length===1){device=list[0];void start(false)}
     }
-    $: reconcile(devices);
+    $: reconcile(devices,active,discovering);
     function chooseDevice(e:Event){device=(e.currentTarget as HTMLSelectElement).value;if(device)void start(false);else{stopScan();reset();phase='idle'}}
     async function start(useRaw:boolean){
         if(!device||disposed||importing)return;
         const chosen=device;stopScan();reset();raw=useRaw;phase='metadata';scanStartedAt=performance.now();const gen=generation;
         try{
-            const r=await invoke<{token:string}>('usb_scan_start',{device:chosen,raw:useRaw});
+            const r=await invoke<{token:string}>('usb_scan_start',{archive,device:chosen,raw:useRaw});
             if(gen!==generation||disposed){void invoke('usb_scan_cancel',{token:r.token}).catch(()=>{});return}
             token=r.token;void poll(gen);
         }catch(e){if(gen===generation){phase='error';error=String(e)}}
@@ -302,7 +302,7 @@
     }
     function contextActions(id:string){
         return [{id:'open',label:'Открыть'}, {id:'select',label:selected.has(id)?'Снять выбор':'Выбрать'},
-            {id:'import',label:filter==='files'?'Импортировать файл':'Импортировать объект',disabled:!archiveReady||phase==='cancelled'}];
+            {id:'import',label:filter==='files'?'Импортировать файл':'Импортировать объект',disabled:!archive||phase==='cancelled'}];
     }
     function contextAction({id,action}:{id:string;action:string}){
         if(importing||!active||!fileMap.has(id))return;
@@ -311,7 +311,7 @@
         if(action==='import')void enqueue([id]);
     }
     async function enqueue(only?:string[]){
-        if(!(only?.length??selected.size)||importing||!archiveReady||phase==='cancelled'||(!only&&allMode&&scanning))return;
+        if(!(only?.length??selected.size)||importing||!archive||phase==='cancelled'||(!only&&allMode&&scanning))return;
         const chosen=device,gen=generation,paths=expandedSelection(only??[...selected],includeLiveVideos&&(!only||filter!=='files')),request=requestId();
         if(paths.length>100000){error='Выберите не более 100 000 найденных файлов за один импорт.';return}
         importing=true;dispatch('busy',true);queuedCount=0;preparedCount=0;importTotal=paths.length;error='';
@@ -328,7 +328,7 @@
                 dispatch('preparing',{active:true,total:importTotal,prepared:preparedCount,committed:queuedCount});
             })}catch{/* preparation remains indeterminate if the event bus is unavailable */}
             if(disposed||gen!==generation||device!==chosen)throw Error('Устройство изменилось до постановки в очередь.');
-            const r=await invoke<{queued:number}>('usb_enqueue',{device:chosen,paths,request});
+            const r=await invoke<{queued:number}>('usb_enqueue',{archive,token,device:chosen,paths,request});
             if(r.queued!==paths.length)throw Error('Ответ очереди не совпадает с выбранными файлами. Проверьте очередь.');
             queuedCount=r.queued;preparedCount=r.queued;
             dispatch('preparing',{active:true,total:importTotal,prepared:preparedCount,committed:queuedCount});
@@ -337,7 +337,7 @@
         }catch(e){
             error=queuedCount===importTotal?'Очередь записана, но подтверждение ответа прервалось. Проверьте раздел «Очередь». '+String(e):
                 'Постановка в очередь не подтверждена. Подготовлено '+preparedCount+' из '+importTotal+'; это не означает импорт или сохранение. Проверьте очередь перед повтором. '+String(e);
-        }finally{if(unlisten)void Promise.resolve(unlisten()).catch(()=>{});importing=false;dispatch('busy',false);dispatch('preparing',{active:false,total:importTotal,prepared:preparedCount,committed:queuedCount});reconcile(devices)}
+        }finally{if(unlisten)void Promise.resolve(unlisten()).catch(()=>{});importing=false;dispatch('busy',false);dispatch('preparing',{active:false,total:importTotal,prepared:preparedCount,committed:queuedCount});reconcile(devices,active,discovering)}
     }
     function keydown(e:KeyboardEvent){if(active&&e.key==='Escape'){if(deleteDialog){e.preventDefault();closeDelete()}else if(rescanConfirm){e.preventDefault();rescanConfirm=false}}}
     onDestroy(()=>{disposed=true;stopScan();cache.clear();retries.clear();thumbs={}})
@@ -381,7 +381,7 @@
         {/if}
         {#if selectMode||selected.size}
             <div class="selection-bar"><strong>{selected.size.toLocaleString('ru-RU')} выбрано <small>{selectionUnit}</small></strong><button type="button" on:click={selectAll} disabled={importing||!filtered.length}>{allLoaded?'Выбрать все':'Выбрать все найденные'}</button><button type="button" on:click={clear} disabled={importing}>Снять выбор</button>{#if metadata&&selected.size}<label title="Видео-кандидаты Live: связь оригиналов проверяется отдельно"><input type="checkbox" bind:checked={includeLiveVideos} disabled={importing}/> Включить видео Live</label>{#if fileCount!==selected.size}<span>{fileCount.toLocaleString('ru-RU')} файлов к импорту</span>{/if}{/if}{#if allMode&&scanning}<span>Новые подходящие файлы тоже выбираются.</span>{/if}
-                {#if selected.size}<button type="button" class="btn delete-action" disabled={importing} on:click={checkDelete} title="Проверка возможности удаления без изменения iPhone"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg>Удалить с iPhone</button>{/if}<button type="button" class="btn primary import-action" disabled={!selected.size||importing||!archiveReady||phase==='cancelled'||(allMode&&scanning)} on:click={()=>enqueue()}>{importing?(queuedCount?'Записано '+queuedCount+' / '+importTotal+' файлов':'Подготовка '+preparedCount+' / '+importTotal+' файлов'):allMode&&scanning?'Ожидаем всю медиатеку…':'Импортировать выбранное'}</button>
+                {#if selected.size}<button type="button" class="btn delete-action" disabled={importing} on:click={checkDelete} title="Проверка возможности удаления без изменения iPhone"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg>Удалить с iPhone</button>{/if}<button type="button" class="btn primary import-action" disabled={!selected.size||importing||!archive||phase==='cancelled'||(allMode&&scanning)} on:click={()=>enqueue()}>{importing?(queuedCount?'Записано '+queuedCount+' / '+importTotal+' файлов':'Подготовка '+preparedCount+' / '+importTotal+' файлов'):allMode&&scanning?'Ожидаем всю медиатеку…':'Импортировать выбранное'}</button>
             </div>
         {/if}
         {#if importing}

@@ -17,6 +17,9 @@
     import WifiPanel from './WifiPanel.svelte';
     import WifiReconciliation from './WifiReconciliation.svelte';
     import CloudSyncHost from './CloudSyncHost.svelte';
+    import CloudBackgroundQueue from './CloudBackgroundQueue.svelte';
+    import ManualBackgroundQueue, {type BackgroundManual} from './ManualBackgroundQueue.svelte';
+    import MiniSettings from './MiniSettings.svelte';
     import QueueToggle from './QueueToggle.svelte';
     import {sameArchive,wifiWorking,wifiCanPause,wifiCanResume,wifiCanCancel,wifiBrief,wifiControl,type WifiStatus,type WifiAction,type WifiControl} from './wifiTransfer';
     import UsbGallery from './UsbGallery.svelte';
@@ -48,10 +51,19 @@
         live_companion_rel_path?:string|null;
         live_is_motion?:boolean;
     };
-    type Config = { archive: string | null; metadata_path?:string|null; install_path?:string|null; free_bytes: number; room: number; paused: boolean };
+    type Config = { archive: string | null; metadata_path?:string|null; install_path?:string|null; manual_archives?:string[]; free_bytes: number; room: number; paused: boolean };
     type Job = QueueJob;
     type ImportStatus = { total: number; done: number; imported: number; duplicates: number; failed: number; paused: boolean; running: boolean; errors: string[] };
     let progress: ImportStatus | null = null;
+    let backgroundManual: BackgroundManual[] = [], backgroundPolling=false;
+    $: usbArchives=config?.archive?[...new Set([config.archive,...(config.manual_archives??[])])]:[];
+    async function pollBackgroundManual(){
+        if(backgroundPolling||document.hidden)return;
+        backgroundPolling=true;
+        try{backgroundManual=await invoke<BackgroundManual[]>('background_manual_queues')}
+        catch{backgroundManual=[]}
+        finally{backgroundPolling=false}
+    }
     let queueSummary:QueueSummary|null=null,manualSummary:QueueSummary|null=null;
     let wifiPanel:WifiPanel,wifiStatus:WifiStatus|null=null,wifiAction:WifiAction|null=null,wifiUnreachable=false,wifiCleanupPausing=false;
     $: wifiArchiveDevices=(wifiStatus?.devices??[]).filter(d=>sameArchive(d.archive,config?.archive));
@@ -81,8 +93,8 @@
     $: cancelReason="Отменить оставшиеся задания ручной очереди";
     $: queueAction=queueActionFor(manualSummary,progress,config?.paused??false,preparation);
     $: activeQueueSources=[
-        preparation?.active?'Подготовка очереди':progress?.running&&!progress.paused?'USB / ПК':null,
-        !wifiUnreachable&&wifiWriterBusy?'Wi-Fi':null,
+        preparation?.active?'Подготовка очереди':progress?.running&&!progress.paused||backgroundManual.some(a=>a.progress.running&&!a.progress.paused)?'USB / ПК':null,
+        !wifiUnreachable&&wifiStatus?.devices.some(wifiWorking)?'Wi-Fi':null,
         cloudTransferring?'iCloud':null
     ].filter((label):label is string=>label!==null);
     $: queueActivity=activeQueueSources.join(' · ');
@@ -309,12 +321,8 @@
             const found=await invoke<string[]>('usb_devices');
             if(usbDisposed)return;
             const changed=found.join('|')!==usbDevices.join('|');
-            const first=usbDevices.length===0&&found.length>0;
             if(changed)usbDevices=found;
             clearTimeout(discoveryGraceTimer);deviceSearchError='';discoveryGrace=false;discoveryErrorSince=null;discoveryTerminal=false;discoveryLastError='';
-            // Do not interrupt a viewer or existing populated library.
-            // For an empty archive, plugging in a phone opens its feed.
-            if(first&&initialReady&&config?.archive&&section==='library'&&!viewerItem)section='usb';
         }catch(e){
             if(!usbDisposed){
                 const message=String(e),now=performance.now();
@@ -769,7 +777,7 @@
 
     onMount(() => {
         void (async () => {
-            try { config=await invoke<Config>('get_config'); firstSetup=!config.archive; if(config.archive){await refresh();await pollImport();} initialReady=true; if(config.archive&&usbDevices.length&&section==='library'&&!viewerItem)section='usb'; }
+            try { config=await invoke<Config>('get_config'); firstSetup=!config.archive; if(config.archive){await refresh();await pollImport();} initialReady=true; }
             catch(e){error=String(e);}
         })();
         void discoverUsb();
@@ -777,11 +785,11 @@
         let unlistenCloud:(()=>void)|undefined;
         void listen<{archive:string;active:boolean}>('cloud:transfer',event=>{
             const p=event.payload;
-            if(decoderDisposed||typeof p?.archive!=='string'||typeof p?.active!=='boolean'||!sameArchive(p.archive,config?.archive))return;
+            if(decoderDisposed||typeof p?.archive!=='string'||typeof p?.active!=='boolean')return;
             cloudPulse=p;
             // Verified receipt skips may backfill dates or Apple covers without
             // adding a row. Coalesce with USB/Wi-Fi refreshes, retaining selection.
-            if(!p.active){libraryPending=true;void flushLibraryRefresh()}
+            if(!p.active&&sameArchive(p.archive,config?.archive)){libraryPending=true;void flushLibraryRefresh()}
         }).then(stop=>{if(decoderDisposed)stop();else unlistenCloud=stop}).catch(()=>{});
         function applyDecoderStage(stage:string){
             if(decoderDisposed||!['checking','downloading','ready','unavailable'].includes(stage)||decoderBootstrap===stage)return;
@@ -798,17 +806,19 @@
                 const snapshot=decoderEvents;
                 try{const stage=await invoke<string>('decoder_bootstrap_status');if(decoderEvents===snapshot)applyDecoderStage(stage)}catch{}
             }).catch(()=>{});
-        const timer=setInterval(pollImport,1000);
-        const browseTimer=setInterval(pollBrowse,450);void pollBrowse();
-        const usbTimer=setInterval(discoverUsb,4500);
-        return ()=>{decoderDisposed=true;unlistenDecoder?.();unlistenCloud?.();usbDisposed=true;closeLocalVideoRequest();clearInterval(timer);clearInterval(browseTimer);clearInterval(usbTimer);clearTimeout(discoveryGraceTimer);clearTimeout(searchTimer);};
+        const timer=setInterval(()=>{if(!document.hidden)void pollImport()},1000);
+        const manualTimer=setInterval(pollBackgroundManual,2000);
+        void pollBackgroundManual();
+        const browseTimer=setInterval(()=>{if(!document.hidden)void pollBrowse()},450);void pollBrowse();
+        const usbTimer=setInterval(()=>{if(!document.hidden)void discoverUsb()},4500);
+        return ()=>{decoderDisposed=true;unlistenDecoder?.();unlistenCloud?.();usbDisposed=true;closeLocalVideoRequest();clearInterval(timer);clearInterval(manualTimer);clearInterval(browseTimer);clearInterval(usbTimer);clearTimeout(discoveryGraceTimer);clearTimeout(searchTimer);};
     });
     // Native syncing/saving are actual original-copy and verified publication
     // stages (not metadata/availability polling). Keep the approved pulse
     // alive across per-file progress gaps, then stop for waiting or errors.
     $: wifiTransferring=!!wifiStatus?.devices.some(d=>d.enabled&&d.active&&!d.pause_pending&&wifiControl(d)==='running'&&['syncing','saving'].includes(d.phase));
-    $: cloudTransferring=!!cloudPulse?.active&&sameArchive(cloudPulse.archive,config?.archive);
-    $: animateHeader=!!preparation?.active||!!progress?.running&&!progress?.paused||wifiTransferring||cloudTransferring;
+    $: cloudTransferring=!!cloudPulse?.active;
+    $: animateHeader=!!preparation?.active||!!progress?.running&&!progress?.paused||wifiTransferring||cloudTransferring||backgroundManual.some(a=>a.progress.running&&!a.progress.paused);
     $: stopHeader=(!wifiTransferring&&!cloudTransferring&&(!!progress?.paused||!!queueControlError||cancelBusy))||archiveSwitching||section==='wifi'&&(phoneMotion||cloudTransferring)||updateMotionOpen;
 </script>
 
@@ -887,13 +897,12 @@
 
 
         <div class="content" class:feed-content={section==='usb'||section==='library'||section==='favorites'||section==='hidden'||section==='collections'}>
-            {#if config?.archive}
-                {#key config.archive}
-                    <section class="persistent-usb" hidden={section!=='usb'} aria-hidden={section!=='usb'}>
-                        <UsbGallery active={section==='usb'} devices={usbDevices} discovering={deviceSearchBusy||discoveryGrace} discoveryError={deviceSearchError} archiveReady={!!config.archive} {autoplayLive} {usbNavigation} {decoderBootstrap} on:discover={discoverUsb} on:queued={usbQueued} on:busy={e=>usbImporting=e.detail} on:preparing={e=>preparation=e.detail}/>
-                    </section>
-                {/key}
-            {/if}
+            {#each usbArchives as root (root)}
+                {@const current=section==='usb'&&sameArchive(root,config?.archive)}
+                <section class="persistent-usb" hidden={!current} aria-hidden={!current}>
+                    <UsbGallery active={current} devices={usbDevices} discovering={deviceSearchBusy||discoveryGrace} discoveryError={deviceSearchError} archive={root} {autoplayLive} {usbNavigation} {decoderBootstrap} on:discover={discoverUsb} on:queued={e=>{if(sameArchive(root,config?.archive))void usbQueued(e)}} on:busy={e=>{if(sameArchive(root,config?.archive))usbImporting=e.detail}} on:preparing={e=>{if(sameArchive(root,config?.archive))preparation=e.detail}}/>
+                </section>
+            {/each}
             <section class="persistent-wifi" hidden={section!=='wifi'} aria-hidden={section!=='wifi'}>
                 <WifiPanel archive={config?.archive ?? null} bind:this={wifiPanel} bind:status={wifiStatus} bind:action={wifiAction} bind:unreachable={wifiUnreachable} visible={section==="wifi"&&!updateMotionOpen} bind:phoneMotion/>
             </section>
@@ -904,6 +913,7 @@
                     <div class="settings-heading"><h2>Настройки</h2><button type="button" class="btn update-check-button" on:click={()=>checkUpdate(true)} disabled={updateAction==="check"}>Обновление</button></div>
                     <div class="live-setting"><div><strong>Live Photo</strong><small>Автоматически воспроизводить при открытии</small></div><button type="button" role="switch" aria-label="Автовоспроизведение Live Photo" aria-checked={autoplayLive} class:enabled={autoplayLive} on:click={()=>setAutoplayLive(!autoplayLive)}><span></span></button></div>
                     <div class="settings-grid">
+                        <MiniSettings/>
                     <div class="storage-card">
                         <h3>Папка архива</h3>
                         <p>Здесь хранятся оригиналы фотографий и видео.</p>
@@ -960,10 +970,14 @@
                                     </div>
                                 {/if}
                             {/if}
+                            {#if source==='usb'||source==='all'}
+                                <ManualBackgroundQueue rows={backgroundManual} on:changed={pollBackgroundManual}/>
+                            {/if}
                             {#if source==='wifi'||source==='all'}
-                                {#each wifiArchiveDevices as device (device.id)}
+                                {#each (wifiStatus?.devices??[]) as device (device.id)}
                                     <div class="queue-lane" aria-label="Очередь iPhone по Wi-Fi">
-                                        <span>{device.label}</span>
+                                        <span title={device.archive}>{device.label}</span>
+                                        {#if !sameArchive(device.archive,config.archive)}<small>{readablePath(device.archive,'')}</small>{/if}
                                         <small>{wifiUnreachable?'Проверяем подключение':wifiBrief(device)}</small>
                                         <div class="queue-lane-coverage"><WifiReconciliation {device} unreachable={wifiUnreachable}/></div>
                                         <QueueToggle action={wifiCanResume(device)?'resume':wifiCanPause(device)?'pause':'none'} busy={!!wifiAction} disabled={wifiUnreachable||!wifiStatus?.available} on:toggle={e=>void handleWifiControl({kind:e.detail,id:device.id})}/>
@@ -973,6 +987,9 @@
                             {/if}
                             {#if source==='icloud'}
                                 <CloudSyncHost archive={config.archive} visible/>
+                            {/if}
+                            {#if source==='icloud'||source==='all'}
+                                <CloudBackgroundQueue archive={config.archive}/>
                             {/if}
                         </svelte:fragment>
                     </QueuePanel>

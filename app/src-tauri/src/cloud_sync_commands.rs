@@ -45,7 +45,9 @@ fn availability(app:&AppHandle)->Result<(),AvailabilityReason>{
 fn available(app:&AppHandle)->bool{availability(app).is_ok()}
 struct Selected{
     root:PathBuf,meta:PathBuf,install:PathBuf,guard:ArchiveGuard,linked:Option<String>,
-    worker:Arc<crate::importer::ImporterHandle>,scope:Scope,owner:CloudOwnershipStatus,device_label:String,enabled:bool,paused:bool,
+    // Interactive grants are bound to the currently shown archive worker.
+    // Background grants are independently checked against durable ownership.
+    worker:Option<Arc<crate::importer::ImporterHandle>>,scope:Scope,owner:CloudOwnershipStatus,device_label:String,enabled:bool,paused:bool,
 }
 fn selected_has_native_history(app:&AppHandle,root:&std::path::Path,meta:&std::path::Path)->Result<bool,TargetReason>{
     let state=app.try_state::<Mutex<AppState>>().ok_or(TargetReason::ArchiveUnavailable)?;let s=state.lock().map_err(|_|TargetReason::ArchiveUnavailable)?;
@@ -61,6 +63,20 @@ impl Selected{
             let a=s.archive.as_ref().ok_or(NoArchive)?;
             (a.root.clone(),a.meta.clone(),s.importer.as_ref().cloned().ok_or(ArchiveUnavailable)?)
         };
+        Self::open(app, root, meta, install, Some(worker))
+    }
+
+    fn background(app: &AppHandle, root: PathBuf, install: &std::path::Path) -> Result<Self, TargetReason> {
+        let meta = ipixly_core::metadata::existing_install_metadata(&root, install)
+            .map_err(|_| TargetReason::ArchiveUnavailable)?;
+        Self::open(app, root, meta, install.to_owned(), None)
+    }
+
+    fn open(
+        app: &AppHandle, root: PathBuf, meta: PathBuf, install: PathBuf,
+        worker: Option<Arc<crate::importer::ImporterHandle>>,
+    ) -> Result<Self, TargetReason> {
+        use TargetReason::*;
         let guard=ArchiveGuard::open(&root).map_err(|_|ArchiveUnavailable)?;
         let db=install.join("apple-archive-bindings.db");
         let exists=match std::fs::symlink_metadata(&db){
@@ -72,7 +88,10 @@ impl Selected{
             let (id,epoch)=registry.cloud_ui_scope(&guard).map_err(|_|BindingUnavailable)?;
             let owner=registry.cloud_ownership_status(&guard).map_err(|_|BindingUnavailable)?;
             let record=registry.cloud_phone_binding(&guard).map_err(|_|BindingUnavailable)?;
-            if record.is_none()&&selected_has_native_history(app,&root,&meta)?{return Err(BindingUnavailable)}
+            if worker.is_none() && owner != CloudOwnershipStatus::Active { return Err(BindingUnavailable) }
+            if worker.is_some() && record.is_none() && selected_has_native_history(app,&root,&meta)? {
+                return Err(BindingUnavailable)
+            }
             let linked=record.as_ref().map(|r|r.token.clone());
             let device_label=record.as_ref().map(|r|r.label.clone()).filter(|v|!v.is_empty()).unwrap_or_else(||"Фото iCloud".into());
             let prefs=registry.cloud_preferences(&guard).map_err(|_|BindingUnavailable)?;
@@ -80,7 +99,7 @@ impl Selected{
         }else{
             // An existing native archive with missing registry is not a new
             // unbound destination. No standalone login on uncertain history.
-            if selected_has_native_history(app,&root,&meta)?{return Err(BindingUnavailable)}
+            if worker.is_none() || selected_has_native_history(app,&root,&meta)?{return Err(BindingUnavailable)}
             (guard.cloud_selection_token().map_err(|_|ArchiveUnavailable)?,1,CloudOwnershipStatus::Unbound,None,"Фото iCloud".into(),false,false)
         };
         let scope=Scope{binding_token:hex(&id),epoch};
@@ -90,11 +109,23 @@ impl Selected{
     fn target(&self)->Target{Target{scope:self.scope.clone(),archive:self.root.to_string_lossy().into_owned(),device_label:self.device_label.clone(),linked_to_phone:self.linked.is_some()}}
     fn current(&self,app:&AppHandle)->bool{
         // No app mutex is held across native dialog, network, or archive writer.
-        let state=app.state::<Mutex<AppState>>();
-        let Ok(s)=state.lock()else{return false};
-        let same=s.archive.as_ref().is_some_and(|a|a.root==self.root&&a.meta==self.meta)&&s.importer.as_ref().is_some_and(|w|Arc::ptr_eq(w,&self.worker));
-        drop(s);
-        same&&ArchiveGuard::open(&self.root).is_ok_and(|g|g.same_physical_root(&self.guard))
+        if let Some(expected) = &self.worker {
+            let state = app.state::<Mutex<AppState>>();
+            let same = state.lock().is_ok_and(|current| {
+                current.archive.as_ref().is_some_and(|a| a.root == self.root && a.meta == self.meta)
+                    && current.importer.as_ref().is_some_and(|worker| Arc::ptr_eq(worker, expected))
+            });
+            if !same {
+                return false;
+            }
+        }
+        ArchiveGuard::open(&self.root).is_ok_and(|g|g.same_physical_root(&self.guard))
+    }
+
+    fn open_worker(&self, app: &AppHandle) -> Option<Arc<crate::importer::ImporterHandle>> {
+        let state = app.state::<Mutex<AppState>>();
+        let current = state.lock().ok()?;
+        current.archive_worker(&self.root, &self.meta)
     }
 }
 struct AppLender<'a>{selected:&'a Selected,app:&'a AppHandle}
@@ -108,13 +139,25 @@ impl NativeWriterLender for AppLender<'_>{
         // This timeout is for waiting for a shared writer gate, not for HTTP;
         // the factory independently enforces the full operation deadline.
         let deadline=Instant::now()+Duration::from_secs(30);
-        loop{
-            if cancelled()||!self.selected.current(self.app){return Err(IngestError::Cancelled)}
-            if let Some(result)=self.selected.worker.with_held_archive_lease(|gate,file|{
-                let loan=ipixly_core::metadata::BorrowedArchiveLease::from_importer_guard(&self.selected.guard,&self.selected.install,gate,file)
-                    .map_err(|_|IngestError::Authority)?;
-                action(&loan)
-            }){return result}
+        let auto = self.app.state::<crate::apple_auto::AutoState>();
+        let _yield = auto.yield_for_writer(&self.selected.root).map_err(|_| IngestError::Archive)?;
+        let detached_gate = Mutex::new(());
+        let mut loan = |gate: &std::sync::MutexGuard<'_, ()>, file: &std::fs::File| {
+            let lease = ipixly_core::metadata::BorrowedArchiveLease::from_importer_guard(
+                &self.selected.guard, &self.selected.install, gate, file
+            ).map_err(|_| IngestError::Authority)?;
+            action(&lease)
+        };
+        loop {
+            if cancelled() || !self.selected.current(self.app) { return Err(IngestError::Cancelled) }
+            if let Some(worker) = self.selected.open_worker(self.app) {
+                if let Some(result) = worker.with_held_archive_lease(&mut loan) { return result }
+            } else if self.selected.worker.is_none() {
+                if let Ok(lock) = crate::apple_auto::inactive_lease(&self.selected.meta) {
+                    let gate = detached_gate.lock().map_err(|_| IngestError::Archive)?;
+                    return loan(&gate, &lock);
+                }
+            }
             if Instant::now()>=deadline{return Err(IngestError::Archive)}
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -174,8 +217,14 @@ pub(crate) async fn cloud_sync_status(window:WebviewWindow,app:AppHandle)->View{
     }).await.unwrap_or_else(|_|unavailable(AvailabilityReason::InternalError))
 }
 
-// Commands never accept a renderer path, account name, password, token, or
-// worker configuration. The selected archive is resolved again for each action.
+#[tauri::command]
+pub(crate) fn cloud_sync_queue(window: WebviewWindow, app: AppHandle) -> Vec<(Target, crate::cloud_sync_runtime::Status)> {
+    if !crate::cloud_owner_commands::local_owner(&window) { return Vec::new() }
+    app.state::<CloudSyncRuntime>().queue_status()
+}
+
+// No renderer-supplied archive path or provider data. Interactive login and
+// disconnect stay bound to the currently selected archive and native window.
 #[derive(serde::Deserialize)]
 #[serde(tag="kind",rename_all="snake_case",deny_unknown_fields)]
 pub(crate) enum Action{
@@ -189,6 +238,17 @@ fn selected_scope(app:&AppHandle,scope:&Scope)->Result<Arc<Selected>,String>{
     if selected.scope!=*scope||!selected.current(app){return Err("Архив изменился. Повторите действие.".into())}
     Ok(Arc::new(selected))
 }
+fn action_scope(app: &AppHandle, scope: &Scope) -> Result<Arc<Selected>, String> {
+    if let Ok(current) = selected_scope(app, scope) { return Ok(current) }
+    if !scope.valid() || !available(app) { return Err("Архив недоступен".into()) }
+    let target = app.state::<CloudSyncRuntime>().known_target(scope).ok_or("Архив изменился")?;
+    let install = commands::installation_data(app)?;
+    let selected = Selected::background(app, PathBuf::from(target.archive), &install)
+        .map_err(|_| "Архив недоступен")?;
+    if selected.scope != *scope || !selected.current(app) { return Err("Архив изменился".into()) }
+    Ok(Arc::new(selected))
+}
+
 fn confirm_click(app:&AppHandle,window:&WebviewWindow,selected:Arc<Selected>,cancel:Arc<std::sync::atomic::AtomicBool>)->Result<(),String>{
     use std::sync::atomic::Ordering;
     let (tx,rx)=mpsc::sync_channel(1);let a=app.clone();let w=window.clone();let c=cancel.clone();
@@ -256,7 +316,12 @@ fn saved_session(selected:&Selected)->Session{
 pub(crate) async fn cloud_sync_action(window:WebviewWindow,app:AppHandle,action:Action)->Result<(),String>{
     if !crate::cloud_owner_commands::local_owner(&window){return Err("Откройте iPixly.".into())}
     tauri::async_runtime::spawn_blocking(move||->Result<(),String>{
-        let scope=action.scope().clone();let selected=selected_scope(&app,&scope)?;
+        let scope = action.scope().clone();
+        let selected = if matches!(action, Action::Disconnect { .. }) {
+            selected_scope(&app, &scope)?
+        } else {
+            action_scope(&app, &scope)?
+        };
         let state=app.state::<CloudSyncRuntime>();
         if selected.owner!=CloudOwnershipStatus::Active{return Err("Подключите iCloud для этого архива.".into())}
         let registry=Registry::open(&selected.install.join("apple-archive-bindings.db")).map_err(|_|"Настройки iCloud недоступны")?;
@@ -284,9 +349,15 @@ pub(crate) async fn cloud_sync_action(window:WebviewWindow,app:AppHandle,action:
             Action::Disconnect{..}=>{
                 let cancel=Arc::new(std::sync::atomic::AtomicBool::new(false));
                 confirm_click(&app,&window,selected.clone(),cancel)?;
-                let _guard=state.inhibit(true)?;
+                if !selected.current(&app) { return Err("Архив изменился".into()) }
+                registry.set_cloud_paused(&selected.guard, scope.epoch, true)
+                    .map_err(|_| "Не удалось остановить iCloud")?;
+                state.pause(&scope).map_err(|_| "Архив изменился")?;
                 let deadline=Instant::now()+Duration::from_secs(30);
-                while state.busy(){if Instant::now()>=deadline{return Err("Дождитесь завершения синхронизации iCloud".into())}std::thread::sleep(Duration::from_millis(100));}
+                while state.status(&scope).is_some_and(|s| s.active) {
+                    if Instant::now()>=deadline{return Err("Дождитесь завершения синхронизации iCloud".into())}
+                    std::thread::sleep(Duration::from_millis(100));
+                }
                 if !selected.current(&app){return Err("Архив изменился".into())}
                 let grant=registry.cloud_session_grant(&selected.guard).map_err(|_|"Сессия iCloud недоступна")?;
                 registry.deactivate_cloud_owner_at(&selected.guard,scope.epoch).map_err(|_|"Не удалось отключить iCloud")?;
@@ -314,8 +385,7 @@ fn schedule_plan(selected:&Selected,session:Session)->Option<BindingPlan>{Some(B
     last_complete_age_seconds:None,
 })}
 fn request_manual(app:&AppHandle,previous:&Selected)->Result<(),String>{
-    let selected=Selected::resolve(app).map_err(|_|"Архив недоступен")?;
-    if selected.scope!=previous.scope||!selected.current(app){return Err("Архив изменился".into())}
+    let selected = action_scope(app, &previous.scope)?;
     let session=saved_session(&selected);
     if session==Session::Unknown{return Err("Проверяем сохранённое подключение iCloud. Повторим автоматически.".into())}
     if session==Session::Unstored{return Err("Не удалось сохранить подключение iCloud.".into())}
@@ -324,32 +394,53 @@ fn request_manual(app:&AppHandle,previous:&Selected)->Result<(),String>{
     let scheduler=app.state::<CloudScheduler>();
     scheduler.register(schedule_now(),plan.clone()).map_err(|_|"Синхронизация недоступна")?;
     if !scheduler.request_manual(&plan.binding,plan.scope,plan.epoch){return Err("Включите или продолжите синхронизацию iCloud".into())}
-    drop(scheduler);tick(app);Ok(())
+    drop(scheduler);tick(app, false);Ok(())
 }
-fn tick(app:&AppHandle){
-    if !available(app){return}
+fn tick(app:&AppHandle, check_now: bool){
+    if crate::mini::automatic_paused() || !available(app){return}
     let scheduler=app.state::<CloudScheduler>();let state=app.state::<CloudSyncRuntime>();
     if state.busy(){return} // Active worker rechecks exact authority itself.
-    let Ok(s)=Selected::resolve(app)else{return};
-    let selected=Arc::new(s);
-    if selected.owner!=CloudOwnershipStatus::Active{let _=scheduler.reconcile(schedule_now(),Vec::new());return}
-    let session=state.status(&selected.scope).map(|p|p.session).filter(|s|matches!(s,Session::Authenticated|Session::Expired)).unwrap_or_else(||saved_session(&selected));
-    let Ok(_)=state.register(selected.target(),session,selected.enabled)else{return};
-    state.reconcile(&selected.scope,session,selected.enabled,selected.paused);
-    let Some(plan)=schedule_plan(&selected,session)else{return};
-    if scheduler.reconcile(schedule_now(),vec![plan]).is_err()||state.busy(){return}
-    let Some(lease)=scheduler.start_due(schedule_now())else{return};
-    if lease.binding()!=selected.scope.binding_token||lease.epoch()!=selected.scope.epoch||lease.cancelled(){scheduler.finish(schedule_now(),&lease,Finish::Cancelled);return}
+    let Ok(install) = commands::installation_data(app) else { return };
+    let Ok(registry) = Registry::open_owner_readonly(&install.join("apple-archive-bindings.db")) else { return };
+    let Ok(roots) = registry.active_cloud_archive_paths(32) else { return };
+    let mut targets = std::collections::HashMap::new();
+    let mut plans = Vec::new();
+    for root in roots {
+        let Ok(selected) = Selected::background(app, root, &install) else { continue };
+        let session = state.status(&selected.scope).map(|p|p.session)
+            .filter(|s| matches!(s, Session::Authenticated | Session::Expired))
+            .unwrap_or_else(|| saved_session(&selected));
+        if state.register(selected.target(), session, selected.enabled).is_err() { continue }
+        state.reconcile(&selected.scope, session, selected.enabled, selected.paused);
+        if let Some(plan) = schedule_plan(&selected, session) {
+            targets.insert(plan.binding.clone(), Arc::new(selected));
+            plans.push(plan);
+        }
+    }
+    if scheduler.reconcile(schedule_now(), plans.clone()).is_err() || state.busy() { return }
+    if check_now {
+        for plan in plans.iter().filter(|p| p.enabled && !p.paused && p.readiness.session_available) {
+            scheduler.request_manual(&plan.binding, plan.scope, plan.epoch);
+        }
+    }
+    let Some(lease) = scheduler.start_due(schedule_now()) else { return };
+    let Some(selected) = targets.remove(lease.binding())
+        .filter(|target| target.scope.epoch == lease.epoch() && !lease.cancelled()) else {
+            scheduler.finish(schedule_now(), &lease, Finish::Cancelled);
+            return;
+        };
     let Ok(permit)=state.begin(&selected.scope,StartKind::Sync,false)else{scheduler.finish(schedule_now(),&lease,Finish::Temporary{retry_after_seconds:None});return};
     state.set_scan_kind(&permit,if lease.kind()==Kind::Lightweight{ScanKind::Lightweight}else{ScanKind::Full});
     let a=app.clone();drop(scheduler);drop(state);
     tauri::async_runtime::spawn_blocking(move||run_owned(a,None,selected,permit,false,Some(lease)));
 }
+pub(crate) fn check_enabled_now(app: &AppHandle) { tick(app, true); }
+
 pub(crate) fn start(app:AppHandle){
     tauri::async_runtime::spawn(async move{
         let mut interval=tokio::time::interval(Duration::from_secs(5));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop{interval.tick().await;let a=app.clone();let _=tauri::async_runtime::spawn_blocking(move||tick(&a)).await;}
+        loop{interval.tick().await;let a=app.clone();let _=tauri::async_runtime::spawn_blocking(move||tick(&a, false)).await;}
     });
 }
 
@@ -377,7 +468,10 @@ fn run_owned(app:AppHandle,window:Option<WebviewWindow>,selected:Arc<Selected>,p
     let archive=selected.root.to_string_lossy().into_owned();
     #[derive(Serialize,Clone)]struct Transfer{archive:String,active:bool}
     let interactive=window.is_some();
-    let authorized=||permit.current()&&!lease.as_ref().is_some_and(RunLease::cancelled)&&selected.current(&app);
+    let authorized=||permit.current()
+        && !(lease.is_some() && crate::mini::automatic_paused())
+        && !lease.as_ref().is_some_and(RunLease::cancelled)
+        && selected.current(&app);
     let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||run_native(&app,window.as_ref(),&selected,&permit,dark,lease.as_ref().is_some_and(|l|l.kind()==Kind::Lightweight),authorized,|p|{
         last.set(Some(p));
         if !pulse.get()&&p.fetching{
@@ -398,7 +492,11 @@ fn run_owned(app:AppHandle,window:Option<WebviewWindow>,selected:Arc<Selected>,p
     if pulse.get()||last.get().is_some_and(|p|p.skipped_saved>0||(selected.linked.is_some()&&p.resumed_from==0&&p.library_count.is_some()&&p.scanned_assets>0)){let _=app.emit("cloud:transfer",Transfer{archive,active:false});}
     if let Ok(store)=InstallationKeyStore::open_install_data(&selected.install){let _=store.append_cloud_journal(ipixly_core::cloud_journal::Entry::terminal(unix_now(),&result,last.get()));}
     let cancelled=!authorized();
-    let fresh=Selected::resolve(&app).ok().filter(|s|s.scope==selected.scope&&s.current(&app));
+    let fresh = if interactive {
+        Selected::resolve(&app)
+    } else {
+        Selected::background(&app, selected.root.clone(), &selected.install)
+    }.ok().filter(|s| s.scope == selected.scope && s.current(&app));
     let mut session=fresh.as_ref().map(saved_session).unwrap_or(Session::None);
     if !interactive&&matches!(result,Err(cloud_worker_factory::Error::SessionRequired))&&session!=Session::Unknown{session=Session::Expired;}
     if fresh.as_ref().is_some_and(|s|s.enabled){let _=state.set_enabled(&selected.scope,true);}

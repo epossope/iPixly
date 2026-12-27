@@ -44,6 +44,7 @@ pub struct ConfigDto {
     pub metadata_path:Option<String>,
     pub install_path:Option<String>,
     pub startup_error:Option<String>,
+    pub manual_archives:Vec<String>,
     pub free_bytes: u64,
     pub room: u64,
     pub paused: bool,
@@ -70,12 +71,12 @@ fn config_of(archive: Option<&Archive>) -> ConfigDto {
     match archive {
         Some(a) => ConfigDto {
             archive: Some(a.root.to_string_lossy().into_owned()),
-            metadata_path:Some(a.meta.to_string_lossy().into_owned()), install_path:install_directory(), startup_error:None,
+            metadata_path:Some(a.meta.to_string_lossy().into_owned()), install_path:install_directory(), startup_error:None, manual_archives:vec![],
             free_bytes: a.free_bytes(),
             room: a.store.room(),
             paused: a.jobs.is_paused(),
         },
-        None => ConfigDto { archive: None, metadata_path:None, install_path:install_directory(), startup_error:None, free_bytes: 0, room: 0, paused: false },
+        None => ConfigDto { archive: None, metadata_path:None, install_path:install_directory(), startup_error:None, manual_archives:vec![], free_bytes: 0, room: 0, paused: false },
     }
 }
 
@@ -92,8 +93,8 @@ pub(crate) fn to_dto(a:&Archive,items:Vec<ipixly_core::catalog::LibraryItem>)->V
 pub fn get_config(state: State<'_, Mutex<AppState>>) -> ConfigDto {
     let guard = state.lock().ok();
     match guard {
-        Some(g) => {let mut dto=config_of(g.archive.as_ref()); dto.startup_error=g.startup_error.clone(); if let Some(worker)=&g.importer {dto.paused=worker.progress().paused;} dto},
-        None => ConfigDto { archive: None, metadata_path:None, install_path:install_directory(), startup_error:None, free_bytes: 0, room: 0, paused: false },
+        Some(g) => archive_config(&g),
+        None => ConfigDto { archive: None, metadata_path:None, install_path:install_directory(), startup_error:None, manual_archives:vec![], free_bytes: 0, room: 0, paused: false },
     }
 }
 
@@ -103,52 +104,77 @@ pub fn get_config(state: State<'_, Mutex<AppState>>) -> ConfigDto {
 pub async fn set_archive(app:AppHandle,path:String)->Result<ConfigDto,String>{
     tauri::async_runtime::spawn_blocking(move||set_archive_blocking(app,path)).await.map_err(|_|"Не удалось сменить архив")?
 }
+fn archive_config(state: &AppState) -> ConfigDto {
+    let mut dto = config_of(state.archive.as_ref());
+    dto.startup_error = state.startup_error.clone();
+    dto.manual_archives = state.manual_archives().iter().map(|a| a.root.to_string_lossy().into_owned()).collect();
+    if let Some(worker) = &state.importer { dto.paused = worker.progress().paused; }
+    dto
+}
+
 fn set_archive_blocking(app:AppHandle,path:String)->Result<ConfigDto,String>{
-    use std::sync::atomic::Ordering;
-    let state=app.state::<Mutex<AppState>>();
-    // Consume exactly the native picker grant, then drop AppState while the
-    // requested background writer settles. UI remains responsive.
-    let (selected,previous_root,previous_worker)={let mut guard=state.lock().map_err(|_|"Архив недоступен")?;let chosen=normalize_install_archive(&app,&guard.consume_selected_folder(Path::new(&path))?)?;(chosen,guard.archive.as_ref().map(|a|a.root.clone()),guard.importer.clone())};
-    let auto=app.state::<crate::apple_auto::AutoState>();
-    let _auto_inhibit=auto.inhibit_switch(previous_root.as_deref(),&selected)?;
-    let deadline=std::time::Instant::now()+std::time::Duration::from_secs(15);
-    while auto.active_for_switch(previous_root.as_deref(),&selected)&&std::time::Instant::now()<deadline{std::thread::sleep(std::time::Duration::from_millis(50));}
-    if auto.active_for_switch(previous_root.as_deref(),&selected){return Err("Завершаем синхронизацию iPhone. Повторите выбор чуть позже.".into())}
-    let mut guard=state.lock().map_err(|_|"Архив недоступен")?;
-    let same=match (&guard.importer,&previous_worker){(Some(a),Some(b))=>Arc::ptr_eq(a,b),(None,None)=>true,_=>false};
-    if !same||guard.archive.as_ref().map(|a|&a.root)!=previous_root.as_ref(){return Err("Архив изменился. Повторите выбор.".into())}
-    if let Some(current)=guard.archive.as_mut() && current.root==selected{
-        current.browse=crate::folder_browse::FolderBrowse::start_prioritized(selected,current.catalog.latest_browse_paths(256).unwrap_or_default());
-        return Ok(config_of(Some(current)));
+    let state = app.state::<Mutex<AppState>>();
+    let selected = {
+        let mut current = state.lock().map_err(|_| "Архив недоступен")?;
+        normalize_install_archive(&app, &current.consume_selected_folder(Path::new(&path))?)?
+    };
+    let auto = app.state::<crate::apple_auto::AutoState>();
+    let _yield = auto.yield_for_writer(&selected)?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while auto.active_for_switch(None, &selected) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    let old_worker=guard.importer.clone();
-    let _old_gate=if let Some(w)=&old_worker{
-        Some(w.gate.try_lock().map_err(|_|"Дождитесь окончания текущего файла или поставьте очередь на паузу")?)
-    }else{None};
-    if let (Some(w),Some(old))=(&old_worker,&guard.archive){
-        if w.resetting.load(Ordering::Acquire)||old.jobs.cancellation_requested().map_err(|e|e.to_string())?{return Err("Дождитесь завершения сброса очереди".into())}
-        let summary=old.jobs.queue_summary().map_err(|e|e.to_string())?;
-        if summary.copying>0||summary.verifying>0||(!w.paused.load(Ordering::Acquire)&&old.jobs.folder_pending().map_err(|e|e.to_string())?>0){
-            return Err("Импорт выполняется. Поставьте очередь на паузу перед сменой архива.".into())
-        }
+    if auto.active_for_switch(None, &selected) {
+        return Err("Завершаем текущую запись в выбранный архив. Повторите чуть позже.".into());
     }
-    let config=prepare_config_layout(&app)?;
-    let archive=open_resolved_install_archive(&app,selected)?;
-    // Parking happens after the new worker acquires its exclusive OS lease.
+    let mut current = state.lock().map_err(|_| "Архив недоступен")?;
+    if let Some(archive) = current.archive.as_mut().filter(|a| a.root == selected) {
+        archive.browse = crate::folder_browse::FolderBrowse::start_prioritized(
+            selected, archive.catalog.latest_browse_paths(256).unwrap_or_default(),
+        );
+        return Ok(archive_config(&current));
+    }
+    let old_slot = current.background.iter().position(|a| a.root == selected);
+    if old_slot.is_none() { current.free_manual_slot()?; }
+    let config = prepare_config_layout(&app)?;
+    let archive = open_resolved_install_archive(&app, selected, true)?;
     config.commit()?;
-    let mut dto=config_of(Some(&archive));
-    let worker=crate::importer::spawn_parked_importer_at(
-        {let app=app.clone();move|p|{let _=app.emit("import:progress",p);}},
-        archive.root.clone(),archive.meta.clone(),load_source_grants(&app,&archive.root)
-    )?;
-    dto.paused=worker.progress().paused;
-    if let Err(e)=save_last_archive(&app,&archive.root.to_string_lossy()){
-        if let Ok(g)=worker.gate.lock(){worker.retire_locked(&g);}else{worker.stop.store(true,Ordering::Release);worker.wake();}return Err(e)
+    let worker = if let Some(index) = old_slot {
+        let resident = &current.background[index];
+        if resident.meta != archive.meta || resident.identity != archive.manual_identity {
+            return Err("Архив изменился".into());
+        }
+        resident.worker.clone()
+    } else {
+        spawn_archive_worker(&app, &archive, true)?
+    };
+    if let Err(error) = save_manual_archives(&app, &archive, &current) {
+        if old_slot.is_none() {
+            if let Ok(gate) = worker.gate.lock() { worker.retire_locked(&gate); }
+        }
+        return Err(error);
     }
-    // No old writer is active; retain its durable queue and revoke its worker.
-    if let (Some(old),Some(g))=(&old_worker,&_old_gate){old.retire_locked(g);}
-    guard.importer=Some(worker);guard.archive=Some(archive);guard.startup_error=None;
-    Ok(dto)
+    current.select_manual_archive(archive, worker);
+    current.startup_error = None;
+    Ok(archive_config(&current))
+}
+
+pub(crate) fn spawn_archive_worker(
+    app: &AppHandle, archive: &Archive, park: bool,
+) -> Result<Arc<crate::importer::ImporterHandle>, String> {
+    let destination = archive.root.clone();
+    let window = app.clone();
+    let emit = move |progress| {
+        let state = window.state::<Mutex<AppState>>();
+        let selected = state.try_lock().is_ok_and(|g| g.archive.as_ref().is_some_and(|a| a.root == destination));
+        if selected { let _ = window.emit("import:progress", progress); }
+    };
+    let grants = load_source_grants(app, &archive.root);
+    if park {
+        crate::importer::spawn_parked_importer_at(emit, archive.root.clone(), archive.meta.clone(), grants)
+    } else {
+        crate::importer::spawn_importer_at(emit, archive.root.clone(), archive.meta.clone(), grants)
+    }
 }
 
 #[tauri::command]
@@ -184,7 +210,7 @@ pub async fn import_folder(
     state: State<'_, Mutex<AppState>>,
     path: String,
 ) -> Result<EnqueueDto, String> {
-    let (selected, meta, worker, epoch) = {
+    let (selected, root, meta, worker, epoch) = {
         let mut guard=need_archive(&state)?;
         let selected=guard.consume_selected_folder(Path::new(&path))?;
 
@@ -194,9 +220,9 @@ pub async fn import_folder(
         if worker.resetting.load(std::sync::atomic::Ordering::Acquire){return Err("Очередь завершается, повторите выбор после окончания".into())}
         save_source_grant(&app,&root,&selected)?;
         worker.approve(selected.clone())?;
-        (selected,guard.archive.as_ref().unwrap().meta.clone(),worker.clone(),worker.queue_epoch.load(std::sync::atomic::Ordering::Acquire))
+        (selected,root,guard.archive.as_ref().unwrap().meta.clone(),worker.clone(),worker.queue_epoch.load(std::sync::atomic::Ordering::Acquire))
     };
-    let wifi_yield=app.state::<crate::apple_auto::AutoState>().yield_for_writer()?;
+    let wifi_yield=app.state::<crate::apple_auto::AutoState>().yield_for_writer(&root)?;
     tauri::async_runtime::spawn_blocking(move || {
         let _wifi_yield=wifi_yield;
         let _gate=worker.gate.lock().map_err(|_|"Очередь недоступна".to_string())?;
@@ -315,14 +341,15 @@ pub async fn usb_gallery(state:State<'_,Mutex<AppState>>,device:String,cursor:Op
 #[tauri::command]
 pub async fn usb_thumbnails(state:State<'_,Mutex<AppState>>,sessions:State<'_,crate::usb_session::UsbSessionState>,device:String,token:String,paths:Vec<String>)->Result<Vec<Option<String>>,String>{
     let worker=need_archive(&state)?.importer.clone().ok_or("Archive unavailable")?;
-    let gate=sessions.io_gate();
     let (files,cancel)=sessions.thumbnail_grant(&worker,&token,&device,&paths)?;
     let worker_run=worker.clone();let cancel_run=cancel.clone();let device_run=device.clone();
+    let session = sessions.inner().clone();
     let result=tauri::async_runtime::spawn_blocking(move ||{
-        let _io=gate.lock().map_err(|_|"USB connection unavailable")?;
-        crate::usb::runtime()?.block_on(crate::usb::thumbnails_checked(&device_run,&files,||{
-            !cancel_run.load(std::sync::atomic::Ordering::Acquire)&&!worker_run.stop.load(std::sync::atomic::Ordering::Acquire)
-        }))
+        session.with_device_io(&device_run, || {
+            crate::usb::runtime()?.block_on(crate::usb::thumbnails_checked(&device_run,&files,||{
+                !cancel_run.load(std::sync::atomic::Ordering::Acquire)&&!worker_run.stop.load(std::sync::atomic::Ordering::Acquire)
+            }))
+        })
     }).await.map_err(|e|e.to_string())?;
     if !sessions.thumbnail_grant_current(&worker,&token,&device,&cancel){return Err("USB gallery replaced".into())}
     result
@@ -337,16 +364,17 @@ struct UsbEnqueueProgress {
 }
 
 #[tauri::command]
-pub async fn usb_enqueue(app:AppHandle,state:State<'_,Mutex<AppState>>,device:String,paths:Vec<String>,request:Option<String>)->Result<EnqueueDto,String>{
+pub async fn usb_enqueue(app:AppHandle,state:State<'_,Mutex<AppState>>,archive:String,token:String,device:String,paths:Vec<String>,request:Option<String>)->Result<EnqueueDto,String>{
     if request.as_ref().is_some_and(|r|r.is_empty()||r.len()>80||!r.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-')){
         return Err("Неверный идентификатор запроса".into())
     }
-    let (meta,worker,epoch)={
+    let (root,meta,worker,epoch)={
         let guard=need_archive(&state)?;let worker=guard.importer.clone().ok_or("Импорт недоступен")?;
         if worker.resetting.load(std::sync::atomic::Ordering::Acquire){return Err("Очередь завершается".into())}
-        (guard.archive.as_ref().unwrap().meta.clone(),worker.clone(),worker.queue_epoch.load(std::sync::atomic::Ordering::Acquire))
+        let archive=guard.archive.as_ref().filter(|selected| selected.root==Path::new(&archive)).ok_or("Архив изменился")?;
+        (archive.root.clone(),archive.meta.clone(),worker.clone(),worker.queue_epoch.load(std::sync::atomic::Ordering::Acquire))
     };
-    let wifi_yield=app.state::<crate::apple_auto::AutoState>().yield_for_writer()?;
+    let wifi_yield=app.state::<crate::apple_auto::AutoState>().yield_for_writer(&root)?;
     tauri::async_runtime::spawn_blocking(move ||{
         let _wifi_yield=wifi_yield;
         let _gate=worker.gate.lock().map_err(|_|"Очередь недоступна")?;
@@ -355,6 +383,9 @@ pub async fn usb_enqueue(app:AppHandle,state:State<'_,Mutex<AppState>>,device:St
         let jobs=ipixly_core::jobs::JobManager::open(&meta.join("queue.db")).map_err(|e|e.to_string())?;
         if worker.paused.load(std::sync::atomic::Ordering::Acquire){jobs.pause()}
         let total=paths.len().min(u32::MAX as usize) as u32;
+        if !app.state::<crate::usb_session::UsbSessionState>().enqueue_scope_current(&worker,&token,&device) {
+            return Err("Галерея изменилась. Выберите файлы снова".into())
+        }
         let commit=worker.enqueue_usb_progress(&jobs,&device,&paths,|prepared|{
             if let Some(id)=&request {
                 let _=app.emit("import:enqueue-progress",UsbEnqueueProgress{request:id.clone(),prepared,total,committed:false});
@@ -707,6 +738,93 @@ pub async fn cancel_queue(app:AppHandle,state:State<'_,Mutex<AppState>>)->Result
     result
 }
 #[derive(Serialize)]
+pub(crate) struct ManualQueueArchive {
+    archive: String,
+    progress: crate::importer::ProgressDto,
+    pending: u64,
+    done: u64,
+    failed: u64,
+    objects: Option<(u64, u64)>,
+    resetting: bool,
+}
+
+#[tauri::command]
+pub(crate) async fn background_manual_queues(app: AppHandle, window: tauri::WebviewWindow) -> Result<Vec<ManualQueueArchive>, String> {
+    if window.label() != "main" { return Err("Откройте очередь iPixly".into()) }
+    let archives = app.state::<Mutex<AppState>>().lock().map_err(|_| "Архив недоступен")?.background.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        archives.iter().filter_map(|archive| {
+            let jobs = archive.jobs(true).ok()?;
+            let summary = jobs.manual_queue_summary().ok()?;
+            Some(ManualQueueArchive {
+                archive: archive.root.to_string_lossy().into_owned(),
+                progress: archive.worker.progress(),
+                pending: summary.discovered + summary.queued + summary.copying + summary.verifying + summary.paused,
+                done: summary.done,
+                failed: summary.error + summary.source_unavailable,
+                objects: (summary.total > 0 && summary.known_media_files == summary.total)
+                    .then_some((summary.known_media_done, summary.known_media_objects)),
+                resetting: archive.worker.resetting.load(std::sync::atomic::Ordering::Acquire),
+            })
+        }).collect()
+    }).await.map_err(|_| "Очереди недоступны".into())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all="snake_case")]
+pub(crate) enum ManualQueueAction { Pause, Resume, Cancel }
+
+#[tauri::command]
+pub(crate) async fn background_manual_action(app: AppHandle, window: tauri::WebviewWindow, archive: String, action: ManualQueueAction) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    if window.label() != "main" { return Err("Откройте очередь iPixly".into()) }
+    let owner = {
+        let state = app.state::<Mutex<AppState>>();
+        let state = state.lock().map_err(|_| "Архив недоступен")?;
+        state.manual_archives().into_iter().find(|a| a.root.to_str() == Some(archive.as_str()))
+            .ok_or("Эта очередь больше не открыта")?
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let jobs = owner.jobs(false)?;
+        let worker = &owner.worker;
+        if worker.stop.load(Ordering::Acquire) || worker.resetting.load(Ordering::Acquire) {
+            return Err("Очередь пока недоступна".into());
+        }
+        match action {
+            ManualQueueAction::Pause => {
+                worker.pause();
+                jobs.park_folder().map_err(|_| "Не удалось приостановить очередь")?;
+            }
+            ManualQueueAction::Resume => {
+                let request = ResumeRequest { root: owner.root.clone(), worker: worker.clone(), epoch: worker.queue_epoch.load(Ordering::Acquire) };
+                let auto = app.state::<crate::apple_auto::AutoState>();
+                wait_resume_gate(&auto, &request, || {
+                    let sessions = app.state::<crate::usb_session::UsbSessionState>();
+                    let resumed = sessions.with_completed_scan(worker, |id| worker.resume_validated_usb(&jobs, id))?;
+                    worker.begin_or_extend_batch(resumed.pending);
+                    worker.resume();
+                    Ok(())
+                })?;
+            }
+            ManualQueueAction::Cancel => {
+                if worker.resetting.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).is_err() {
+                    return Err("Очередь уже останавливается".into());
+                }
+                let _reset = QueueResetGuard(worker.clone());
+                worker.pause();
+                worker.queue_epoch.fetch_add(1, Ordering::AcqRel);
+                jobs.request_cancel().map_err(|_| "Не удалось остановить очередь")?;
+                let _gate = worker.gate.lock().map_err(|_| "Очередь недоступна")?;
+                jobs.recover_stuck().map_err(|_| "Очередь недоступна")?;
+                jobs.settle_cancel().map_err(|_| "Не удалось остановить очередь")?;
+                worker.clear_queue_after_reset();
+            }
+        }
+        Ok(())
+    }).await.map_err(|_| "Действие не выполнено".to_string())?
+}
+
+#[derive(Serialize)]
 pub struct QueueSummaryDto {
     total:u64,archived_done:u64,archived_errors:u64,archived_cancelled:u64,discovered:u64,queued:u64,copying:u64,verifying:u64,done:u64,paused:u64,error:u64,source_unavailable:u64,
     verified_bytes:u64,known_total_bytes:u64,unknown_sizes:u64,
@@ -742,6 +860,7 @@ pub fn pause_queue(state: State<'_, Mutex<AppState>>) -> Result<ConfigDto, Strin
 #[derive(Serialize)]
 pub struct ResumeDto {config:ConfigDto,matched:u32,unavailable:u32,pending:u32}
 struct ResumeRequest{
+    root:PathBuf,
     worker:Arc<crate::importer::ImporterHandle>,
     epoch:u64,
 }
@@ -756,13 +875,13 @@ fn resume_request(app:&AppHandle)->Result<ResumeRequest,String>{
         return Err("Очередь завершается; последняя отмена ещё выполняется".into())
     }
     let epoch=worker.queue_epoch.load(Ordering::Acquire);
-    Ok(ResumeRequest{worker,epoch})
+    Ok(ResumeRequest{root:archive.root.clone(),worker,epoch})
 }
 fn wait_resume_gate<T>(auto:&crate::apple_auto::AutoState,request:&ResumeRequest,apply:impl FnOnce()->Result<T,String>)->Result<T,String>{
     use std::sync::atomic::Ordering;
     // Request cooperative yield first; this prevents the continuous Wi-Fi
     // session grabbing another file while the manual resume waits.
-    let _yield=auto.yield_for_writer()?;
+    let _yield=auto.yield_for_writer(&request.root)?;
     // No AppState or USB registry lock is held while waiting for this gate.
     let _gate=request.worker.gate.lock().map_err(|_|"Очередь недоступна")?;
     if request.worker.stop.load(Ordering::Acquire)||request.worker.resetting.load(Ordering::Acquire)||
@@ -885,16 +1004,16 @@ fn normalize_install_archive(app:&AppHandle,root:&Path)->Result<PathBuf,String>{
 }
 pub fn open_install_archive(app:&AppHandle,root:PathBuf)->Result<Archive,String>{
     let canonical=normalize_install_archive(app,&root)?;
-    open_resolved_install_archive(app,canonical)
+    open_resolved_install_archive(app,canonical,false)
 }
-fn open_resolved_install_archive(app:&AppHandle,canonical:PathBuf)->Result<Archive,String>{
+fn open_resolved_install_archive(app:&AppHandle,canonical:PathBuf,browse:bool)->Result<Archive,String>{
     let data=installation_data(app)?;
     let install=data.parent().ok_or("Нет папки установки")?;
     if canonical.starts_with(install)||install.starts_with(&canonical){
         return Err("Выберите отдельную папку оригиналов вне папки установки iPixly".into())
     }
     let old=app.path().app_local_data_dir().map_err(|_|"Не удалось определить прежний каталог данных")?;
-    Archive::open_installed(canonical,&data,&old)
+    Archive::open_installed(canonical,&data,&old,browse)
 }
 const CONFIG_MARKER:&str="layout-v1";
 const MAX_CONFIG:u64=1024*1024;
@@ -932,6 +1051,14 @@ impl ConfigLayout{
     pub fn last_archive(&self)->Result<Option<String>,String>{
         config_read(&self.path.join("settings.json"))?.map(|bytes|parse_archive(&bytes)).transpose().map(|v|v.flatten())
     }
+    pub(crate) fn manual_archives(&self) -> Vec<RememberedManualArchive> {
+        let parsed = config_read(&self.path.join("settings.json")).ok().flatten()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .and_then(|mut value| value.get_mut("manual_archives").map(serde_json::Value::take))
+            .and_then(|value| serde_json::from_value::<Vec<RememberedManualArchive>>(value).ok());
+        parsed.filter(|roots| roots.len() <= crate::state::MAX_MANUAL_ARCHIVES).unwrap_or_default()
+    }
+
     pub fn commit(self)->Result<(),String>{
         if let Some(stage)=self.stage{
             // Atomic same-volume directory publish; preserve the old profile on every outcome.
@@ -990,8 +1117,38 @@ fn write_config_file(path:&Path,value:&impl serde::Serialize)->Result<(),String>
     tmp.persist(path).map_err(|_|"Не удалось атомарно сохранить настройки".to_owned())?;
     Ok(())
 }
-fn save_last_archive(app: &AppHandle, path: &str) -> Result<(), String> {
-    write_config_file(&settings_file(app)?,&serde_json::json!({"archive":path}))
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct RememberedManualArchive { root: PathBuf, identity: [u8; 32] }
+
+fn save_manual_archives(app: &AppHandle, selected: &Archive, previous: &AppState) -> Result<(), String> {
+    let active: Vec<_> = previous.manual_archives().into_iter()
+        .filter(|archive| archive.root != selected.root)
+        .map(|archive| RememberedManualArchive { root: archive.root, identity: archive.identity })
+        .collect();
+    write_config_file(&settings_file(app)?, &serde_json::json!({"archive":selected.root, "manual_archives":active}))
+}
+
+pub(crate) fn restore_manual_archives(
+    app: &AppHandle, records: Vec<RememberedManualArchive>, selected: Option<&Path>,
+) -> Vec<crate::state::ManualArchive> {
+    use ipixly_core::apple_archive_bindings::ArchiveGuard;
+    let Ok(data) = installation_data(app) else { return Vec::new() };
+    let mut seen = std::collections::HashSet::new();
+    records.into_iter().filter_map(|record| {
+        if records_root_unusable(&record.root, &data, selected) || !seen.insert(record.root.clone()) { return None; }
+        let guard = ArchiveGuard::open(&record.root).ok()?;
+        if guard.root() != record.root || guard.manual_archive_token().ok()? != record.identity { return None; }
+        let meta = ipixly_core::metadata::existing_install_metadata(guard.root(), &data).ok()?;
+        let jobs = ipixly_core::jobs::JobManager::open_existing(&meta.join("queue.db"), true).ok()?;
+        if jobs.folder_pending().ok()? == 0 && !jobs.cancellation_requested().ok()? { return None; }
+        let archive = open_resolved_install_archive(app, record.root, false).ok()?;
+        let worker = spawn_archive_worker(app, &archive, true).ok()?;
+        Some(crate::state::ManualArchive { identity: record.identity, root: archive.root.clone(), meta: archive.meta.clone(), worker })
+    }).take(crate::state::MAX_MANUAL_ARCHIVES - 1).collect()
+}
+
+fn records_root_unusable(root: &Path, install_data: &Path, selected: Option<&Path>) -> bool {
+    !root.is_absolute() || root.starts_with(install_data) || Some(root) == selected
 }
 fn grants_file(app:&AppHandle,root:&Path)->Result<PathBuf,String>{
     let parent=settings_file(app)?.parent().ok_or("settings parent")?.to_owned();
@@ -1077,9 +1234,9 @@ mod cooperative_resume_tests{
         worker.pause();
         (d,worker,jobs)
     }
-    fn wait_for_yield(auto:&crate::apple_auto::AutoState){
+    fn wait_for_yield(auto:&crate::apple_auto::AutoState, root:&Path){
         let deadline=Instant::now()+Duration::from_secs(2);
-        while !auto.suspended_for_test(){
+        while !auto.writer_waiting(root){
             assert!(Instant::now()<deadline,"resume never requested cooperative yield");
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -1092,7 +1249,7 @@ mod cooperative_resume_tests{
         jobs.park_folder().unwrap();assert!(worker.paused.load(Ordering::Acquire));
         let auto=crate::apple_auto::AutoState::default();
         let auto_copy=auto.clone();let w=worker.clone();let meta=d.path().join(".ifoto/queue.db");
-        let request=ResumeRequest{worker:w.clone(),epoch:w.queue_epoch.load(Ordering::Acquire)};
+        let request=ResumeRequest{root:d.path().to_owned(),worker:w.clone(),epoch:w.queue_epoch.load(Ordering::Acquire)};
         let (tx,rx)=std::sync::mpsc::channel();
         let thread=std::thread::spawn(move||{
             let r=wait_resume_gate(&auto_copy,&request,||{
@@ -1102,11 +1259,11 @@ mod cooperative_resume_tests{
                 w.begin_or_extend_batch(checked.pending);w.resume();Ok(())
             });let _=tx.send(r);
         });
-        wait_for_yield(&auto);
+        wait_for_yield(&auto,d.path());
         assert!(rx.try_recv().is_err());assert!(worker.paused.load(Ordering::Acquire));
         jobs.done_apple(wifi.id,"apple_wifi",5,&"a".repeat(64),123,None).unwrap();drop(gate);
         assert!(rx.recv_timeout(Duration::from_secs(3)).unwrap().is_ok());
-        thread.join().unwrap();assert!(!worker.paused.load(Ordering::Acquire));assert!(!auto.suspended_for_test());
+        thread.join().unwrap();assert!(!worker.paused.load(Ordering::Acquire));assert!(!auto.writer_waiting(d.path()));
         assert_eq!(jobs.state_of(wifi.id).unwrap(),"done");
         worker.stop.store(true,Ordering::Release);worker.wake();
     }
@@ -1114,17 +1271,17 @@ mod cooperative_resume_tests{
     fn cancellation_during_wait_wins_and_never_applies_resume(){
         let (_d,worker,jobs)=setup();let gate=worker.gate.lock().unwrap();
         let auto=crate::apple_auto::AutoState::default();let auto_copy=auto.clone();
-        let request=ResumeRequest{worker:worker.clone(),epoch:worker.queue_epoch.load(Ordering::Acquire)};
+        let request=ResumeRequest{root:_d.path().to_owned(),worker:worker.clone(),epoch:worker.queue_epoch.load(Ordering::Acquire)};
         let (tx,rx)=std::sync::mpsc::channel();
         let thread=std::thread::spawn(move||{
             let r=wait_resume_gate(&auto_copy,&request,||->Result<(),String>{panic!("stale resume must not apply")});
             let _=tx.send(r);
         });
-        wait_for_yield(&auto);
+        wait_for_yield(&auto,_d.path());
         worker.resetting.store(true,Ordering::Release);worker.queue_epoch.fetch_add(1,Ordering::AcqRel);
         jobs.request_cancel().unwrap();drop(gate);
         assert!(rx.recv_timeout(Duration::from_secs(3)).unwrap().is_err());thread.join().unwrap();
-        assert!(jobs.cancellation_requested().unwrap());assert!(worker.paused.load(Ordering::Acquire));assert!(!auto.suspended_for_test());
+        assert!(jobs.cancellation_requested().unwrap());assert!(worker.paused.load(Ordering::Acquire));assert!(!auto.writer_waiting(_d.path()));
         jobs.settle_cancel().unwrap();worker.stop.store(true,Ordering::Release);worker.wake();
     }
 }

@@ -661,6 +661,20 @@ fn run_batch_with_usb(
             Ok(None) => break,
             Err(_) => break, // paused or a database hiccup: back to the outer loop
         };
+        let _phone = if job.source == usb::SOURCE {
+            match crate::wifi_apple_probe::lan::DeviceLease::take(&job.source_device_id) {
+                Ok(lease) => Some(lease),
+                Err(_) => {
+                    session.disconnect();
+                    // No bytes were read. The archive releases its gate and
+                    // the normal idle wait retries this durable USB job.
+                    let _ = jobs.defer_usb_for_transport(job.id);
+                    break;
+                }
+            }
+        } else {
+            None
+        };
         let outcome = if job.is_retired_icloud(){Outcome::Fail{retryable:false,why:"Старый локальный импорт iCloud снят с поддержки".into()}}else if job.source==usb::SOURCE {process_usb_claim(&job,catalog,store,usb_grants,session)}else{process_claim(&job, catalog, store, approved)};
         match outcome {
             Outcome::Done {
@@ -1005,6 +1019,22 @@ mod tests {
             std::fs::read(root.path().join(&second.rel_path)).unwrap(),
             b"second different file with the same name"
         );
+    }
+
+    #[test]
+    fn usb_waits_for_a_wifi_owner_without_failing_the_durable_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let (catalog, store, jobs, stats) = open_set(dir.path());
+        let device = "synthetic-contention";
+        let id = jobs.enqueue_usb(device, "/DCIM/100APPLE/A.JPG", "imported/a.jpg", 5).unwrap();
+        let wifi = crate::wifi_apple_probe::lan::DeviceLease::take(device).unwrap();
+        let _other = crate::wifi_apple_probe::lan::DeviceLease::take("synthetic-unrelated").unwrap();
+        let mut usb = usb::TransferSession::default();
+        assert_eq!(run_batch_with_usb(&jobs, &catalog, &store, &stats, &[], &HashMap::new(), &mut usb, 1, || true, |_| {}), 0);
+        assert_eq!(jobs.state_of(id).unwrap(), "queued");
+        assert_eq!(stats.failed.load(Ordering::Relaxed), 0);
+        drop(wifi);
+        assert_eq!(jobs.claim_folder().unwrap().unwrap().id, id);
     }
 
     #[test]

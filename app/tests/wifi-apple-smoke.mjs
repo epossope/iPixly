@@ -158,8 +158,11 @@ try{
  await ev("window.__mock.manualSummary={total:3,queued:3};window.__mock.manualProgress={total:3,done:0,paused:false,running:true}");
  await wait("document.querySelector('.queue-mini .mini-state')?.textContent.includes('USB / ПК')&&document.querySelector('.queue-mini .mini-state')?.textContent.includes('Wi-Fi')");
  await wait("document.querySelectorAll('.job-name').length===3");
- await ev("emit('cloud:transfer',{archive:'F:/wrong-archive',active:true})");
- assert(await ev("!document.querySelector('.queue-mini .mini-state')?.textContent.includes('iCloud')"));
+ // Global activity includes background work in other registered archives.
+ await ev("emit('cloud:transfer',{archive:'F:/synthetic-other',active:true})");
+ await wait("document.querySelector('.queue-mini .mini-state')?.textContent.includes('iCloud')");
+ await ev("emit('cloud:transfer',{archive:'F:/synthetic-other',active:false})");
+ await wait("!document.querySelector('.queue-mini .mini-state')?.textContent.includes('iCloud')");
  await ev("emit('cloud:transfer',{archive:'F:/synthetic-archive',active:true})");
  await wait("document.querySelector('.queue-mini .mini-state')?.textContent.includes('iCloud')");
 

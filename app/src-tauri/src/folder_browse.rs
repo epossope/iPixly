@@ -55,6 +55,10 @@ pub struct FolderBrowse {
     stop:Arc<AtomicBool>,
 }
 impl FolderBrowse {
+    pub(crate) fn deferred(root: PathBuf) -> Self {
+        let managed_at_start = managed_layout(&root);
+        Self { root, managed_at_start, session: 0, snapshot: Default::default(), stop: Default::default() }
+    }
     pub fn start(root:PathBuf)->Self{Self::start_prioritized(root,Vec::new())}
     pub fn start_prioritized(root:PathBuf,priority:Vec<String>)->Self{
         let managed_at_start=managed_layout(&root);

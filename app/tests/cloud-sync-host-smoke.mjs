@@ -12,7 +12,7 @@ const dist=process.env.IPIXLY_TEST_DIST||path.join(root,'../dist'),mock=fs.readF
  const mode=location.search.slice(1),scope={binding_token:'a'.repeat(64),epoch:1},archive='F:/synthetic-archive';
  m.scope=scope;m.archive=archive;m.statusFlight=0;m.maxStatusFlight=0;m.statusCalls=0;m.actions=[];
  m.envelope={feature_enabled:true,target:{scope,archive,device_label:'iPhone Test'},status:{scope,phase:'disconnected',session:'none',enabled:false,paused:false,active:false,pause_pending:false,progress:null}};
- m.delayStatus=0;m.delayAction=0;
+ m.delayStatus=0;m.delayAction=0;m.background=[];
  window.__TAURI_INTERNALS__.invoke=async(cmd,args={})=>{
   if(cmd==='cloud_sync_status'){
    if(Object.keys(args).length)throw Error('status must have no args');
@@ -27,6 +27,7 @@ const dist=process.env.IPIXLY_TEST_DIST||path.join(root,'../dist'),mock=fs.readF
     return frame;
    }finally{m.statusFlight--}
   }
+  if(cmd==='cloud_sync_queue')return structuredClone(m.background);
   if(cmd==='cloud_sync_connect'||cmd==='cloud_sync_action'){
    m.actions.push({cmd,args:structuredClone(args)});
    if(m.delayAction)await new Promise(r=>setTimeout(r,m.delayAction));
@@ -162,6 +163,19 @@ try{
  assert.deepEqual((await counts())[4],{cmd:'cloud_sync_action',args:{action:{kind:'disconnect',scope:next}}});
  assert(!await ev("window.__mock.calls.cloud_owner_begin||window.__mock.calls.cloud_owner_status||window.__mock.calls.cloud_owner_cancel"));
  assert.equal(await ev("window.__mock.maxStatusFlight"),1);
+ const another={binding_token:'d'.repeat(64),epoch:1};
+ await ev("window.__mock.background="+JSON.stringify([[{scope:another,archive:'K:/iCloud fixture',device_label:'iCloud'},{scope:another,phase:'syncing',session:'authenticated',enabled:true,paused:false,active:true,pause_pending:false,progress:null}]]));
+ await ev("document.querySelector('[aria-label=\"Очередь\"]').click()");
+ await wait("document.querySelector('.background-cloud .queue-toggle:not(:disabled)')");
+ assert(await ev("document.querySelector('.background-cloud').innerText.includes('K:/iCloud fixture')"));
+ await ev("window.__mock.manualProgress={total:100,done:1,running:true};window.__mock.autoStatus={available:true,can_enroll:false,reason:null,devices:[{id:'wifi-b',label:'iPhone B',archive:'G:/trusted-wifi',enabled:true,active:true,pass_active:true,phase:'syncing',queue_control:'running',last_sync:null,detail:null,queued:6}]};window.__mock.emit('cloud:transfer',{archive:'K:/iCloud fixture',active:true})");
+ await wait("document.querySelector('.mini-state')?.title.includes('USB / ПК · Wi-Fi · iCloud')");
+ await wait("document.querySelector('[aria-label=\"Очередь iPhone по Wi-Fi\"]')?.textContent.includes('G:/trusted-wifi')");
+ await capture('background-archive-queue');
+ await ev("document.querySelector('.background-cloud .queue-toggle').click()");
+ await wait("window.__mock.actions.length===6");
+ assert.deepEqual((await counts())[5],{cmd:'cloud_sync_action',args:{action:{kind:'pause',scope:another}}});
+ assert.equal(await ev("window.__mock.archive"),'J:/synthetic-other');
  assert.equal(errors.length,0);
  console.log('PASS actual Wi-Fi host: feature false/unsupported/provider missing fail closed, V4 only after explicit gate, no fallback on errors/feature flip, exact scoped native connect/reauth/action, serial active status, stale archive request discarded, disconnect confirmation; SCREENSHOTS '+profile);
 }finally{ws?.close();chrome.kill();server.close()}

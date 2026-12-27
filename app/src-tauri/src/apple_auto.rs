@@ -1,5 +1,5 @@
-//! Opt-in native Apple autoimport. One background device at a time; each
-//! candidate is bound to its own physical archive and existing queue/storage.
+//! Opt-in native Apple autoimport. Independent bound archives can check and
+//! import concurrently within the scheduler limit, one original per pass.
 //! No new pairing, no plaintext, no phone deletion, no cloud, no UI-thread I/O.
 use crate::{
     commands,
@@ -31,7 +31,7 @@ use std::{
 };
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 // Healthy polling only authenticates and stats the metadata revision.
 // A full traversal is much more expensive; its cadence stays separate.
@@ -49,8 +49,9 @@ const LATE_RETRY_ROUNDS:u8=2;
 const LATE_RECENT_SECONDS:i64=24*60*60;
 const LATE_FUTURE_SKEW:i64=5*60;
 const BATCH_TIME: Duration = Duration::from_secs(180);
-// A due second device may get a turn sooner, but only between settled files.
-const COMPETITOR_CHECK:Duration=Duration::from_secs(30);
+const MAX_ACTIVE_BINDINGS: usize = 2;
+const SCHEDULER_POLL: Duration = Duration::from_secs(5);
+const WAITING_BINDING_CHECK: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Serialize)]
 pub(crate) struct CardDto {
@@ -413,6 +414,7 @@ impl Drop for MeterLease{
 struct RuntimeState {
     entries: HashMap<String, Entry>,
     setup_needed: bool,
+    writers_waiting: HashMap<PathBuf, usize>,
 }
 #[derive(Clone, Default)]
 pub(crate) struct AutoState {
@@ -420,6 +422,7 @@ pub(crate) struct AutoState {
     stop: Arc<AtomicBool>,
     enrolling: Arc<AtomicBool>,
     suspended: Arc<AtomicBool>,
+    wake: Arc<Notify>,
 }
 /// Prevent a new background job while a native archive switch/installer is
 /// in progress. Dropping the guard resumes scheduling, not device enrollment.
@@ -430,8 +433,6 @@ impl Drop for Inhibit {
     }
 }
 impl AutoState {
-    #[cfg(test)]
-    pub(crate) fn suspended_for_test(&self)->bool{self.suspended.load(Ordering::Acquire)}
     pub(crate) fn busy(&self) -> bool {
         self.enrolling.load(Ordering::Acquire)
             || self
@@ -452,10 +453,15 @@ impl AutoState {
     }
     /// A manual writer waits for the next safe file boundary rather than
     /// forcing the phone transfer to abort or waiting through a full backlog.
-    pub(crate) fn yield_for_writer(&self)->Result<Inhibit,String>{
-        let _g=self.inner.lock().map_err(|_|"Состояние недоступно")?;
-        if self.suspended.swap(true,Ordering::AcqRel){return Err("Дождитесь завершения предыдущего действия".into())}
-        Ok(Inhibit(self.suspended.clone()))
+    pub(crate) fn yield_for_writer(&self, archive: &Path) -> Result<ArchiveWriterYield, String> {
+        let mut state = self.inner.lock().map_err(|_| "Состояние недоступно")?;
+        *state.writers_waiting.entry(archive.to_owned()).or_default() += 1;
+        Ok(ArchiveWriterYield { auto: self.clone(), archive: archive.to_owned() })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn writer_waiting(&self, archive: &Path) -> bool {
+        self.inner.lock().unwrap().writers_waiting.contains_key(archive)
     }
     pub(crate) fn inhibit_switch(
         &self,
@@ -505,6 +511,7 @@ impl AutoState {
     }
     pub(crate) fn stop(&self) {
         self.stop.store(true, Ordering::Release);
+        self.wake.notify_one();
         if let Ok(g) = self.inner.lock() {
             for e in g.entries.values() {
                 if let Some(s) = &e.cancel {
@@ -514,6 +521,22 @@ impl AutoState {
         }
     }
 }
+pub(crate) struct ArchiveWriterYield {
+    auto: AutoState,
+    archive: PathBuf,
+}
+impl Drop for ArchiveWriterYield {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.auto.inner.lock() {
+            if let Some(count) = state.writers_waiting.get_mut(&self.archive) {
+                *count -= 1;
+                if *count == 0 { state.writers_waiting.remove(&self.archive); }
+            }
+        }
+        self.auto.wake.notify_one();
+    }
+}
+
 struct EnrollGuard(Arc<AtomicBool>);
 impl Drop for EnrollGuard {
     fn drop(&mut self) {
@@ -589,10 +612,9 @@ fn same_cloud_phone_record(a:&BindingRecord,b:&BindingRecord)->bool{
         &&a.device.certificate_pin()==b.device.certificate_pin()&&a.device.bonjour_service()==b.device.bonjour_service()
 }
 #[cfg(feature="experimental-cloud-phone-roster")]
-fn active_cloud_roster_archive(app:&AppHandle,archive:&ArchiveGuard,meta:&Path)->bool{
-    let Some(state)=app.try_state::<Mutex<AppState>>()else{return false};
-    let Ok(s)=state.lock()else{return false};
-    s.archive.as_ref().is_some_and(|a|a.root==archive.root()&&a.meta==meta)
+fn current_cloud_roster_archive(install: &Path, archive: &ArchiveGuard, meta: &Path) -> bool {
+    ArchiveGuard::open(archive.root()).is_ok_and(|current| current.same_physical_root(archive))
+        && ipixly_core::metadata::existing_install_metadata(archive.root(), install).is_ok_and(|current| current == meta)
 }
 #[cfg(feature="experimental-cloud-phone-roster")]
 async fn drive_cloud_phone_roster<T>(sender:&watch::Sender<bool>,operation:impl std::future::Future<Output=T>,mut cancelled:impl FnMut()->bool)->T{
@@ -618,7 +640,7 @@ pub(crate) fn acquire_cloud_phone_roster(
 )->Result<lan::BoundCloudRoster,String>{
     let data=commands::installation_data(app)?;
     let meta=ipixly_core::metadata::existing_install_metadata(archive.root(),&data).map_err(|_|"Каталог архива недоступен")?;
-    if cancelled()||!active_cloud_roster_archive(app,archive,&meta){return Err("Операция iCloud остановлена".into())}
+    if cancelled()||!current_cloud_roster_archive(&data,archive,&meta){return Err("Операция iCloud остановлена".into())}
     let record=cloud_phone_record(registry.records().map_err(binding_error)?,binding,archive.root())?;
     if registry.cloud_linked_scope(&record.device,archive,catalog,jobs).ok()!=Some((expected_scope,expected_epoch)){
         return Err("Привязка iPhone изменилась".into())
@@ -635,9 +657,9 @@ pub(crate) fn acquire_cloud_phone_roster(
             lan::acquire_bound_cloud_roster(&enrolled,&record.device,registry,archive,catalog,jobs,ctx,&cancel)
                 .await.map_err(|_|"Не удалось получить актуальный список iPhone")
         };
-        drive_cloud_phone_roster(&sender,operation,||cancelled()||!active_cloud_roster_archive(app,archive,&meta)).await
+        drive_cloud_phone_roster(&sender,operation,||cancelled()||!current_cloud_roster_archive(&data,archive,&meta)).await
     })?;
-    if cancelled()||*sender.borrow()||!active_cloud_roster_archive(app,archive,&meta){return Err("Операция iCloud остановлена".into())}
+    if cancelled()||*sender.borrow()||!current_cloud_roster_archive(&data,archive,&meta){return Err("Операция iCloud остановлена".into())}
     let current=cloud_phone_record(registry.records().map_err(binding_error)?,binding,archive.root())?;
     if !same_cloud_phone_record(&record,&current)||registry.cloud_linked_scope(&current.device,archive,catalog,jobs).ok()!=Some((expected_scope,expected_epoch)){
         return Err("Привязка iPhone изменилась".into())
@@ -687,7 +709,7 @@ pub(crate) fn enrollment_interfaces(app:&AppHandle,repair_id:Option<&str>)->Resu
     let (root,selection)={let s=state.lock().map_err(|_|"Медиатека недоступна")?;
         let root=s.archive.as_ref().map(|a|a.root.clone()).ok_or("Сначала выберите архив")?;
         let worker=s.importer.as_ref().ok_or("Архив недоступен")?;
-        (root,sessions.wifi_selection(worker).ok())};
+        (root,sessions.wifi_setup_selection(worker))};
     let approved=crate::usb::runtime()?.block_on(approved_enrollment_usb(selection.as_ref()))?;
     let rows=read_records(app)?;
     if let Some(old)=enrollment_binding(&rows,&root,approved.udid(),repair_id)?{
@@ -808,7 +830,7 @@ pub(crate) async fn apple_auto_enroll(
             a.root.clone(),
             a.meta.clone(),
             w.clone(),
-            sessions.wifi_selection(&w).ok(),
+            sessions.wifi_setup_selection(&w),
         )
     };
     let pre_selection=selection.clone();
@@ -820,10 +842,6 @@ pub(crate) async fn apple_auto_enroll(
     let requested=lan_ip.as_deref().filter(|s|!s.is_empty());
     let actual=enrollment_network(existing,requested)?;
     let previous_binding=existing.cloned();
-    // Existing passes are not interrupted. By setting enrolling earlier, no
-    // new scheduler pass can start before this check and native confirmation.
-    if auto.inner.lock().map(|g|g.entries.values().any(|e|e.cancel.is_some())).unwrap_or(true)
-        || auto.suspended.load(Ordering::Acquire) {return Err("Сейчас другое устройство синхронизируется. Дождитесь завершения текущей операции и повторите подключение.".into())}
     let key = network_key(&actual).ok_or("Домашняя сеть недоступна")?;
     let (tx, rx) = tokio::sync::oneshot::channel();
     let msg = format!(
@@ -859,15 +877,15 @@ pub(crate) async fn apple_auto_enroll(
     }
     let data = commands::installation_data(&app)?;
     let reg_path = registry_path(&app)?;
-    let io_gate = sessions.io_gate();
+    let writer_yield = auto.yield_for_writer(&root)?;
+    let priority = sessions.prioritize_wifi_setup(pre_approved.udid())?;
     let result = tauri::async_runtime::spawn_blocking(move || {
+        let _writer_yield = writer_yield;
+        let _io = priority.lock()?;
         let _gate = worker
             .gate
             .try_lock()
             .map_err(|_| "Дождитесь завершения текущего файла")?;
-        let _io = io_gate
-            .try_lock()
-            .map_err(|_| "Дождитесь завершения просмотра USB")?;
         if worker.stop.load(Ordering::Acquire)
             || selection
                 .as_ref()
@@ -997,6 +1015,14 @@ fn enroll_error(e: &str) -> String {
         "Нужен официальный Apple Devices и доверенное USB-подключение".into()
     } else if e.contains("Select one") || e.contains("Ambiguous") {
         "Подключите один iPhone или выберите нужный на вкладке USB".into()
+    } else if e == "Apple USB session refused" {
+        "iPhone отклонил открытие USB-сеанса Apple. Проверьте, что телефон разблокирован и доступен в Apple Devices.".into()
+    } else if matches!(e, "Apple USB identity refused" | "Apple USB product lookup refused") {
+        "USB-сеанс открыт, но iPhone отказал в чтении данных для подключения. Оставьте телефон разблокированным и повторите.".into()
+    } else if matches!(e, "Apple Wi-Fi status refused" | "Apple Wi-Fi capability refused" | "Apple Wi-Fi readback refused") {
+        "iPhone отказал в чтении параметров Wi-Fi по USB. Проверьте показ устройства по Wi-Fi в Apple Devices.".into()
+    } else if e == "Apple Bonjour lookup refused" {
+        "iPhone отказал в чтении сетевого имени по USB. Проверьте показ устройства по Wi-Fi в Apple Devices.".into()
     } else if e == "Apple Wi-Fi unsupported" {
         "Устройство не подтвердило поддержку подключения по Wi-Fi.".into()
     } else if matches!(e,"Apple Wi-Fi disabled"|"Apple Wi-Fi setting refused"|"Apple Wi-Fi setting not retained"|"Apple Wi-Fi setting unavailable") {
@@ -1071,7 +1097,9 @@ pub(crate) fn apple_auto_sync_now(
             !g.entries.get_mut(&id).is_some_and(arm_preview_check){
             return Err("Нужна свежая завершённая сверка iPhone.".into())
         }
-        drop(g);return Ok(status(&app,&auto))
+        drop(g);
+        auto.wake.notify_one();
+        return Ok(status(&app,&auto))
     }
     change_control(&app,&auto,&id,"running")?;
     if let Ok(mut g) = auto.inner.lock() {
@@ -1084,6 +1112,7 @@ pub(crate) fn apple_auto_sync_now(
             e.detail = Some("Проверка поставлена в очередь");
         }
     }
+    auto.wake.notify_one();
     Ok(status(&app, &auto))
 }
 
@@ -1125,14 +1154,21 @@ pub(crate) fn apple_auto_pause(app:AppHandle,window:WebviewWindow,auto:State<'_,
 }
 #[tauri::command]
 pub(crate) fn apple_auto_resume(app:AppHandle,window:WebviewWindow,auto:State<'_,AutoState>,id:String)->Result<StatusDto,String>{
-    main_only(&window)?;change_control(&app,&auto,&id,"running")?;Ok(status(&app,&auto))
+    main_only(&window)?;
+    change_control(&app, &auto, &id, "running")?;
+    auto.wake.notify_one();
+    Ok(status(&app, &auto))
 }
 #[tauri::command]
 pub(crate) fn apple_auto_cancel_pass(app:AppHandle,window:WebviewWindow,auto:State<'_,AutoState>,id:String)->Result<StatusDto,String>{
     main_only(&window)?;change_control(&app,&auto,&id,"cancelled")?;Ok(status(&app,&auto))
 }
 fn boundary_held(auto:&AutoState,id:&str)->bool{
-    auto.inner.lock().map(|g|g.entries.get(id).is_some_and(|e|e.drain||e.queue_control!="running")).unwrap_or(true)
+    if crate::mini::automatic_paused() { return true; }
+    auto.inner.lock().map(|state| state.entries.get(id).is_some_and(|entry|
+        entry.drain || entry.queue_control != "running" ||
+        entry.active_archive.as_ref().is_some_and(|root| state.writers_waiting.contains_key(root))
+    )).unwrap_or(true)
 }
 fn report(auto:&AutoState,id:&str,phase:&'static str,detail:Option<&'static str>){
     if let Ok(mut g)=auto.inner.lock(){if let Some(e)=g.entries.get_mut(id){
@@ -1188,6 +1224,7 @@ fn transport_reason(error:&str)->Option<&'static str>{
         "Disconnect the selected iPhone cable manually first"=>"iPhone подключён по USB. Для автопереноса нужен Wi-Fi.",
         "Apple Bonjour service absent"|"Apple Bonjour endpoint absent"=> "iPhone пока не найден в домашней сети.",
         "Apple Bonjour service ambiguous"|"Apple Bonjour endpoint ambiguous"|"Apple Bonjour source ambiguous"|"Apple Bonjour service invalid"|"Apple Bonjour endpoint invalid"=>"Не удалось однозначно найти iPhone в домашней сети.",
+        "Apple LAN device already connected"=> "На этом устройстве завершается передача по другому подключению.",
         "Apple LAN connect failed"=>"iPhone найден, но сетевое соединение не установлено.",
         "Apple LAN timed out"|"Apple metadata timed out"|"Apple download timed out"|"Apple gallery timed out"|"Apple priority listing timed out"|"Apple AFC request timed out"=>"iPhone не ответил вовремя.",
         "Apple heartbeat stopped"|"Apple heartbeat missing"|"Apple heartbeat incomplete"|"Apple heartbeat reply failed"=>"iPhone прервал поддерживаемое соединение.",
@@ -1208,19 +1245,72 @@ fn transport_backoff(failures:u8)->Duration{
 fn checkpoint_due(start:Instant,files:usize,groups:usize,pages:usize)->bool{
     start.elapsed()>=BATCH_TIME||files>=BATCH_FILES||groups>=BATCH_FILES||pages>=4
 }
-fn eligible_binding(r:&BindingRecord,entry:Option<&Entry>,now:Instant)->bool{
-    r.enabled&&r.queue_control=="running"&&r.network_key.is_some()&&
-        entry.is_none_or(|e|e.cancel.is_none()&&e.queue_control=="running"&&e.due<=now)
+fn eligible_binding(record: &BindingRecord, entry: &Entry, now: Instant) -> bool {
+    record.enabled && record.queue_control == "running" && record.network_key.is_some()
+        && entry.cancel.is_none() && entry.queue_control == "running" && entry.due <= now
 }
-fn another_binding_due(app:&AppHandle,auto:&AutoState,id:&str)->Result<bool,String>{
-    let records=read_records(app)?;
-    let g=auto.inner.lock().map_err(|_|"Состояние недоступно")?;
-    let now=Instant::now();
-    Ok(records.iter().any(|r|r.token!=id&&eligible_binding(r,g.entries.get(&r.token),now)))
+struct ScheduledPass {
+    record: BindingRecord,
+    cache: Option<ScanCache>,
+    force: bool,
+    sender: watch::Sender<bool>,
+    cancel: lan::Cancel,
 }
-fn competitor_checkpoint_due(since:Instant,regular_checkpoint:bool,now:Instant)->bool{
-    regular_checkpoint||now.saturating_duration_since(since)>=COMPETITOR_CHECK
+
+impl RuntimeState {
+    fn active_count(&self) -> usize {
+        self.entries.values().filter(|entry| entry.cancel.is_some()).count()
+    }
+
+    fn oldest_due<'a>(&self, records: &'a [BindingRecord], now: Instant) -> Option<&'a BindingRecord> {
+        records.iter().filter_map(|record| {
+            let entry = self.entries.get(&record.token)?;
+            (eligible_binding(record, entry, now) && !self.writers_waiting.contains_key(&record.archive))
+                .then_some((record, entry.due))
+        }).min_by_key(|(_, due)| *due).map(|(record, _)| record)
+    }
+
+    fn turn_waiting(&self, records: &[BindingRecord], now: Instant) -> bool {
+        self.active_count() >= MAX_ACTIVE_BINDINGS && self.oldest_due(records, now).is_some()
+    }
+
+    fn take_due(&mut self, records: &[BindingRecord], now: Instant) -> Option<ScheduledPass> {
+        for record in records {
+            self.entries.entry(record.token.clone()).or_insert_with(|| {
+                let mut entry = Entry::new();
+                entry.due = now + ARRIVAL;
+                entry.queue_control = record.queue_control.clone();
+                entry
+            });
+        }
+        if self.active_count() >= MAX_ACTIVE_BINDINGS {
+            return None;
+        }
+        let record = self.oldest_due(records, now)?;
+        let entry = self.entries.get_mut(&record.token)?;
+        let (sender, cancel) = lan::Cancel::channel();
+        entry.cancel = Some(sender.clone());
+        entry.pass_active = true;
+        entry.revision_only = false;
+        entry.active_archive = Some(record.archive.clone());
+        entry.phase = "archive_check";
+        entry.detail = Some("Проверяем привязанный архив");
+        Some(ScheduledPass {
+            record: record.clone(),
+            cache: entry.cache.take(),
+            force: std::mem::take(&mut entry.force),
+            sender,
+            cancel,
+        })
+    }
 }
+
+fn another_binding_needs_turn(app: &AppHandle, auto: &AutoState, now: Instant) -> bool {
+    // A transient registry read error cannot interrupt a healthy transfer.
+    let Ok(records) = read_records(app) else { return false };
+    auto.inner.lock().is_ok_and(|state| state.turn_waiting(&records, now))
+}
+
 fn idle(worker: Option<&ImporterHandle>, jobs: &JobManager) -> bool {
     if worker.is_some_and(|w| {
         w.stop.load(Ordering::Acquire)
@@ -1235,7 +1325,7 @@ fn idle(worker: Option<&ImporterHandle>, jobs: &JobManager) -> bool {
         q.copying == 0 && q.verifying == 0 && q.queued == 0 && q.discovered == 0
     })
 }
-fn inactive_lease(meta: &Path) -> Result<File, String> {
+pub(crate) fn inactive_lease(meta: &Path) -> Result<File, String> {
     let p = meta.join("import-worker.lock");
     let info = std::fs::symlink_metadata(&p).map_err(|_| "Архив закрыт")?;
     if !info.is_file()
@@ -1788,7 +1878,7 @@ async fn with_lan_connection(
         if force&&cache.coverage.summary.history_dcim.is_none(){cache.coverage.history_count(&cache.index,jobs,catalog,store,device.device_id());}
         report_progress(auto,&record.token,cache);
         let mut start=Instant::now();
-        let mut last_competitor_check=start;
+        let mut last_turn_check = start;
         let mut transferred=0;
         let mut paused=false;
         let mut pages=0;
@@ -1804,15 +1894,17 @@ async fn with_lan_connection(
                 report(auto,&record.token,"catalog_check",Some("Сохраняем ход проверки"));
                 checkpoint_page(cache,&mut connection,registry,record,guard,catalog,jobs).await?;
             }
-            // Batch limits are internal checkpoints, not disconnect triggers.
-            // Rotate only for an actual waiting phone or explicit local writer.
-            let regular_checkpoint=checkpoint_due(start,transferred,priority_groups,pages);
-            let now=Instant::now();
-            if competitor_checkpoint_due(last_competitor_check,regular_checkpoint,now){
-                last_competitor_check=now;
-                if another_binding_due(app,auto,&record.token)?{break}
+            let now = Instant::now();
+            let checkpoint = checkpoint_due(start, transferred, priority_groups, pages);
+            if checkpoint || now.duration_since(last_turn_check) >= WAITING_BINDING_CHECK {
+                last_turn_check = now;
+                // Rotate only when both check slots are occupied and another
+                // eligible binding is due. Release at a settled file boundary.
+                if another_binding_needs_turn(app, auto, now) {
+                    break;
+                }
             }
-            if regular_checkpoint{
+            if checkpoint {
                 registry.authorize(device,guard,catalog,jobs).map_err(binding_error)?;
                 lan::confirm_detached(&enrolled,cancel).await.map_err(str::to_owned)?;
                 start=Instant::now();transferred=0;priority_groups=0;pages=0;
@@ -1972,6 +2064,12 @@ async fn with_lan_connection(
                     cache.counts.remaining_page=cache.pending.len();report_progress(auto,&record.token,cache);continue;
                 }
                 Previous::New => {}
+            }
+            if *sender.borrow() || boundary_held(auto, &record.token)
+                || auto.suspended.load(Ordering::Acquire) || worker_paused(worker, jobs)
+            {
+                paused = true;
+                break;
             }
             let job={
                 // Serialize new claim with durable UI hold; do not hold this
@@ -2175,16 +2273,7 @@ fn run_one(
     let worker = {
         let state = app.state::<Mutex<AppState>>();
         let s = state.lock().map_err(|_| "Медиатека недоступна")?;
-        s.archive
-            .as_ref()
-            .filter(|a| a.root == guard.root())
-            .and_then(|a| {
-                if a.meta == meta {
-                    s.importer.clone()
-                } else {
-                    None
-                }
-            })
+        s.archive_worker(guard.root(), &meta)
     };
     if *sender.borrow() {
         return Err("Синхронизация остановлена".into());
@@ -2314,6 +2403,17 @@ fn finish_cycle(app:&AppHandle,auto:&AutoState,id:&str,result:Result<BatchResult
     let completed=auto.inner.lock().ok().and_then(|mut rt|rt.entries.get_mut(id).map(|e|settle_entry(e,result,cache))).unwrap_or(false);
     if completed{if let Ok(p)=registry_path(app){if let Ok(reg)=Registry::open(&p){let _=reg.mark_synced(id);}}}
 }
+pub(crate) fn check_enabled_now(app: &AppHandle) {
+    let Ok(records) = read_records(app) else { return };
+    let auto = app.state::<AutoState>();
+    let Ok(mut state) = auto.inner.lock() else { return };
+    for record in records.iter().filter(|r| r.enabled && r.queue_control == "running" && r.network_key.is_some()) {
+        let entry = state.entries.entry(record.token.clone()).or_insert_with(Entry::new);
+        if entry.cancel.is_none() && entry.queue_control == "running" { entry.due = Instant::now(); }
+    }
+    auto.wake.notify_one();
+}
+
 pub(crate) fn start(app: AppHandle) {
     let auto = app.state::<AutoState>().inner().clone();
     tauri::async_runtime::spawn(async move {
@@ -2329,44 +2429,37 @@ pub(crate) fn start(app: AppHandle) {
                     continue;
                 }
             };
-            let next = {
-                let Ok(mut g) = auto.inner.lock() else { break };
-                for r in &records {
-                    g.entries.entry(r.token.clone()).or_insert_with(||{let mut e=Entry::new();e.queue_control=r.queue_control.clone();e});
-                }
-                records
-                    .into_iter()
-                    .filter(|r| {
-                        !auto.suspended.load(Ordering::Acquire)
-                            && !auto.enrolling.load(Ordering::Acquire)
-                            && g.entries.get(&r.token).is_some_and(|e|eligible_binding(r,Some(e),Instant::now()))
-                    })
-                    .min_by_key(|r| g.entries.get(&r.token).map(|e| e.due))
-                    .and_then(|r| {
-                        let e = g.entries.get_mut(&r.token)?;
-                        let (sender, cancel) = lan::Cancel::channel();
-                        e.cancel = Some(sender.clone());
-                        e.pass_active=true;e.revision_only=false;
-                        e.active_archive = Some(r.archive.clone());
-                        e.phase = "archive_check";
-                        e.detail = Some("Проверяем привязанный архив");
-                        let cache = e.cache.take();
-                        let force = std::mem::take(&mut e.force);
-                        Some((r, cache, force, sender, cancel))
-                    })
-            };
-            if let Some((rec, cache, force, sender, cancel)) = next {
-                let id = rec.token.clone();
-                let a = app.clone();
-                let s = auto.clone();
-                let (result,cache)=tauri::async_runtime::spawn_blocking(move||{
-                    let mut cache=cache;
-                    let result=run_one(a,s,rec,&mut cache,force,sender,cancel);
-                    (result,cache)
-                }).await.unwrap_or_else(|_|(Err("Синхронизация прервана".into()),None));
-                finish_cycle(&app,&auto,&id,result,cache);
+            loop {
+                let pass = {
+                    let Ok(mut state) = auto.inner.lock() else { return };
+                    if auto.stop.load(Ordering::Acquire)
+                        || auto.suspended.load(Ordering::Acquire)
+                        || crate::mini::automatic_paused()
+                    {
+                        break;
+                    }
+                    state.take_due(&records, Instant::now())
+                };
+                let Some(pass) = pass else { break };
+                let app = app.clone();
+                let auto = auto.clone();
+                tauri::async_runtime::spawn(async move {
+                    let ScheduledPass { record, mut cache, force, sender, cancel } = pass;
+                    let id = record.token.clone();
+                    let worker_app = app.clone();
+                    let worker_auto = auto.clone();
+                    let (result, cache) = tauri::async_runtime::spawn_blocking(move || {
+                        let result = run_one(worker_app, worker_auto, record, &mut cache, force, sender, cancel);
+                        (result, cache)
+                    }).await.unwrap_or_else(|_| (Err("Синхронизация прервана".into()), None));
+                    finish_cycle(&app, &auto, &id, result, cache);
+                    auto.wake.notify_one();
+                });
             }
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            tokio::select! {
+                _ = auto.wake.notified() => {}
+                _ = tokio::time::sleep(SCHEDULER_POLL) => {}
+            }
         }
     });
 }
@@ -2460,31 +2553,119 @@ mod tests {
             counts:SyncCounts{new_files:2,known:414,listed:417,remaining_page:1,more_pages:true,..Default::default()},refresh_metadata:false}
     }
     #[test]
-    fn independent_due_entries_and_safe_competitor_boundary(){
-        fn record(id:&str,label:&str,path:&str)->BindingRecord{
-            BindingRecord{queue_control:"running".into(),token:label.into(),
-                device:Enrollment::from_verified_usb(id,[1;32],&format!("{label}._apple-mobdev2._tcp.local")).unwrap(),
-                archive:PathBuf::from(path),enabled:true,label:label.into(),network_key:Some([3;32]),last_sync:None}
+    fn due_checks_are_independent_and_keep_their_archive_after_disconnect() {
+        fn record(device: &str, label: &str, archive: &str) -> BindingRecord {
+            BindingRecord {
+                queue_control: "running".into(),
+                token: label.into(),
+                device: Enrollment::from_verified_usb(
+                    device, [1; 32], &format!("{label}._apple-mobdev2._tcp.local")
+                ).unwrap(),
+                archive: archive.into(),
+                enabled: true,
+                label: label.into(),
+                network_key: Some([3; 32]),
+                last_sync: None,
+            }
         }
-        let a=record("aabb","one",r"J:\A");
-        let mut b=record("ccdd","two",r"J:\B");
-        let now=Instant::now();
-        let mut ea=Entry::new();ea.due=now;ea.phase="connecting";
-        let mut eb=Entry::new();eb.due=now;
-        assert!(eligible_binding(&a,Some(&ea),now)&&eligible_binding(&b,Some(&eb),now));
-        assert!(!settle_entry(&mut ea,Err("Apple Bonjour service absent".into()),None));
-        assert!(!eligible_binding(&a,Some(&ea),now));
-        assert!(eligible_binding(&b,Some(&eb),now));
-        assert!(eligible_binding(&a,Some(&ea),now+Duration::from_secs(6)));
-        b.queue_control="paused".into();
-        assert!(!eligible_binding(&b,Some(&eb),now));
-        b.queue_control="running".into();eb.due=now+Duration::from_secs(60);
-        assert!(!eligible_binding(&b,Some(&eb),now));
-        assert_ne!(a.archive,b.archive);assert_ne!(a.device.device_id(),b.device.device_id());
-        assert!(!competitor_checkpoint_due(now,false,now+Duration::from_secs(29)));
-        assert!(competitor_checkpoint_due(now,false,now+Duration::from_secs(30)));
-        assert!(competitor_checkpoint_due(now,true,now));
+        let records = [
+            record("aabb", "one", "archive-a"),
+            record("ccdd", "two", "archive-b"),
+            record("eeff", "three", "archive-c"),
+        ];
+        let now = Instant::now();
+        let mut rt = RuntimeState::default();
+        assert!(rt.take_due(&records, now).is_none());
+        let due = now + ARRIVAL;
+        rt.entries.get_mut("one").unwrap().due = due - Duration::from_secs(1);
+        let first = rt.take_due(&records, due).unwrap();
+        assert_eq!(first.record.token, "one");
+        let second = rt.take_due(&records, due).unwrap();
+        assert_eq!(second.record.token, "two");
+        assert!(rt.take_due(&records, due).is_none());
+        assert!(rt.turn_waiting(&records, due));
+        assert!(!rt.turn_waiting(&records[..2], due));
+
+        let a = rt.entries.get_mut("one").unwrap();
+        a.phase = "connecting";
+        assert!(!settle_entry(a, Err("Apple Bonjour service absent".into()), None));
+        assert_eq!(a.phase, "reconnecting");
+        let retry = a.due;
+        assert!(rt.entries["two"].cancel.is_some());
+        assert!(!rt.turn_waiting(&records, due));
+        assert!(!*second.sender.borrow());
+        rt.entries.get_mut("three").unwrap().due = retry - Duration::from_secs(1);
+        let third = rt.take_due(&records, retry - Duration::from_secs(1)).unwrap();
+        assert_eq!(third.record.token, "three");
+
+        let c = rt.entries.get_mut("three").unwrap();
+        apply_control(c, "paused");
+        assert!(!settle_entry(c, Ok(BatchResult { finished: false, paused: true, revision_only: false }), None));
+        assert!(rt.take_due(&records, retry - Duration::from_millis(1)).is_none());
+        let recovered = rt.take_due(&records, retry).unwrap();
+        assert_eq!(recovered.record.archive, first.record.archive);
+        assert_eq!(recovered.record.device.device_id(), first.record.device.device_id());
+        assert_ne!(recovered.record.archive, second.record.archive);
     }
+
+    #[test]
+    fn seven_registered_archives_share_two_wifi_slots_and_retry_independently() {
+        let fixture = tempfile::tempdir().unwrap();
+        let registry_path = fixture.path().join("apple-archive-bindings.db");
+        let mut registry = Registry::open(&registry_path).unwrap();
+        for number in 1..=7u8 {
+            let label = format!("fixture-{number}");
+            let root = fixture.path().join(&label);
+            std::fs::create_dir(&root).unwrap();
+            let archive = crate::state::Archive::open(root).unwrap();
+            let guard = ArchiveGuard::open(&archive.root).unwrap();
+            let device = Enrollment::from_verified_usb(
+                &format!("{number:04x}"),
+                [number; 32],
+                &format!("{label}._apple-mobdev2._tcp.local"),
+            ).unwrap();
+            registry.bind_named(&device, &guard, &archive.catalog, &archive.jobs, &label, [1; 32]).unwrap();
+        }
+        drop(registry);
+        let records = Registry::open(&registry_path).unwrap().records().unwrap();
+        assert_eq!(records.len(), 7);
+        assert_eq!(records.iter().map(|record| &record.archive).collect::<std::collections::HashSet<_>>().len(), 7);
+
+        let now = Instant::now();
+        let mut state = RuntimeState::default();
+        assert!(state.take_due(&records, now).is_none());
+        for entry in state.entries.values_mut() { entry.due = now; }
+        let unavailable = state.take_due(&records, now).unwrap();
+        let other = state.take_due(&records, now).unwrap();
+        assert_eq!(unavailable.record.archive, records[0].archive);
+        assert_eq!(other.record.archive, records[1].archive);
+        assert!(state.take_due(&records, now).is_none());
+        assert!(state.turn_waiting(&records, now));
+
+        let first = state.entries.get_mut(&unavailable.record.token).unwrap();
+        first.phase = "connecting";
+        assert!(!settle_entry(first, Err("Apple Bonjour service absent".into()), None));
+        let retry = first.due;
+        for expected in &records[2..] {
+            let next = state.take_due(&records, now).unwrap();
+            assert_eq!(next.record.archive, expected.archive);
+            assert_eq!(next.record.device.device_id(), expected.device.device_id());
+            assert_eq!(state.active_count(), 2);
+            assert!(state.take_due(&records, now).is_none());
+            assert!(!*other.sender.borrow());
+            let entry = state.entries.get_mut(&expected.token).unwrap();
+            settle_entry(entry, Ok(BatchResult { finished: true, paused: false, revision_only: false }), None);
+            assert!(entry.cancel.is_none());
+            assert!(!entry.pass_active);
+        }
+        assert!(state.take_due(&records, now).is_none());
+        let recovered = state.take_due(&records, retry).unwrap();
+        assert_eq!(recovered.record.archive, unavailable.record.archive);
+        assert_eq!(recovered.record.device.device_id(), unavailable.record.device.device_id());
+        assert!(!*other.sender.borrow());
+        assert_eq!(state.active_count(), 2);
+    }
+
     #[test]
     fn enrollment_resolves_device_before_network_and_never_rebinds(){
         fn record(id:&str,name:&str,path:&str,pin:u8,net:u8)->BindingRecord{
@@ -2919,9 +3100,6 @@ mod tests {
         assert_eq!(e.transport_failures,1);
         assert_eq!(e.phase,"reconnecting");assert!(e.pass_active);
         assert!(e.cache.is_some());
-        let auto=AutoState::default();let guard=auto.yield_for_writer().unwrap();
-        assert!(auto.suspended.load(Ordering::Acquire));assert!(auto.yield_for_writer().is_err());
-        drop(guard);assert!(!auto.suspended.load(Ordering::Acquire));
     }
     #[test]
     fn transfer_lease_drop_clears_only_its_own_generation(){
@@ -2936,11 +3114,27 @@ mod tests {
         assert!(hidden.meters.primary.snapshot().is_none());drop(hidden);
     }
     #[test]
-    fn cooperative_writer_yield_is_not_disabled_wifi(){
-        let mut e=Entry::new();let cache=cache_fixture();
-        assert!(!settle_entry(&mut e,Ok(BatchResult{finished:false,paused:true,revision_only:false}),Some(cache)));
-        assert_eq!(e.phase,"queue_busy");assert!(e.cache.is_some());
-        assert!(e.due<=Instant::now()+Duration::from_secs(3));
+    fn cooperative_writer_yield_is_scoped_to_its_archive() {
+        let auto = AutoState::default();
+        let first = Path::new("archive-a");
+        let second = Path::new("archive-b");
+        {
+            let mut state = auto.inner.lock().unwrap();
+            for (id, root) in [("a", first), ("b", second)] {
+                let mut entry = Entry::new();
+                entry.active_archive = Some(root.to_owned());
+                state.entries.insert(id.into(), entry);
+            }
+        }
+        let usb = auto.yield_for_writer(first).unwrap();
+        let cloud = auto.yield_for_writer(first).unwrap();
+        assert!(boundary_held(&auto, "a"));
+        assert!(!boundary_held(&auto, "b"));
+        assert!(!auto.suspended.load(Ordering::Acquire));
+        drop(usb);
+        assert!(boundary_held(&auto, "a"));
+        drop(cloud);
+        assert!(!boundary_held(&auto, "a"));
     }
     #[test]
     fn repair_network_uses_only_exact_unique_original_adapter(){

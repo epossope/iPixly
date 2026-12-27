@@ -34,6 +34,8 @@ try{
  const wait=async(expr,max=100)=>{for(let i=0;i<max;i++){if(await ev(expr))return;await sleep(100)}throw Error('timeout '+expr)};
  await call('Runtime.enable');await call('Page.enable');
  await call('Page.navigate',{url:'http://127.0.0.1:'+server.address().port+'/'});
+ await wait("document.querySelector('.persistent-usb')?.hidden");
+ await ev("document.querySelector('[aria-label=\"iPhone по USB\"]').click()");
  await wait("document.querySelector('.usb-gallery') && document.querySelector('.photo-tile')",150);
  await wait("document.querySelector('.gallery-footer')?.innerText.includes('Список загружен')",200);
  const compact=await ev("(()=>{const h=document.querySelector('.gallery-head'),c=h.getBoundingClientRect();return c.height<=45&&!!h.querySelector('.segments')&&!!h.querySelector('.rescan-button')&&!!h.querySelector('.gallery-density input')&&!!h.querySelector('.select-action')&&!document.querySelector('.gallery-controls')&&!document.body.innerText.includes('Данные Apple · скрытые и удалённые исключены')})()");

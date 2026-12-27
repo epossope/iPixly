@@ -6,7 +6,9 @@ import http from 'node:http';
 import {spawn} from 'node:child_process';
 import assert from 'node:assert/strict';
 const root=path.dirname(fileURLToPath(import.meta.url));
-const dist=path.join(root,'../dist'),mock=fs.readFileSync(path.join(root,'mock-tab.js'),'utf8').replace("case 'usb_devices':return ['synthetic-device'];","case 'usb_devices':if(!m.serviceReady)throw 'Apple Mobile Device Service недоступен';return [];case 'usb_setup_apple_devices':throw new Error('synthetic signed installer unavailable');case 'usb_open_apple_devices':m.serviceReady=true;return;");
+const dist=path.join(root,'../dist'),baseMock=fs.readFileSync(path.join(root,'mock-tab.js'),'utf8');
+const mock=baseMock.replace("case 'usb_devices':return m.archives.length>1?['synthetic-device','other-synthetic-device']:['synthetic-device'];","case 'usb_devices':if(!m.serviceReady)throw 'Apple Mobile Device Service недоступен';return [];case 'usb_setup_apple_devices':throw new Error('synthetic signed installer unavailable');case 'usb_open_apple_devices':m.serviceReady=true;return;");
+assert.notEqual(mock,baseMock);
 const server=http.createServer((req,res)=>{
  let name=req.url==='/'?'index.html':req.url.replace(/^\//,'');
  if(name.includes('..'))return res.writeHead(404).end();

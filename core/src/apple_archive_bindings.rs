@@ -97,6 +97,16 @@ impl ArchiveGuard {
         let mut h=Sha256::new();h.update(b"iPixly cloud UI selection v1");h.update(self.identity);
         Ok(h.finalize().into())
     }
+    /// Persist only a domain-specific commitment to the approved physical root.
+    pub fn manual_archive_token(&self) -> Result<[u8; 32]> {
+        self.current()?;
+        self.validate_destination()?;
+        let mut digest = Sha256::new();
+        digest.update(b"iPixly manual archive v1");
+        digest.update(self.identity);
+        Ok(digest.finalize().into())
+    }
+
     /// Compare held physical roots without exposing the private directory ID.
     /// Both directory identities are rechecked; aliases never confer a new grant.
     pub fn same_physical_root(&self,other:&ArchiveGuard)->bool{
@@ -990,6 +1000,24 @@ impl Registry {
     pub fn cloud_preferences(&self,archive:&ArchiveGuard)->Result<Option<CloudPreferences>>{
         Ok(self.cloud_owner_state(archive)?.map(|s|s.preferences))
     }
+
+    /// Candidates for the in-process scheduler. Paths alone confer no
+    /// authority: callers must open the physical archive and recheck scope.
+    #[cfg(feature="experimental-cloud-ingestion")]
+    pub fn active_cloud_archive_paths(&self, limit: usize) -> Result<Vec<PathBuf>> {
+        let schema: i64 = self.db.query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(|_| "binding_store_unavailable")?;
+        if schema < 6 { return Ok(Vec::new()); }
+        let sql = if schema == 6 {
+            "SELECT archive_path FROM cloud_archive_ownership ORDER BY archive_id LIMIT ?1"
+        } else {
+            "SELECT archive_path FROM cloud_archive_ownership WHERE active=1 ORDER BY archive_id LIMIT ?1"
+        };
+        let mut query = self.db.prepare(sql).map_err(|_| "binding_store_unavailable")?;
+        let rows = query.query_map([limit.min(32) as i64], |row| row.get::<_, String>(0).map(PathBuf::from))
+            .map_err(|_| "binding_store_unavailable")?;
+        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(|_| "binding_store_unavailable")
+    }
     #[cfg(feature="experimental-cloud-ingestion")]
     pub fn has_any_cloud_ownership(&self)->Result<bool>{
         let schema:i64=self.db.query_row("PRAGMA user_version",[],|r|r.get(0)).map_err(|_|"binding_store_unavailable")?;
@@ -1318,6 +1346,22 @@ mod tests {
 #[cfg(test)]
 mod named_binding_tests {
     use super::*;
+    #[cfg(feature="experimental-cloud-ingestion")]
+    #[test]
+    fn cloud_scheduler_lists_only_active_owned_archives() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::open(&dir.path().join("apple-archive-bindings.db")).unwrap();
+        for (id, active) in [(1u8, true), (2, false), (3, true)] {
+            let root = dir.path().join(id.to_string());
+            registry.db.execute(
+                "INSERT INTO cloud_archive_ownership (archive_id,archive_path,dest_path,owner_key,device_key,epoch,active) VALUES (?1,?2,?3,?4,NULL,1,?5)",
+                params![[id; 32].as_slice(), root.to_str().unwrap(), root.join("imported").to_str().unwrap(), format!("{id:064x}"), active],
+            ).unwrap();
+        }
+        assert_eq!(registry.active_cloud_archive_paths(32).unwrap(), vec![dir.path().join("1"),dir.path().join("3")]);
+        assert_eq!(registry.active_cloud_archive_paths(1).unwrap(), vec![dir.path().join("1")]);
+    }
+
     #[cfg(feature="experimental-cloud-ingestion")]
     #[test]
     fn cloud_phone_binding_survives_disabled_offline_phone_and_refuses_stale_physical_identity(){

@@ -107,10 +107,10 @@ impl Cancel {
         tokio::select! {biased;_=self.clone().wait()=>Err("Apple LAN cancelled"),r=timeout(limit,f)=>r.map_err(|_|"Apple LAN timed out")?}
     }
 }
-struct DeviceLease(String);
+pub(crate) struct DeviceLease(String);
 static ACTIVE: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 impl DeviceLease {
-    fn take(udid: &str) -> Result<Self> {
+    pub(crate) fn take(udid: &str) -> Result<Self> {
         let mut a = ACTIVE
             .get_or_init(|| Mutex::new(HashSet::new()))
             .lock()
@@ -343,20 +343,33 @@ fn wifi_flag(value: Option<&Value>) -> Option<bool> {
         _ => None,
     })
 }
+fn enrollment_refusal(err: &'static str, stage: &'static str) -> &'static str {
+    if err == "Device rejected capability request" { stage } else { err }
+}
 async fn ensure_wifi_flag<S: AsyncRead + AsyncWrite + Unpin>(
     usb: &mut S, enable_wifi: bool, cancel: &Cancel,
 ) -> Result<()> {
     let dom = Some("com.apple.mobile.wireless_lockdown");
     let enabled = cancel.run(STAGE_LIMIT,
-        plist_exchange(usb, key_req("EnableWifiConnections", dom))).await?;
-    match wifi_flag(enabled.get("Value")) {
-        Some(true) => return Ok(()),
-        Some(false) if !enable_wifi => return Err("Apple Wi-Fi disabled"),
-        Some(false) => (),
-        None => return Err("Apple Wi-Fi setting unavailable"),
+        super::plist_exchange_reply(usb, key_req("EnableWifiConnections", dom))).await?;
+    match enabled.get("Error") {
+        Some(Value::String(code)) if matches!(code.as_str(), "MissingKey" | "MissingValue")
+            && !enabled.contains_key("Value") => {
+            // Some devices report an unset Wi-Fi preference as a missing value.
+            // Only explicit setup consent and positive support permit setting it.
+            if !enable_wifi { return Err("Apple Wi-Fi setting absent"); }
+        },
+        Some(_) => return Err("Apple Wi-Fi status refused"),
+        None => match wifi_flag(enabled.get("Value")) {
+            Some(true) => return Ok(()),
+            Some(false) if !enable_wifi => return Err("Apple Wi-Fi disabled"),
+            Some(false) => (),
+            None => return Err("Apple Wi-Fi setting unavailable"),
+        },
     }
     let supported = cancel.run(STAGE_LIMIT,
-        plist_exchange(usb, key_req("SupportsWifi", dom))).await?;
+        plist_exchange(usb, key_req("SupportsWifi", dom))).await
+        .map_err(|e| enrollment_refusal(e, "Apple Wi-Fi capability refused"))?;
     if wifi_flag(supported.get("Value")) != Some(true) {
         return Err("Apple Wi-Fi unsupported");
     }
@@ -368,7 +381,8 @@ async fn ensure_wifi_flag<S: AsyncRead + AsyncWrite + Unpin>(
             "Apple Wi-Fi setting refused"
         } else { e })?;
     let checked = cancel.run(STAGE_LIMIT,
-        plist_exchange(usb, key_req("EnableWifiConnections", dom))).await?;
+        plist_exchange(usb, key_req("EnableWifiConnections", dom))).await
+        .map_err(|e| enrollment_refusal(e, "Apple Wi-Fi readback refused"))?;
     if wifi_flag(checked.get("Value")) != Some(true) {
         return Err("Apple Wi-Fi setting not retained");
     }
@@ -381,6 +395,16 @@ async fn enroll_inner(
     enable_wifi: bool,
     expected_pin: Option<[u8;32]>,
 ) -> Result<Enrollment> {
+    let (label, service, pin, daemon) = read_usb_enrollment(approved, cancel, enable_wifi, expected_pin).await?;
+    Ok(Enrollment { udid: approved.udid.clone(), label, service, pin, daemon, lan })
+}
+
+async fn read_usb_enrollment(
+    approved: &ApprovedDevice,
+    cancel: &Cancel,
+    enable_wifi: bool,
+    expected_pin: Option<[u8;32]>,
+) -> Result<(String, DnsName, [u8;32], DaemonIdentity)> {
     cancel
         .run(START_LIMIT, async {
             let daemon = daemon_identity().await?;
@@ -392,16 +416,18 @@ async fn enroll_inner(
                 return Err("Apple pair identity changed");
             }
             let usb = open_usb(&daemon, &approved.udid, cancel).await?;
-            let (mut usb, sid, _) = start_lockdown(usb, &creds, cancel).await?;
+            let (mut usb, sid, _) = start_lockdown(usb, &creds, cancel).await
+                .map_err(|e| enrollment_refusal(e, "Apple USB session refused"))?;
             drop(creds);
             let outcome = async {
-                identity(&mut usb, &approved.udid, cancel).await?;
+                identity(&mut usb, &approved.udid, cancel).await
+                    .map_err(|e| enrollment_refusal(e, "Apple USB identity refused"))?;
                 let product = cancel
                     .run(
                         STAGE_LIMIT,
                         plist_exchange(&mut usb, key_req("ProductType", None)),
                     )
-                    .await?;
+                    .await.map_err(|e| enrollment_refusal(e, "Apple USB product lookup refused"))?;
                 if !text(&product, "Value")?.starts_with("iPhone")
                     && !text(&product, "Value")?.starts_with("iPad")
                 {
@@ -438,23 +464,42 @@ async fn enroll_inner(
                         STAGE_LIMIT,
                         plist_exchange(&mut usb, key_req("BonjourFullServiceName", dom)),
                     )
-                    .await?;
+                    .await.map_err(|e| enrollment_refusal(e, "Apple Bonjour lookup refused"))?;
                 let service =
                     service_name(text(&name, "Value").map_err(|_| "Apple Bonjour identity invalid")?).ok_or("Apple Bonjour identity invalid")?;
-                Ok(Enrollment {
-                    udid: approved.udid.clone(),
-                    label,
-                    service,
-                    pin: fingerprint,
-                    daemon,
-                    lan,
-                })
+                Ok((label, service, fingerprint, daemon))
             }
             .await;
             stop_session(&mut usb, &sid).await;
             outcome
         })
         .await
+}
+
+// Developer-only read-only diagnostic. The only possible target is the one
+// physically connected USB device with its existing Apple trust record.
+#[cfg(debug_assertions)]
+pub(crate) fn diagnose_usb_wifi() -> i32 {
+    let Ok(runtime) = crate::usb::runtime() else { return 39 };
+    let result = runtime.block_on(async {
+        let approved = super::unique_approved_usb().await?;
+        let (_keep, cancel) = Cancel::channel();
+        read_usb_enrollment(&approved, &cancel, false, None).await.map(|_| ())
+    });
+    match result {
+        Ok(()) => 0,
+        Err("Connect iPhone using USB" | "Select one USB iPhone") => 31,
+        Err("No existing Apple trust record") => 32,
+        Err("Apple USB session refused") => 33,
+        Err("Apple USB identity refused" | "Apple USB product lookup refused") => 34,
+        Err("Apple Wi-Fi status refused") => 35,
+        Err("Apple Wi-Fi setting absent") => 40,
+        Err("Apple Wi-Fi setting unavailable") => 41,
+        Err("Apple Wi-Fi disabled") => 36,
+        Err("Apple Bonjour lookup refused" | "Apple Bonjour identity invalid") => 37,
+        Err("Apple paired TLS failed") => 38,
+        Err(_) => 39,
+    }
 }
 
 // Restrict DNS names to exactly bounded ASCII labels. An unsupported escaped or
@@ -2402,17 +2447,23 @@ mod tests {
         let get_flag = ("GetValue", "EnableWifiConnections");
         let get_supported = ("GetValue", "SupportsWifi");
         let set_flag = ("SetValue", "EnableWifiConnections");
+        let absent = || dict(&[("Error", strval("MissingValue"))]);
+        let prohibited = || dict(&[("Error", strval("GetProhibited"))]);
         for (allowed, initial, supported, reply, readback, expected) in [
-            (false, Value::Boolean(false), None, None, None, Err("Apple Wi-Fi disabled")),
-            (false, Value::Boolean(true), None, None, None, Ok(())),
-            (true, Value::Boolean(true), None, None, None, Ok(())),
-            (true, Value::String("false".into()), None, None, None, Err("Apple Wi-Fi setting unavailable")),
-            (true, Value::Boolean(false), Some(false), None, None, Err("Apple Wi-Fi unsupported")),
-            (true, Value::Boolean(false), Some(true), Some(false), None, Err("Apple Wi-Fi setting refused")),
-            (true, Value::Boolean(false), Some(true), Some(true), Some(false), Err("Apple Wi-Fi setting not retained")),
-            (true, numval(0), Some(true), Some(true), Some(true), Ok(())),
+            (false, absent(), None, None, None, Err("Apple Wi-Fi setting absent")),
+            (true, prohibited(), None, None, None, Err("Apple Wi-Fi status refused")),
+            (true, dict(&[("Error", strval("MissingValue")), ("Value", Value::Boolean(true))]), None, None, None, Err("Apple Wi-Fi status refused")),
+            (true, absent(), Some(true), Some(true), Some(true), Ok(())),
+            (false, val(Value::Boolean(false)), None, None, None, Err("Apple Wi-Fi disabled")),
+            (false, val(Value::Boolean(true)), None, None, None, Ok(())),
+            (true, val(Value::Boolean(true)), None, None, None, Ok(())),
+            (true, val(Value::String("false".into())), None, None, None, Err("Apple Wi-Fi setting unavailable")),
+            (true, val(Value::Boolean(false)), Some(false), None, None, Err("Apple Wi-Fi unsupported")),
+            (true, val(Value::Boolean(false)), Some(true), Some(false), None, Err("Apple Wi-Fi setting refused")),
+            (true, val(Value::Boolean(false)), Some(true), Some(true), Some(false), Err("Apple Wi-Fi setting not retained")),
+            (true, val(numval(0)), Some(true), Some(true), Some(true), Ok(())),
         ] {
-            let mut script = vec![(get_flag, val(initial))];
+            let mut script = vec![(get_flag, initial)];
             if let Some(v)=supported {script.push((get_supported,val(Value::Boolean(v))));}
             if let Some(v)=reply {script.push((set_flag,if v {Dictionary::new()} else {dict(&[("Error",strval("synthetic"))])}));}
             if let Some(v)=readback {script.push((get_flag,val(Value::Boolean(v))));}

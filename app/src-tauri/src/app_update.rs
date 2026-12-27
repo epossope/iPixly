@@ -266,6 +266,19 @@ fn install_verified(app:&AppHandle)->Result<()>{
     let _locked=verify(&path,&ready.info)?;
     let _marker=verify_mark(&path)?;
     let guard=state.lock().map_err(|_|"Archive unavailable")?;
+    let _background_gates = guard.background.iter().map(|archive| archive.worker.gate.try_lock())
+        .collect::<std::result::Result<Vec<_>,_>>().map_err(|_| "Идёт запись в другом архиве")?;
+    for archive in &guard.background {
+        let jobs = archive.jobs(true)?;
+        let summary = jobs.manual_queue_summary().map_err(|_| "Очередь недоступна")?;
+        if jobs.folder_pending().map_err(|_| "Очередь недоступна")? > 0
+            || summary.copying > 0 || summary.verifying > 0
+            || archive.worker.resetting.load(Ordering::Acquire)
+            || jobs.cancellation_requested().map_err(|_| "Очередь недоступна")?
+        {
+            return Err("Завершите или отмените фоновую ручную очередь перед обновлением.".into());
+        }
+    }
     let worker=guard.importer.clone();
     let _gate=if let Some(w)=&worker{Some(w.gate.try_lock().map_err(|_|"Дождитесь завершения текущего файла")?)}else{None};
     if let Some(w)=&worker {
@@ -284,8 +297,12 @@ fn install_verified(app:&AppHandle)->Result<()>{
     // after this confirmed and safely parked process has actually exited.
     helper::spawn(ready.dir.path(),&ready.info)?;
     if let Some(w)=&worker{w.stop.store(true,Ordering::Release);w.wake();}
+    for archive in &guard.background {
+        archive.worker.stop.store(true, Ordering::Release);
+        archive.worker.wake();
+    }
     let ready=slot.take().unwrap();let _persisted=ready.dir.keep();
-    auto.stop();app.exit(0);drop(_gate);drop(guard);drop(slot);Ok(())
+    auto.stop();app.exit(0);drop(_gate);drop(_background_gates);drop(guard);drop(slot);Ok(())
 }
 #[cfg(test)] fn queue_safe(copying:u64,verifying:u64,pending:u32,paused:bool)->bool{queue_reason(copying,verifying,pending,paused).is_ok()}
 #[cfg(test)]

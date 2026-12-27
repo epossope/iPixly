@@ -25,6 +25,7 @@ const MEDIA_EXT: &[&str] = &[
 
 /// The opened archive: root folder + catalog + queue + store.
 pub struct Archive {
+    pub(crate) manual_identity: [u8; 32],
     pub root: PathBuf,
     pub meta: PathBuf,
     pub catalog: Catalog,
@@ -40,7 +41,7 @@ impl Archive {
         let root = root.canonicalize().map_err(|e| format!("не найти папку архива: {e}"))?;
         std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
         let meta = root.join(".ifoto");
-        Self::open_at(root, meta)
+        Self::open_at(root, meta, true)
     }
 
     /// Application data is isolated from media; existing legacy SQLite is
@@ -48,18 +49,20 @@ impl Archive {
     pub fn open_local(root: PathBuf, local_data: PathBuf) -> Result<Self,String> {
         let root=root.canonicalize().map_err(|e| e.to_string())?;
         let meta=ipixly_core::metadata::prepare_local_metadata(&root, &local_data)?;
-        Self::open_at(root,meta)
+        Self::open_at(root,meta,true)
     }
 
-    pub fn open_installed(root: PathBuf, data: &Path, previous_profile:&Path)->Result<Self,String>{
+    pub fn open_installed(root: PathBuf, data: &Path, previous_profile:&Path, browse: bool)->Result<Self,String>{
         let root=root.canonicalize().map_err(|e|e.to_string())?;
         let prepared=ipixly_core::metadata::prepare_install_metadata(&root,data,previous_profile)?;
-        let mut archive=Self::open_at(root,prepared.path)?;
+        let mut archive=Self::open_at(root,prepared.path,browse)?;
         archive._rollback_locks=prepared.rollback_locks;
         Ok(archive)
     }
 
-    fn open_at(root:PathBuf, meta:PathBuf)->Result<Self,String>{
+    fn open_at(root:PathBuf, meta:PathBuf, browse_now: bool)->Result<Self,String>{
+        let manual_identity = ipixly_core::apple_archive_bindings::ArchiveGuard::open(&root)
+            .and_then(|guard| guard.manual_archive_token()).map_err(|_| "Архив недоступен")?;
         let staging=ipixly_core::service_paths::staging(&root).map_err(|e|e.to_string())?;
         for path in [&meta, &staging] {
             if let Ok(m)=std::fs::symlink_metadata(path) { if !m.file_type().is_dir() || path.canonicalize().ok().is_none_or(|p|p!=*path) {return Err("Папка метаданных или временных файлов не должна быть ссылкой".into());} }
@@ -76,8 +79,12 @@ impl Archive {
         let catalog = Catalog::open(&meta.join("catalog.db")).map_err(|e| e.to_string())?;
         let store = Store::new(&root).map_err(|e| e.to_string())?;
         let jobs = JobManager::open(&meta.join("queue.db")).map_err(|e| e.to_string())?;
-        let browse=crate::folder_browse::FolderBrowse::start_prioritized(root.clone(),catalog.latest_browse_paths(256).unwrap_or_default());
-        Ok(Self { root, meta, catalog, store, jobs, browse, _rollback_locks:Vec::new() })
+        let browse = if browse_now {
+            crate::folder_browse::FolderBrowse::start_prioritized(root.clone(), catalog.latest_browse_paths(256).unwrap_or_default())
+        } else {
+            crate::folder_browse::FolderBrowse::deferred(root.clone())
+        };
+        Ok(Self { manual_identity, root, meta, catalog, store, jobs, browse, _rollback_locks:Vec::new() })
     }
 
     /// Bytes free on the archive drive.
@@ -170,7 +177,31 @@ impl Archive {
     }
 }
 
-/// What the app state holds: nothing until the user opens an archive.
+/// A manual queue may outlive the archive currently displayed by the window.
+#[derive(Clone)]
+pub(crate) struct ManualArchive {
+    pub identity: [u8; 32],
+    pub root: PathBuf,
+    pub meta: PathBuf,
+    pub worker: Arc<crate::importer::ImporterHandle>,
+}
+
+impl ManualArchive {
+    pub(crate) fn jobs(&self, read_only: bool) -> Result<JobManager, String> {
+        let identity = ipixly_core::apple_archive_bindings::ArchiveGuard::open(&self.root)
+            .and_then(|guard| guard.manual_archive_token()).ok();
+        if identity != Some(self.identity) { return Err("Архив недоступен или изменился".into()); }
+        let path = self.meta.join("queue.db");
+        if path.canonicalize().ok().as_ref() != Some(&path) {
+            return Err("Очередь архива недоступна".into());
+        }
+        JobManager::open_existing(&path, read_only).map_err(|_| "Очередь архива недоступна".into())
+    }
+}
+
+pub(crate) const MAX_MANUAL_ARCHIVES: usize = 3;
+
+/// The view is selected independently of the resident import workers.
 #[derive(Default)]
 pub struct AppState {
     pub archive: Option<Archive>,
@@ -178,9 +209,60 @@ pub struct AppState {
     selected_folder: Option<PathBuf>,
     /// Handle of the background import worker for the opened archive.
     pub importer: Option<Arc<crate::importer::ImporterHandle>>,
+    pub(crate) background: Vec<ManualArchive>,
 }
 
 impl AppState {
+    pub(crate) fn selected_manual(&self) -> Option<ManualArchive> {
+        let archive = self.archive.as_ref()?;
+        Some(ManualArchive {
+            identity: archive.manual_identity,
+            root: archive.root.clone(),
+            meta: archive.meta.clone(),
+            worker: self.importer.clone()?,
+        })
+    }
+
+    pub(crate) fn select_manual_archive(&mut self, archive: Archive, worker: Arc<crate::importer::ImporterHandle>) {
+        self.background.retain(|resident| resident.root != archive.root);
+        if let Some(previous) = self.selected_manual().filter(|previous| previous.root != archive.root) {
+            self.background.push(previous);
+        }
+        self.importer = Some(worker);
+        self.archive = Some(archive);
+    }
+
+    pub(crate) fn manual_archives(&self) -> Vec<ManualArchive> {
+        self.selected_manual().into_iter().chain(self.background.iter().cloned()).collect()
+    }
+
+    pub(crate) fn archive_worker(&self, root: &Path, meta: &Path) -> Option<Arc<crate::importer::ImporterHandle>> {
+        if self.archive.as_ref().is_some_and(|a| a.root == root && a.meta == meta) {
+            return self.importer.clone();
+        }
+        self.background.iter().find(|a| a.root == root && a.meta == meta).map(|a| a.worker.clone())
+    }
+
+    /// The oldest finished background worker can be released. An unfinished
+    /// or paused queue retains both its writer lease and in-memory USB grants.
+    pub(crate) fn free_manual_slot(&mut self) -> Result<(), String> {
+        if self.background.len() + usize::from(self.importer.is_some()) < MAX_MANUAL_ARCHIVES {
+            return Ok(());
+        }
+        let slot = self.background.iter().position(|a| {
+            let Ok(gate) = a.worker.gate.try_lock() else { return false };
+            if a.worker.resetting.load(std::sync::atomic::Ordering::Acquire) { return false }
+            let Ok(jobs) = a.jobs(true) else { return false };
+            if jobs.folder_pending().ok() != Some(0) || jobs.cancellation_requested().ok() != Some(false) {
+                return false;
+            }
+            a.worker.retire_locked(&gate);
+            true
+        }).ok_or("Дождитесь окончания одного из фоновых импортов")?;
+        self.background.remove(slot);
+        Ok(())
+    }
+
     // Only the native folder picker can provide this one-time authorization.
     pub fn clear_folder_selection(&mut self) {
         self.selected_folder = None;

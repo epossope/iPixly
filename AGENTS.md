@@ -20,6 +20,8 @@ These instructions apply to the iPixly repository and its subdirectories. Keep t
 - Apple-native Wi-Fi must use the exact previously trusted device, authenticated encrypted session, and explicitly registered archive. No silent pairing, background credential export, external network access, firewall/VPN changes, or cloud account login. A verified paired transport/AFC/DCIM access proves connectivity only. It does **not** prove successful physical media import, incremental deduplication, or complete metadata. Report each separately; physical transfer and byte-for-byte verification remain acceptance checks until actually demonstrated.
 - Only official Apple Devices setup guidance may be offered where necessary; opening a setup link requires the user's action. Never change system settings automatically for convenience.
 
+- iPixly Mini shares the main process and the existing import engine. Windows startup is opt-in per user. Keep gallery work deferred until the window opens and keep background queue actions bound to the authorized archive. Reserve Windows logon, sleep and paired hardware claims for separately recorded acceptance.
+
 ## Metadata, performance, tests and releases
 
 - Treat Photos.sqlite/Core Data as an undocumented versioned source: coherent read-only DB/WAL snapshot, bounded I/O, schema and capability checks, exact joins and explicit null/unsupported states. Fail closed on ambiguous privacy flags, missing membership, or unknown logical matches. For explicitly authorized iCloud account/library/archive scope, preserve authenticated original cloud resources with independent cloud provenance if no exact iPhone match exists; never guess a logical merge, restore a known tombstone or claim a derivative is an original. Preserve source provenance; do not equate an inferred quality score with an Apple quality value. Do not add independent face-recognition models or generated semantic categories without a new explicit product decision; Apple-only grouping is the current approved direction.
@@ -32,7 +34,7 @@ These instructions apply to the iPixly repository and its subdirectories. Keep t
 
 ## Active local acceptance
 
-- Track current priorities in [docs/PRODUCT_PLAN.md](docs/PRODUCT_PLAN.md) and real versus synthetic evidence in [docs/LOCAL_ACCEPTANCE_20261227.md](docs/LOCAL_ACCEPTANCE_20261227.md). Follow the [V4 release gate](docs/ICLOUD_V4_ONLY_RELEASE_GATE.md) before preparing a local package.
+- Track current priorities in [docs/PRODUCT_PLAN.md](docs/PRODUCT_PLAN.md) and real versus synthetic evidence in [docs/LOCAL_ACCEPTANCE_20261227.md](docs/LOCAL_ACCEPTANCE_20261227.md). Track changes after the public 0.3.7 baseline and outstanding dual-device acceptance in [HANDOFF.md](HANDOFF.md). Follow the [V4 release gate](docs/ICLOUD_V4_ONLY_RELEASE_GATE.md) before preparing a local package.
 - Never request another sign-in to diagnose an unresolved SAVE. Inspect numeric save and page reasons first. A fresh refusal stops before media. Independently recheck retained sessions and exact archive authority. Do not reset checkpoints, installations or queues to make an acceptance test pass.
 - Test the exact Windows package separately from simulated Apple responses. Confirm the released local executable hash against the extracted payload, including the active provider pin. Keep the public release and untracked design assets untouched.
 

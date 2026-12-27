@@ -229,6 +229,17 @@ impl JobManager {
         })
     }
 
+    /// Access the queue already opened by a native archive worker. Never
+    /// create or migrate a database from a background view or action.
+    pub fn open_existing(path: &Path, read_only: bool) -> Result<Self, JobError> {
+        use rusqlite::OpenFlags;
+        let access = if read_only { OpenFlags::SQLITE_OPEN_READ_ONLY } else { OpenFlags::SQLITE_OPEN_READ_WRITE };
+        let db = Connection::open_with_flags(path, access | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+        db.busy_timeout(std::time::Duration::from_secs(3))?;
+        let paused = std::sync::atomic::AtomicBool::new(false);
+        Ok(Self { db, paused })
+    }
+
     pub fn apple_scan_generation(&self)->Result<i64,JobError>{
         let n=self.db.query_row("SELECT generation FROM apple_scan_generation WHERE id=1",[],|r|r.get::<_,i64>(0))?;
         if n<0{return Err(invalid_scan())}Ok(n)
@@ -751,6 +762,17 @@ impl JobManager {
              WHERE id=(SELECT id FROM jobs INDEXED BY jobs_folder_runnable_id WHERE source IN ('folder','apple_usb') AND state IN ('discovered','queued') AND COALESCE(transport,'')!='apple_wifi' AND COALESCE(transport,'')!='icloud_local' AND source_device_id NOT LIKE 'icloud-local:%' AND NOT EXISTS(SELECT 1 FROM queue_reset_intent WHERE id=1) ORDER BY id LIMIT 1)
              RETURNING id,source,source_device_id,asset_uuid,resource_kind,rel_path,expected_size,expected_sha256,transport",
             [],row_job).optional().map_err(JobError::from)
+    }
+
+    /// Return an unstarted USB claim when its physical device is serving a
+    /// different transport. It remains runnable and consumes no copy attempt.
+    pub fn defer_usb_for_transport(&self, id: i64) -> Result<(), JobError> {
+        let changed = self.db.execute(
+            "UPDATE jobs SET state='queued',attempts=attempts-1
+             WHERE id=?1 AND source='apple_usb' AND transport='apple_usb' AND state='copying' AND attempts>0",
+            params![id],
+        )?;
+        if changed == 1 { Ok(()) } else { Err(invalid_scan()) }
     }
 
     pub fn folder_pending(&self) -> Result<u32,JobError> {

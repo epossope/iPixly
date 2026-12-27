@@ -57,6 +57,9 @@ try{
  const wait=async(expr,max=100)=>{for(let i=0;i<max;i++){if(await ev(expr))return;await sleep(100)}{console.log('QUEUE_DIAGNOSTIC',JSON.stringify(await ev('({mock:window.__mock,mini:document.querySelector(".queue-mini")?.innerText,dialog:document.querySelector(".cancel-queue-dialog:not(.library-delete-dialog)")?.open})')));throw Error('timeout '+expr)}};
  await call('Runtime.enable');await call('Page.enable');
  await call('Page.navigate',{url:'http://127.0.0.1:'+server.address().port+'/'});
+ await wait("window.__mock.calls.usb_devices>0 && document.querySelector('[aria-label=\"iPhone по USB\"]')");
+ assert.equal(await ev("window.__mock.calls.usb_scan_start ?? 0"),0);
+ await ev("document.querySelector('[aria-label=\"iPhone по USB\"]').click()");
  await wait("window.__mock?.transientScanFails===1");
  assert(await ev("!document.querySelector('.persistent-usb').innerText.includes('Synthetic transient USB startup')"));
  await wait("document.querySelector('.usb-gallery') && document.querySelector('.photo-tile')",150);

@@ -25,6 +25,7 @@ mod lan_interfaces;
 mod album_commands;
 mod importer;
 mod tray_queue;
+mod mini;
 mod state;
 #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app"))] mod cloud_sync_runtime;
 #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app"))] mod cloud_sync_scheduler;
@@ -41,6 +42,10 @@ use std::sync::Mutex;
 use tauri::{Emitter, Manager};
 
 fn main() {
+    #[cfg(all(windows, debug_assertions))]
+    if std::env::args_os().skip(1).collect::<Vec<_>>() == [std::ffi::OsString::from("--diagnose-apple-wifi-usb")] {
+        std::process::exit(wifi_apple_probe::lan::diagnose_usb_wifi());
+    }
     #[cfg(windows)]
     match std::env::args_os().skip(1).collect::<Vec<_>>().as_slice() {
         [flag] if flag == "--check-apple-components" => std::process::exit(apple_components::run(false)),
@@ -66,6 +71,13 @@ fn main() {
     if std::env::args_os().skip(1).collect::<Vec<_>>() == [std::ffi::OsString::from("--remove-pinned-decoder")] {
         std::process::exit(uninstall_data::remove_pinned_decoder());
     }
+    let background = mini::requested();
+    if background && !mini::enabled() { return; }
+    let activation = match mini::Activation::register(background) {
+        Ok(Some(activation)) => Some(activation),
+        Ok(None) => return,
+        Err(_) => None, // The existing installation lock remains authoritative.
+    };
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Mutex::new(state::AppState::default()))
@@ -75,7 +87,7 @@ fn main() {
         .manage(cleanup::CleanupState::default())
         .manage(cleanup_delete::LibraryDeleteState::default())
         .manage(cleanup_delete::TrashPurgeState::default())
-        .setup(|app| {
+        .setup(move |app| {
             #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-owner-handoff"))]
             app.manage(cloud_owner_commands::CloudOwnerState::default());
             #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app"))]
@@ -84,30 +96,31 @@ fn main() {
             app.manage(cloud_sync_scheduler::CloudScheduler::default());
             let opened=(||->Result<(),String>{
                 commands::initialize_install_data(app.handle())?;
-                #[cfg(windows)] decoder_provision::start_bootstrap(app.handle().clone());
                 let config=commands::prepare_config_layout(app.handle())?;
-                let archive=config.last_archive()?.map(|path|commands::open_install_archive(app.handle(),std::path::PathBuf::from(path))).transpose()?;
-                // Settings become authoritative only after the old archive DBs were
-                // verified and atomically published to the new installation data.
+                let remembered = config.manual_archives();
+                let selected = config.last_archive()?.map(|path|commands::open_install_archive(app.handle(),std::path::PathBuf::from(path))).transpose();
+                // Keep the other approved queues available if the last
+                // selected archive or its drive is temporarily unavailable.
                 config.commit()?;
-                if let Some(archive)=archive {
-                    // All archive media now uses validated read-only IPC, not a broad asset scope.
-                    let handle=importer::spawn_importer_at(
-                        {
-                            let app=app.handle().clone();
-                            move|p|{let _=app.emit("import:progress",p);}
-                        },
-                        archive.root.clone(),
-                        archive.meta.clone(),
-                        commands::load_source_grants(app.handle(),&archive.root),
-                    )?;
-                    let state=app.state::<Mutex<state::AppState>>();
-                    let mut g=state.lock().map_err(|_|"Не удалось открыть медиатеку")?;
-                    g.importer=Some(handle);
-                    g.archive=Some(archive);
+                let background = commands::restore_manual_archives(
+                    app.handle(), remembered, selected.as_ref().ok().and_then(|a|a.as_ref()).map(|a|a.root.as_path()),
+                );
+                let state = app.state::<Mutex<state::AppState>>();
+                state.lock().map_err(|_| "Не удалось открыть медиатеку")?.background = background;
+                if let Some(archive) = selected? {
+                    let importer = commands::spawn_archive_worker(app.handle(), &archive, true)?;
+                    let mut current = state.lock().map_err(|_| "Не удалось открыть медиатеку")?;
+                    current.select_manual_archive(archive, importer);
                 }
                 Ok(())
             })();
+            let _ = tray_queue::setup(app.handle());
+            if !background || !tray_queue::can_hide(app.handle()) {
+                mini::show_main(app.handle())?;
+            }
+            if let Some(activation) = &activation {
+                activation.listen(app.handle());
+            }
             if let Err(error)=opened {
                 if let Ok(mut state)=app.state::<Mutex<state::AppState>>().lock(){
                     state.startup_error=Some(error.clone());
@@ -115,9 +128,10 @@ fn main() {
                 // The current renderer may be from an earlier frontend build: show
                 // explicit native failure as well as the durable ConfigDto error.
                 use tauri_plugin_dialog::DialogExt;
-                app.dialog().message(error).title("iPixly — данные не открыты").show(|_|{});
+                if app.get_webview_window("main").is_some() {
+                    app.dialog().message(error).title("iPixly — данные не открыты").show(|_|{});
+                }
             }
-            let _=tray_queue::setup(app.handle());
             apple_auto::start(app.handle().clone());
             #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app"))]
             cloud_sync_commands::start(app.handle().clone());
@@ -151,6 +165,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_config,
+            mini::mini_startup,
+            mini::mini_set_startup,
             recovery_commands::recover_archive,
             archive_preview::archive_thumbnails,
             video_preview::archive_video_open,
@@ -188,6 +204,7 @@ fn main() {
             #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-rendition-gallery"))] cloud_rendition_gallery::rendition_gallery_preview,
             #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app"))] cloud_sync_commands::cloud_sync_connect,
             #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app"))] cloud_sync_commands::cloud_sync_action,
+            #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app"))] cloud_sync_commands::cloud_sync_queue,
             #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-owner-handoff",not(feature="experimental-cloud-sync-app")))] cloud_owner_commands::cloud_owner_status,
             #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-owner-handoff",not(feature="experimental-cloud-sync-app")))] cloud_owner_commands::cloud_owner_cancel,
             apple_auto::apple_auto_enroll,
@@ -244,6 +261,8 @@ fn main() {
             commands::archive_completed_jobs,
             commands::get_queue_summary,
             commands::get_manual_queue_summary,
+            commands::background_manual_queues,
+            commands::background_manual_action,
             commands::get_manual_jobs_page,
             commands::archive_completed_manual_jobs,
             commands::pause_queue,

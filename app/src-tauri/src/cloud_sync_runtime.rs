@@ -155,6 +155,22 @@ impl CloudSyncRuntime{
             Phase::Checking | Phase::Syncing | Phase::Saving | Phase::Pausing)))
     }
 
+    pub(crate) fn known_target(&self, scope: &Scope) -> Option<Target> {
+        let entries = self.entries.lock().ok()?;
+        entries.get(&scope.binding_token).filter(|entry| entry.matches(scope))
+            .map(|entry| entry.target.clone())
+    }
+
+    pub(crate) fn queue_status(&self) -> Vec<(Target, Status)> {
+        let Ok(entries) = self.entries.lock() else { return Vec::new() };
+        let mut rows: Vec<_> = entries.values()
+            .filter(|entry| entry.session != Session::None || entry.running.is_some())
+            .map(|entry| (entry.target.clone(), entry.dto()))
+            .collect();
+        rows.sort_by(|a, b| a.0.archive.cmp(&b.0.archive));
+        rows
+    }
+
     pub(crate) fn inhibit(&self,cancel:bool)->Result<Inhibit<'_>,String>{
         let m=self.entries.lock().map_err(|_|"iCloud state unavailable")?;
         if self.inhibited.load(Ordering::Acquire)||(!cancel&&(OWNER_MODAL.load(Ordering::Acquire)||m.values().any(|e|e.running.is_some()))){return Err("Дождитесь завершения синхронизации iCloud".into())}

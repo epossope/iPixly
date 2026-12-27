@@ -1,1 +1,4 @@
 tools/icloud-direct-lab/** -text whitespace=cr-at-eol
+
+# Match the published Windows notice bytes in every checkout.
+app/src-tauri/public-notices/HEIF_REDISTRIBUTION.txt text eol=crlf

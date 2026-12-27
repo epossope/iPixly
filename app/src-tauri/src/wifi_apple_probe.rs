@@ -499,6 +499,14 @@ async fn plist_exchange<S: AsyncRead + AsyncWrite + Unpin>(
     io: &mut S,
     req: Dictionary,
 ) -> Result<Dictionary> {
+    let reply = plist_exchange_reply(io, req).await?;
+    no_error(&reply)?;
+    Ok(reply)
+}
+async fn plist_exchange_reply<S: AsyncRead + AsyncWrite + Unpin>(
+    io: &mut S,
+    req: Dictionary,
+) -> Result<Dictionary> {
     timeout(STAGE, async {
         let b = xml(req)?;
         if b.len() > FRAME_MAX {
@@ -522,9 +530,7 @@ async fn plist_exchange<S: AsyncRead + AsyncWrite + Unpin>(
         io.read_exact(&mut b)
             .await
             .map_err(|_| "Apple protocol reply incomplete")?;
-        let d = parse(&b)?;
-        no_error(&d)?;
-        Ok(d)
+        parse(&b)
     })
     .await
     .map_err(|_| "Apple protocol timed out")?
