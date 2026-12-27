@@ -57,6 +57,6 @@ foreach($n in @('libde265.dll','heif.dll')){
 # Keep the full corresponding official source archives plus license text and
 # recipe. No runtime binaries are published until actual imports are reviewed.
 foreach($p in $packages){Copy-Item -LiteralPath (Join-Path $ArchiveDirectory ($p.Name+'.tar.gz')) -Destination $WorkDirectory;Copy-Item -LiteralPath (Join-Path $WorkDirectory ($p.Name+'/COPYING')) -Destination (Join-Path $out ($p.Name+'-COPYING.txt'))}
-$manifest=@{sources=$packages;generator=$Generator;runtime='MSVC MultiThreaded; inspect actual imports';dlls=@(Get-ChildItem -LiteralPath $out -File -Filter '*.dll'|ForEach-Object {@{name=$_.Name;bytes=$_.Length;sha256=(Get-FileHash -LiteralPath $_.FullName).Hash}})}
+$manifest=@{sources=$packages;generator=$Generator;runtime='MSVC MultiThreaded';imports=$imports;dlls=@(Get-ChildItem -LiteralPath $out -File -Filter '*.dll'|ForEach-Object {@{name=$_.Name;bytes=$_.Length;sha256=(Get-FileHash -LiteralPath $_.FullName).Hash}})}
 $manifest|ConvertTo-Json -Depth 5|Set-Content -LiteralPath (Join-Path $WorkDirectory 'manifest.json') -Encoding utf8
 Get-Content -LiteralPath (Join-Path $WorkDirectory 'manifest.json')
