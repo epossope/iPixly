@@ -14,6 +14,8 @@ if(!$primitive.Replace("`r`n","`n").Contains($exact.Replace("`r`n","`n"))){throw
 $names=@('heif.dll','libde265.dll','libheif-1.23.7-COPYING.txt','libde265-1.1.3-COPYING.txt','libheif-1.23.7.tar.gz','libde265-1.1.3.tar.gz','build-heif-decoder.ps1','manifest.json','NATIVE_HEIF_DECODER.md')
 $b=(Resolve-Path -LiteralPath $Bundle).Path
 $fileLines=($names|ForEach-Object {'    File /a "/oname='+$_+'" "'+(Join-Path $b $_)+'"'})-join "`n"
+$legacy=Join-Path $root 'app/src-tauri/public-notices/HEIF_LEGACY_RECIPE.txt'
+$fileLines+="`n"+'    File /a /oname=legacy-recipe.bin "'+$legacy+'"'
 $preflight=[regex]::Replace($preflight,'(?ms)^  \{\{#each resources\}\}\r?\n.*?^  \{\{/each\}\}',$fileLines)
 if($preflight.Contains('{{')){throw 'Unexpected unresolved template directive'}
 $exe=Join-Path $base 'regression.exe';$nsi=Join-Path $base 'regression.nsi'
@@ -43,13 +45,14 @@ SectionEnd
 '@
 [IO.File]::WriteAllText($nsi,$body,[Text.UTF8Encoding]::new($true));& $Compiler /V2 $nsi
 if($LASTEXITCODE -ne 0){throw 'Integrated synthetic NSIS compile failed'}
-foreach($case in @('absent','exact','partial','changed','extra')){
+foreach($case in @('absent','exact','legacy','partial','changed','extra')){
   $dir=Join-Path $base $case;New-Item -ItemType Directory -Path $dir|Out-Null
   $dst=Join-Path $dir 'native-heif';$wanted=41
   if($case -eq 'absent'){$wanted=0}else{
     New-Item -ItemType Directory -Path $dst|Out-Null
     foreach($n in $names){if($case -eq 'partial' -and $n -eq 'manifest.json'){continue};Copy-Item -LiteralPath (Join-Path $b $n) -Destination (Join-Path $dst $n)}
     if($case -eq 'exact'){$wanted=0}
+    if($case -eq 'legacy'){Copy-Item -LiteralPath $legacy -Destination (Join-Path $dst 'build-heif-decoder.ps1') -Force;$wanted=0}
     if($case -eq 'changed'){[IO.File]::AppendAllText((Join-Path $dst 'build-heif-decoder.ps1'),'synthetic customized source')}
     if($case -eq 'extra'){[IO.File]::WriteAllText((Join-Path $dst 'user.txt'),'preserve')}
   }

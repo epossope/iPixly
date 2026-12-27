@@ -34,9 +34,10 @@ const heif={
 };
 const hd=path.join(res,'native-heif');ordinary(hd,true);assert.deepEqual(fs.readdirSync(hd).sort(),Object.keys(heif).sort());
 for(const [name,[size,hash]] of Object.entries(heif))pin(path.join(hd,name),hash,size);
-for(const name of ['THIRD_PARTY_LICENSES.txt','HEIF_REDISTRIBUTION.txt']){
+for(const name of ['THIRD_PARTY_LICENSES.txt','HEIF_REDISTRIBUTION.txt','HEIF_LEGACY_RECIPE.txt']){
  const src=path.join(root,'app/src-tauri/public-notices',name);const target=path.join(res,'public-notices',name);ordinary(src);pin(target,sha(fs.readFileSync(src)));
 }
+pin(path.join(res,'public-notices/HEIF_LEGACY_RECIPE.txt'),'c7876af671c63d12b43acf16f318e42df0432d9082c591d979f412ef6babdac5',6932);
 const cfg=JSON.parse(fs.readFileSync(path.join(root,'app/src-tauri/tauri.public.full.conf.json'),'utf8'));
-assert.deepEqual(cfg.bundle.resources.slice().sort(),['public-notices/THIRD_PARTY_LICENSES.txt','public-notices/HEIF_REDISTRIBUTION.txt',...Object.keys(heif).map(n=>'native-heif/'+n),'cloud-provider-v4-session-local/'].sort());
+assert.deepEqual(cfg.bundle.resources.slice().sort(),['public-notices/THIRD_PARTY_LICENSES.txt','public-notices/HEIF_REDISTRIBUTION.txt','public-notices/HEIF_LEGACY_RECIPE.txt',...Object.keys(heif).map(n=>'native-heif/'+n),'cloud-provider-v4-session-local/'].sort());
 console.log('PASS public preview V4 runtime, matching free source disclosure, 9 exact HEIF resources and notices. No live login or publication.');

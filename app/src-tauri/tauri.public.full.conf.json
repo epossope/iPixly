@@ -6,6 +6,7 @@
     "resources": [
       "public-notices/THIRD_PARTY_LICENSES.txt",
       "public-notices/HEIF_REDISTRIBUTION.txt",
+      "public-notices/HEIF_LEGACY_RECIPE.txt",
       "native-heif/heif.dll",
       "native-heif/libde265.dll",
       "native-heif/libheif-1.23.7-COPYING.txt",

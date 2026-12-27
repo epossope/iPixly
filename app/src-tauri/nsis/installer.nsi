@@ -466,6 +466,8 @@ Function ${PREFIX}CheckPublicNoticeTargets
   Call ${PREFIX}CheckHeifOptionalInstallFile
   Push "$INSTDIR\public-notices\HEIF_REDISTRIBUTION.txt"
   Call ${PREFIX}CheckHeifOptionalInstallFile
+  Push "$INSTDIR\public-notices\HEIF_LEGACY_RECIPE.txt"
+  Call ${PREFIX}CheckHeifOptionalInstallFile
 FunctionEnd
 Function ${PREFIX}CheckDecoderTargets
   System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\native-decoder") i .r8 ?e'
@@ -811,6 +813,12 @@ Function CheckPublicHeifExact
     !if "{{this.[1]}}" == "native-heif/manifest.json"
       File /a "/oname=manifest.json" "{{no-escape @key}}"
     !endif
+    !if "{{this.[1]}}" == "public-notices\HEIF_LEGACY_RECIPE.txt"
+      File /a "/oname=legacy-recipe.bin" "{{no-escape @key}}"
+    !endif
+    !if "{{this.[1]}}" == "public-notices/HEIF_LEGACY_RECIPE.txt"
+      File /a "/oname=legacy-recipe.bin" "{{no-escape @key}}"
+    !endif
     !if "{{this.[1]}}" == "native-heif\NATIVE_HEIF_DECODER.md"
       File /a "/oname=NATIVE_HEIF_DECODER.md" "{{no-escape @key}}"
     !endif
@@ -868,7 +876,15 @@ Function CheckPublicHeifExact
   Call IPixlyHeifPublicExactFile
   Pop $R0
   ${If} $R0 != 1
-    !insertmacro IPIXLY_REFUSE "Existing HEIF resources differ from this release. Preserve your customized library; use a matching personal rebuild or a separate clean installation."
+    ; Only the exact obsolete private-release recipe can be replaced.
+    ; Existing user modifications still refuse the entire update.
+    Push "$INSTDIR\native-heif\build-heif-decoder.ps1"
+    Push "$PLUGINSDIR\ipixly-heif-exact\legacy-recipe.bin"
+    Call IPixlyHeifPublicExactFile
+    Pop $R0
+    ${If} $R0 != 1
+      !insertmacro IPIXLY_REFUSE "Existing HEIF recipe differs from the reviewed release. Preserve your customized files."
+    ${EndIf}
   ${EndIf}
   Push "$INSTDIR\native-heif\manifest.json"
   Push "$PLUGINSDIR\ipixly-heif-exact\manifest.json"
@@ -1197,6 +1213,13 @@ Section Install
     ${Else}
       SetOverwrite on
     ${EndIf}
+    ; Replace only the reviewed recipe after the exact preflight accepted it.
+    !if "{{this.[1]}}" == "native-heif\build-heif-decoder.ps1"
+      SetOverwrite on
+    !endif
+    !if "{{this.[1]}}" == "native-heif/build-heif-decoder.ps1"
+      SetOverwrite on
+    !endif
     File /a "/oname={{this.[1]}}" "{{no-escape @key}}"
     SetOverwrite on
   {{/each}}
