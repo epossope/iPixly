@@ -463,8 +463,9 @@ Function ${PREFIX}CheckPublicNoticeTargets
     !insertmacro IPIXLY_REFUSE "Папка лицензий является ссылкой или не является обычной папкой."
   ${EndIf}
   Push "$INSTDIR\public-notices\THIRD_PARTY_LICENSES.txt"
-  Call ${PREFIX}CheckOptionalInstallFile
-  Pop $R1
+  Call ${PREFIX}CheckHeifOptionalInstallFile
+  Push "$INSTDIR\public-notices\HEIF_REDISTRIBUTION.txt"
+  Call ${PREFIX}CheckHeifOptionalInstallFile
 FunctionEnd
 Function ${PREFIX}CheckDecoderTargets
   System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\native-decoder") i .r8 ?e'
@@ -657,6 +658,235 @@ FunctionEnd
 
 !insertmacro IPIXLY_DEFINE_PATH_CHECKS ""
 !insertmacro IPIXLY_DEFINE_PATH_CHECKS "un."
+{{#each resources}}
+  !if "{{this.[1]}}" == "native-heif\heif.dll"
+    !define IPIXLY_HAS_HEIF_PAYLOAD
+  !endif
+  !if "{{this.[1]}}" == "native-heif/heif.dll"
+    !define IPIXLY_HAS_HEIF_PAYLOAD
+  !endif
+{{/each}}
+!ifdef IPIXLY_HAS_HEIF_PAYLOAD
+
+Function IPixlyHeifPublicExactFile
+  Pop $R1
+  Pop $R0
+  StrCpy $R2 0
+  StrCpy $R5 0
+  StrCpy $R6 0
+  StrCpy $7 -1
+  StrCpy $8 -1
+  ; Read-only, share-read, OPEN_EXISTING, OPEN_REPARSE_POINT.
+  System::Call 'kernel32::CreateFileW(w "$R0", i 0x80000000, i 1, p 0, i 3, i 0x00200000, p 0) p .r7'
+  StrCmp $7 -1 heif_exact_done
+  System::Call 'kernel32::CreateFileW(w "$R1", i 0x80000000, i 1, p 0, i 3, i 0x00200000, p 0) p .r8'
+  StrCmp $8 -1 heif_exact_done
+  ; Validate exact ordinary files and single link count using held handles.
+  System::Alloc 52
+  Pop $R4
+  StrCmp $R4 0 heif_exact_done
+  System::Call 'kernel32::GetFileInformationByHandle(p r7, p R4) i .r3'
+  StrCmp $3 0 heif_exact_info_fail
+  System::Call '*$R4(i .r3,i,i,i,i,i,i,i,i .r4,i .r5,i .r6,i,i)'
+  IntOp $3 $3 & 0x410
+  StrCmp $3 0 +2
+    Goto heif_exact_info_fail
+  StrCmp $6 1 +2
+    Goto heif_exact_info_fail
+  StrCmp $4 0 +2
+    Goto heif_exact_info_fail
+  ; Current exact files are <=16MiB. Zero/oversized reject.
+  IntCmpU $5 16777216 heif_exact_size_ok heif_exact_size_ok heif_exact_info_fail
+heif_exact_size_ok:
+  StrCmp $5 0 heif_exact_info_fail
+  StrCpy $R3 $5
+  System::Call 'kernel32::GetFileInformationByHandle(p r8, p R4) i .r3'
+  StrCmp $3 0 heif_exact_info_fail
+  System::Call '*$R4(i .r3,i,i,i,i,i,i,i,i .r4,i .r5,i .r6,i,i)'
+  IntOp $3 $3 & 0x410
+  StrCmp $3 0 +2
+    Goto heif_exact_info_fail
+  StrCmp $6 1 +2
+    Goto heif_exact_info_fail
+  StrCmp $4 0 +2
+    Goto heif_exact_info_fail
+  StrCmp $5 $R3 +2
+    Goto heif_exact_info_fail
+  System::Free $R4
+  System::Alloc 65536
+  Pop $R5
+  System::Alloc 65536
+  Pop $R6
+  StrCmp $R5 0 heif_exact_done
+  StrCmp $R6 0 heif_exact_done
+  StrCpy $R7 0
+heif_exact_read:
+  System::Call 'kernel32::ReadFile(p r7,p R5,i 65536,*i .r0,p 0)i .r3'
+  StrCmp $3 0 heif_exact_done
+  System::Call 'kernel32::ReadFile(p r8,p R6,i 65536,*i .r1,p 0)i .r3'
+  StrCmp $3 0 heif_exact_done
+  StrCmp $0 $1 +2
+    Goto heif_exact_done
+  StrCmp $0 0 heif_exact_eof
+  IntOp $R7 $R7 + $0
+  IntCmpU $R7 $R3 heif_exact_compare heif_exact_compare heif_exact_done
+heif_exact_compare:
+  System::Call 'ntdll::RtlCompareMemory(p R5,p R6,p r0)p .r3'
+  StrCmp $3 $0 heif_exact_read heif_exact_done
+heif_exact_eof:
+  StrCmp $R7 $R3 +2
+    Goto heif_exact_done
+  StrCpy $R2 1
+  Goto heif_exact_done
+heif_exact_info_fail:
+  System::Free $R4
+heif_exact_done:
+  StrCmp $R5 0 +2
+    System::Free $R5
+  StrCmp $R6 0 +2
+    System::Free $R6
+  StrCmp $7 -1 +2
+    System::Call 'kernel32::CloseHandle(p r7)'
+  StrCmp $8 -1 +2
+    System::Call 'kernel32::CloseHandle(p r8)'
+  Push $R2
+FunctionEnd
+Function CheckPublicHeifExact
+  Call CheckHeifTargets
+  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\native-heif") i .r8 ?e'
+  Pop $R2
+  ${If} $8 = -1
+    Return
+  ${EndIf}
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR\ipixly-heif-exact"
+  SetOverwrite on
+  ClearErrors
+  {{#each resources}}
+    !if "{{this.[1]}}" == "native-heif\heif.dll"
+      File /a "/oname=heif.dll" "{{no-escape @key}}"
+    !endif
+    !if "{{this.[1]}}" == "native-heif/heif.dll"
+      File /a "/oname=heif.dll" "{{no-escape @key}}"
+    !endif
+    !if "{{this.[1]}}" == "native-heif\libde265.dll"
+      File /a "/oname=libde265.dll" "{{no-escape @key}}"
+    !endif
+    !if "{{this.[1]}}" == "native-heif/libde265.dll"
+      File /a "/oname=libde265.dll" "{{no-escape @key}}"
+    !endif
+    !if "{{this.[1]}}" == "native-heif\libheif-1.23.7-COPYING.txt"
+      File /a "/oname=libheif-1.23.7-COPYING.txt" "{{no-escape @key}}"
+    !endif
+    !if "{{this.[1]}}" == "native-heif/libheif-1.23.7-COPYING.txt"
+      File /a "/oname=libheif-1.23.7-COPYING.txt" "{{no-escape @key}}"
+    !endif
+    !if "{{this.[1]}}" == "native-heif\libde265-1.1.3-COPYING.txt"
+      File /a "/oname=libde265-1.1.3-COPYING.txt" "{{no-escape @key}}"
+    !endif
+    !if "{{this.[1]}}" == "native-heif/libde265-1.1.3-COPYING.txt"
+      File /a "/oname=libde265-1.1.3-COPYING.txt" "{{no-escape @key}}"
+    !endif
+    !if "{{this.[1]}}" == "native-heif\libheif-1.23.7.tar.gz"
+      File /a "/oname=libheif-1.23.7.tar.gz" "{{no-escape @key}}"
+    !endif
+    !if "{{this.[1]}}" == "native-heif/libheif-1.23.7.tar.gz"
+      File /a "/oname=libheif-1.23.7.tar.gz" "{{no-escape @key}}"
+    !endif
+    !if "{{this.[1]}}" == "native-heif\libde265-1.1.3.tar.gz"
+      File /a "/oname=libde265-1.1.3.tar.gz" "{{no-escape @key}}"
+    !endif
+    !if "{{this.[1]}}" == "native-heif/libde265-1.1.3.tar.gz"
+      File /a "/oname=libde265-1.1.3.tar.gz" "{{no-escape @key}}"
+    !endif
+    !if "{{this.[1]}}" == "native-heif\build-heif-decoder.ps1"
+      File /a "/oname=build-heif-decoder.ps1" "{{no-escape @key}}"
+    !endif
+    !if "{{this.[1]}}" == "native-heif/build-heif-decoder.ps1"
+      File /a "/oname=build-heif-decoder.ps1" "{{no-escape @key}}"
+    !endif
+    !if "{{this.[1]}}" == "native-heif\manifest.json"
+      File /a "/oname=manifest.json" "{{no-escape @key}}"
+    !endif
+    !if "{{this.[1]}}" == "native-heif/manifest.json"
+      File /a "/oname=manifest.json" "{{no-escape @key}}"
+    !endif
+    !if "{{this.[1]}}" == "native-heif\NATIVE_HEIF_DECODER.md"
+      File /a "/oname=NATIVE_HEIF_DECODER.md" "{{no-escape @key}}"
+    !endif
+    !if "{{this.[1]}}" == "native-heif/NATIVE_HEIF_DECODER.md"
+      File /a "/oname=NATIVE_HEIF_DECODER.md" "{{no-escape @key}}"
+    !endif
+  {{/each}}
+  ${If} ${Errors}
+    !insertmacro IPIXLY_REFUSE "Could not stage reviewed HEIF files for update verification."
+  ${EndIf}
+  Push "$INSTDIR\native-heif\heif.dll"
+  Push "$PLUGINSDIR\ipixly-heif-exact\heif.dll"
+  Call IPixlyHeifPublicExactFile
+  Pop $R0
+  ${If} $R0 != 1
+    !insertmacro IPIXLY_REFUSE "Existing HEIF resources differ from this release. Preserve your customized library; use a matching personal rebuild or a separate clean installation."
+  ${EndIf}
+  Push "$INSTDIR\native-heif\libde265.dll"
+  Push "$PLUGINSDIR\ipixly-heif-exact\libde265.dll"
+  Call IPixlyHeifPublicExactFile
+  Pop $R0
+  ${If} $R0 != 1
+    !insertmacro IPIXLY_REFUSE "Existing HEIF resources differ from this release. Preserve your customized library; use a matching personal rebuild or a separate clean installation."
+  ${EndIf}
+  Push "$INSTDIR\native-heif\libheif-1.23.7-COPYING.txt"
+  Push "$PLUGINSDIR\ipixly-heif-exact\libheif-1.23.7-COPYING.txt"
+  Call IPixlyHeifPublicExactFile
+  Pop $R0
+  ${If} $R0 != 1
+    !insertmacro IPIXLY_REFUSE "Existing HEIF resources differ from this release. Preserve your customized library; use a matching personal rebuild or a separate clean installation."
+  ${EndIf}
+  Push "$INSTDIR\native-heif\libde265-1.1.3-COPYING.txt"
+  Push "$PLUGINSDIR\ipixly-heif-exact\libde265-1.1.3-COPYING.txt"
+  Call IPixlyHeifPublicExactFile
+  Pop $R0
+  ${If} $R0 != 1
+    !insertmacro IPIXLY_REFUSE "Existing HEIF resources differ from this release. Preserve your customized library; use a matching personal rebuild or a separate clean installation."
+  ${EndIf}
+  Push "$INSTDIR\native-heif\libheif-1.23.7.tar.gz"
+  Push "$PLUGINSDIR\ipixly-heif-exact\libheif-1.23.7.tar.gz"
+  Call IPixlyHeifPublicExactFile
+  Pop $R0
+  ${If} $R0 != 1
+    !insertmacro IPIXLY_REFUSE "Existing HEIF resources differ from this release. Preserve your customized library; use a matching personal rebuild or a separate clean installation."
+  ${EndIf}
+  Push "$INSTDIR\native-heif\libde265-1.1.3.tar.gz"
+  Push "$PLUGINSDIR\ipixly-heif-exact\libde265-1.1.3.tar.gz"
+  Call IPixlyHeifPublicExactFile
+  Pop $R0
+  ${If} $R0 != 1
+    !insertmacro IPIXLY_REFUSE "Existing HEIF resources differ from this release. Preserve your customized library; use a matching personal rebuild or a separate clean installation."
+  ${EndIf}
+  Push "$INSTDIR\native-heif\build-heif-decoder.ps1"
+  Push "$PLUGINSDIR\ipixly-heif-exact\build-heif-decoder.ps1"
+  Call IPixlyHeifPublicExactFile
+  Pop $R0
+  ${If} $R0 != 1
+    !insertmacro IPIXLY_REFUSE "Existing HEIF resources differ from this release. Preserve your customized library; use a matching personal rebuild or a separate clean installation."
+  ${EndIf}
+  Push "$INSTDIR\native-heif\manifest.json"
+  Push "$PLUGINSDIR\ipixly-heif-exact\manifest.json"
+  Call IPixlyHeifPublicExactFile
+  Pop $R0
+  ${If} $R0 != 1
+    !insertmacro IPIXLY_REFUSE "Existing HEIF resources differ from this release. Preserve your customized library; use a matching personal rebuild or a separate clean installation."
+  ${EndIf}
+  Push "$INSTDIR\native-heif\NATIVE_HEIF_DECODER.md"
+  Push "$PLUGINSDIR\ipixly-heif-exact\NATIVE_HEIF_DECODER.md"
+  Call IPixlyHeifPublicExactFile
+  Pop $R0
+  ${If} $R0 != 1
+    !insertmacro IPIXLY_REFUSE "Existing HEIF resources differ from this release. Preserve your customized library; use a matching personal rebuild or a separate clean installation."
+  ${EndIf}
+FunctionEnd
+!endif
+
 
 Function CheckFreshInstallFolder
   System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR") i .r8 ?e'
@@ -940,6 +1170,9 @@ Section Install
 
   ; The preinstall hook refuses running executables without terminating them.
   Call ValidateRegisteredDestination
+!ifdef IPIXLY_HAS_HEIF_PAYLOAD
+  Call CheckPublicHeifExact
+!endif
   SetOutPath $INSTDIR
 
   ; Copy main executable

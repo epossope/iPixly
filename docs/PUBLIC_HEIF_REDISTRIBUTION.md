@@ -193,3 +193,6 @@ pwsh -File scripts/test-heif-public-exact-check.ps1 -TestWorkspace <fresh-synthe
 
 This packet does not install, launch any decoder, modify a real archive,
 change the public profile, or publish anything.
+
+## Integrated full-public-preview policy
+The separate 	auri.public.full.conf.json profile includes the HEIF notices and the exact nine resources. The original decoder-free public profile is unchanged. Before writing the main executable, the installer rejects a linked, partial or nonmatching existing HEIF bundle and compares each of the nine held ordinary files against the exact embedded payload staged inside its private plugins directory. Copying HEIF resources also uses SetOverwrite off; the uninstaller retains the HEIF directory. The official app never loads altered DLL bytes; a recipient may build a personal application with interface-compatible modified libraries using the above source route. No replacement of user-rebuilt files is performed. This is an implementation check rather than legal certification.

@@ -70,3 +70,6 @@ independent general compatibility. Clean-user installation/first-login/2FA, Appl
 storage-full and alternate account, session restart, cancel/retry, independent
 scope isolation and protected originals need explicit owner hardware acceptance.
 No account access, real provider launch, public upload or installer build in this audit.
+
+## Complete public preview profile
+	auri.public.full.conf.json enables the separate package verification before build. Set IPIXLY_PUBLIC_SOURCE_DISCLOSURE to the matching free ZIP, prepare the exact provider/HEIF roots and run scripts/build-public-full-preview.ps1. The compiled feature is experimental-cloud-sync-public-preview; no rendition fallback or gallery is enabled. The package copies the approved provider and source offer, and the installer checks existing provider resource ancestors and single-link file identity on update/uninstall. Publish the exact source ZIP and app source revision together with the installer. Do not claim complete iPad/iCloud coverage.

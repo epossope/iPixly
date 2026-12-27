@@ -1,0 +1,21 @@
+{
+  "build": {
+    "beforeBuildCommand": "node ../scripts/verify-public-full-package.mjs && pnpm build"
+  },
+  "bundle": {
+    "resources": [
+      "public-notices/THIRD_PARTY_LICENSES.txt",
+      "public-notices/HEIF_REDISTRIBUTION.txt",
+      "native-heif/heif.dll",
+      "native-heif/libde265.dll",
+      "native-heif/libheif-1.23.7-COPYING.txt",
+      "native-heif/libde265-1.1.3-COPYING.txt",
+      "native-heif/libheif-1.23.7.tar.gz",
+      "native-heif/libde265-1.1.3.tar.gz",
+      "native-heif/build-heif-decoder.ps1",
+      "native-heif/manifest.json",
+      "native-heif/NATIVE_HEIF_DECODER.md",
+      "cloud-provider-v4-session-local/"
+    ]
+  }
+}
