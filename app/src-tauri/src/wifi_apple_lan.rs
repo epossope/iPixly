@@ -321,16 +321,58 @@ pub(crate) async fn enroll_for_auto(
 ) -> Result<Enrollment> {
     enroll_inner(approved, lan, cancel, true, None).await
 }
-/// Explicit recovery of an existing binding: no Pair, no SetValue, and
-/// reject a changed device or pairing certificate before opening Lockdown.
-pub(crate) async fn refresh_existing(
+/// Explicit owner-approved recovery only: may re-enable exactly the same
+/// Wi-Fi setting, but never Pair or replace trust. Reject changed identity
+/// and retained certificate before opening Lockdown.
+pub(crate) async fn repair_existing_after_consent(
     approved: &ApprovedDevice, udid: &str, expected_pin: [u8;32],
     lan: TrustedLan, cancel: &Cancel,
 ) -> Result<Enrollment> {
     if approved.udid != udid || expected_pin == [0;32] {
         return Err("Apple pair identity changed");
     }
-    enroll_inner(approved, lan, cancel, false, Some(expected_pin)).await
+    enroll_inner(approved, lan, cancel, true, Some(expected_pin)).await
+}
+// Called only after the existing pinned USB Lockdown session has proved
+// UniqueDeviceID. Never treat an unknown setting representation as consent.
+fn wifi_flag(value: Option<&Value>) -> Option<bool> {
+    let value = value?;
+    value.as_boolean().or_else(|| match value.as_unsigned_integer() {
+        Some(0) => Some(false),
+        Some(1) => Some(true),
+        _ => None,
+    })
+}
+async fn ensure_wifi_flag<S: AsyncRead + AsyncWrite + Unpin>(
+    usb: &mut S, enable_wifi: bool, cancel: &Cancel,
+) -> Result<()> {
+    let dom = Some("com.apple.mobile.wireless_lockdown");
+    let enabled = cancel.run(STAGE_LIMIT,
+        plist_exchange(usb, key_req("EnableWifiConnections", dom))).await?;
+    match wifi_flag(enabled.get("Value")) {
+        Some(true) => return Ok(()),
+        Some(false) if !enable_wifi => return Err("Apple Wi-Fi disabled"),
+        Some(false) => (),
+        None => return Err("Apple Wi-Fi setting unavailable"),
+    }
+    let supported = cancel.run(STAGE_LIMIT,
+        plist_exchange(usb, key_req("SupportsWifi", dom))).await?;
+    if wifi_flag(supported.get("Value")) != Some(true) {
+        return Err("Apple Wi-Fi unsupported");
+    }
+    let mut set = req(&[("Request", "SetValue"),
+        ("Domain", dom.unwrap()), ("Key", "EnableWifiConnections")]);
+    set.insert("Value".into(), Value::Boolean(true));
+    cancel.run(STAGE_LIMIT, plist_exchange(usb, set)).await
+        .map_err(|e| if e == "Device rejected capability request" {
+            "Apple Wi-Fi setting refused"
+        } else { e })?;
+    let checked = cancel.run(STAGE_LIMIT,
+        plist_exchange(usb, key_req("EnableWifiConnections", dom))).await?;
+    if wifi_flag(checked.get("Value")) != Some(true) {
+        return Err("Apple Wi-Fi setting not retained");
+    }
+    Ok(())
 }
 async fn enroll_inner(
     approved: &ApprovedDevice,
@@ -390,52 +432,7 @@ async fn enroll_inner(
                     })
                     .unwrap_or_else(|| default_label.into());
                 let dom = Some("com.apple.mobile.wireless_lockdown");
-                let enabled = cancel
-                    .run(
-                        STAGE_LIMIT,
-                        plist_exchange(&mut usb, key_req("EnableWifiConnections", dom)),
-                    )
-                    .await?;
-                let value = enabled
-                    .get("Value")
-                    .ok_or("Apple Wi-Fi setting unavailable")?;
-                if value.as_boolean() != Some(true) && value.as_unsigned_integer() != Some(1) {
-                    if enable_wifi {
-                        let supported = cancel
-                            .run(
-                                STAGE_LIMIT,
-                                plist_exchange(&mut usb, key_req("SupportsWifi", dom)),
-                            )
-                            .await?;
-                        if !supported.get("Value").is_some_and(|v| {
-                            v.as_boolean() == Some(true) || v.as_unsigned_integer() == Some(1)
-                        }) {
-                            return Err("Apple Wi-Fi unsupported");
-                        }
-                        let mut set = req(&[
-                            ("Request", "SetValue"),
-                            ("Domain", dom.unwrap()),
-                            ("Key", "EnableWifiConnections"),
-                        ]);
-                        set.insert("Value".into(), Value::Boolean(true));
-                        cancel
-                            .run(STAGE_LIMIT, plist_exchange(&mut usb, set))
-                            .await?;
-                        let checked = cancel
-                            .run(
-                                STAGE_LIMIT,
-                                plist_exchange(&mut usb, key_req("EnableWifiConnections", dom)),
-                            )
-                            .await?;
-                        if !checked.get("Value").is_some_and(|v| {
-                            v.as_boolean() == Some(true) || v.as_unsigned_integer() == Some(1)
-                        }) {
-                            return Err("Apple Wi-Fi disabled");
-                        }
-                    } else {
-                        return Err("Apple Wi-Fi disabled");
-                    }
-                }
+                ensure_wifi_flag(&mut usb, enable_wifi, cancel).await?;
                 let name = cancel
                     .run(
                         STAGE_LIMIT,
@@ -443,7 +440,7 @@ async fn enroll_inner(
                     )
                     .await?;
                 let service =
-                    service_name(text(&name, "Value")?).ok_or("Apple Bonjour identity invalid")?;
+                    service_name(text(&name, "Value").map_err(|_| "Apple Bonjour identity invalid")?).ok_or("Apple Bonjour identity invalid")?;
                 Ok(Enrollment {
                     udid: approved.udid.clone(),
                     label,
@@ -2364,6 +2361,47 @@ mod tests {
         drop(l);
         assert!(DeviceLease::take("SYNTHETIC-DEVICE").is_ok());
         drop(other);
+    }
+    #[tokio::test]
+    async fn wifi_setting_repair_is_explicit_supported_and_read_back() {
+        fn val(v: Value) -> Dictionary { dict(&[("Value", v)]) }
+        let get_flag = ("GetValue", "EnableWifiConnections");
+        let get_supported = ("GetValue", "SupportsWifi");
+        let set_flag = ("SetValue", "EnableWifiConnections");
+        for (allowed, initial, supported, reply, readback, expected) in [
+            (false, Value::Boolean(false), None, None, None, Err("Apple Wi-Fi disabled")),
+            (false, Value::Boolean(true), None, None, None, Ok(())),
+            (true, Value::Boolean(true), None, None, None, Ok(())),
+            (true, Value::String("false".into()), None, None, None, Err("Apple Wi-Fi setting unavailable")),
+            (true, Value::Boolean(false), Some(false), None, None, Err("Apple Wi-Fi unsupported")),
+            (true, Value::Boolean(false), Some(true), Some(false), None, Err("Apple Wi-Fi setting refused")),
+            (true, Value::Boolean(false), Some(true), Some(true), Some(false), Err("Apple Wi-Fi setting not retained")),
+            (true, numval(0), Some(true), Some(true), Some(true), Ok(())),
+        ] {
+            let mut script = vec![(get_flag, val(initial))];
+            if let Some(v)=supported {script.push((get_supported,val(Value::Boolean(v))));}
+            if let Some(v)=reply {script.push((set_flag,if v {Dictionary::new()} else {dict(&[("Error",strval("synthetic"))])}));}
+            if let Some(v)=readback {script.push((get_flag,val(Value::Boolean(v))));}
+            let (mut client, mut server)=tokio::io::duplex(4096);
+            let child=tokio::spawn(async move {
+                for ((request,key), response) in script {
+                    let n=server.read_u32().await.unwrap();
+                    let mut bytes=vec![0;n as usize];server.read_exact(&mut bytes).await.unwrap();
+                    let d:Dictionary=plist::from_bytes(&bytes).unwrap();
+                    assert_eq!(text(&d,"Request").unwrap(),request);
+                    assert_eq!(text(&d,"Key").unwrap(),key);
+                    assert_eq!(text(&d,"Domain").unwrap(),"com.apple.mobile.wireless_lockdown");
+                    if request=="SetValue" {assert_eq!(d.get("Value").and_then(Value::as_boolean),Some(true));}
+                    bytes.clear();plist::to_writer_xml(&mut bytes,&Value::Dictionary(response)).unwrap();
+                    server.write_u32(bytes.len() as u32).await.unwrap();server.write_all(&bytes).await.unwrap();
+                }
+                // Only the expected protocol messages may occur.
+                assert_eq!(server.read_u8().await.unwrap_err().kind(),std::io::ErrorKind::UnexpectedEof);
+            });
+            let (_tx,cancel)=Cancel::channel();
+            assert_eq!(ensure_wifi_flag(&mut client,allowed,&cancel).await,expected);
+            drop(client);child.await.unwrap();
+        }
     }
     #[tokio::test]
     async fn bounded_heartbeat_polo_and_sleep() {

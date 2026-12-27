@@ -788,12 +788,12 @@ pub(crate) async fn apple_auto_enroll(
     let key = network_key(&actual).ok_or("Домашняя сеть недоступна")?;
     let (tx, rx) = tokio::sync::oneshot::channel();
     let msg = format!(
-        "Фото и видео будут автоматически копироваться по домашнему Wi-Fi в ваш архив:\n{}\n\nОригиналы останутся на iPhone. Автоимпорт можно выключить в любой момент.\n\nДля первой настройки разблокируйте iPhone, подключите по USB и при необходимости подтвердите доверие. Включить автоимпорт?",
+        "Фото и видео будут автоматически копироваться по домашнему Wi-Fi в ваш архив:\n{}\n\nОригиналы останутся на iPhone или iPad. Автоимпорт можно выключить в любой момент.\n\nРазблокируйте устройство, подключите по USB и при необходимости подтвердите доверие. Разрешить iPixly включить или восстановить на этом устройстве показ по Wi-Fi, если он выключен?",
         root.display()
     );
     app.dialog()
         .message(msg)
-        .title("Подключение iPhone")
+        .title("Подключение iPhone / iPad")
         .kind(MessageDialogKind::Info)
         .buttons(MessageDialogButtons::OkCancelCustom("Подключить".into(),"Не сейчас".into()))
         .parent(&window)
@@ -863,12 +863,18 @@ pub(crate) async fn apple_auto_enroll(
                 wifi_apple_probe::unique_approved_usb().await
             }
             .map_err(|e| enroll_error(e))?;
-            let existing=records.iter().find(|r|r.device.device_id()==approved.udid() || r.archive==guard.root());
+            let mut candidates=records.iter().filter(|r|r.device.device_id()==approved.udid() || r.archive==guard.root());
+            let existing=candidates.next();
+            if candidates.next().is_some(){return Err(binding_error("device_trust_changed_reenrollment_required"));}
             let enrollment=if let Some(old)=existing {
                 if old.archive!=guard.root() || old.network_key!=Some(key) || old.device.device_id()!=approved.udid(){
                     return Err(binding_error("device_trust_changed_reenrollment_required"));
                 }
-                lan::refresh_existing(&approved,old.device.device_id(),old.device.certificate_pin(),trusted,&cancel).await
+                // Verify the exact persisted physical archive, catalog and binding
+                // before permitting the owner-approved device setting write.
+                // Reusing the old locator is a checked no-op CAS (no registry changes).
+                reg.refresh_bonjour(old,&old.device,&guard,&catalog,&jobs,key).map_err(binding_error)?;
+                lan::repair_existing_after_consent(&approved,old.device.device_id(),old.device.certificate_pin(),trusted,&cancel).await
             }else{
                 lan::enroll_for_auto(&approved,trusted,&cancel).await
             }.map_err(enroll_error)?;
@@ -888,8 +894,10 @@ pub(crate) async fn apple_auto_enroll(
         )
         .map_err(binding_error)?;
         if let Some(old)=previous {
-            let changed=reg.refresh_bonjour(&old,&device,&guard,&catalog,&jobs,key).map_err(binding_error)?;
-            Ok::<Option<String>,String>(changed.then_some(old.token))
+            reg.refresh_bonjour(&old,&device,&guard,&catalog,&jobs,key).map_err(binding_error)?;
+            // Even if Bonjour stays unchanged, the device flag may have been
+            // restored. Promptly recheck the network, without resuming a paused pass.
+            Ok::<Option<String>,String>(Some(old.token))
         }else{
             reg.bind_named(&device,&guard,&catalog,&jobs,enrollment.label(),key).map_err(binding_error)?;
             Ok(None)
@@ -944,11 +952,14 @@ fn enroll_error(e: &str) -> String {
         "Нужен официальный Apple Devices и доверенное USB-подключение".into()
     } else if e.contains("Select one") || e.contains("Ambiguous") {
         "Подключите один iPhone или выберите нужный на вкладке USB".into()
-    } else if e.contains("Wi-Fi disabled")
-        || e.contains("Wi-Fi unsupported")
-        || e.contains("rejected")
-    {
-        "В Apple Devices включите показ iPhone по Wi-Fi и повторите".into()
+    } else if e == "Apple Wi-Fi unsupported" {
+        "Устройство не подтвердило поддержку подключения по Wi-Fi.".into()
+    } else if matches!(e,"Apple Wi-Fi disabled"|"Apple Wi-Fi setting refused"|"Apple Wi-Fi setting not retained"|"Apple Wi-Fi setting unavailable") {
+        "Не удалось подтвердить включение Wi-Fi на устройстве. Оставьте USB, откройте Apple Devices, включите показ по Wi-Fi, нажмите «Применить» и повторите.".into()
+    } else if e == "Apple Bonjour identity invalid" {
+        "Wi-Fi включён, но устройство не сообщило корректное сетевое имя. Проверьте домашнюю сеть и повторите с USB.".into()
+    } else if e.contains("rejected") {
+        "Устройство отклонило запрос. Разблокируйте его, проверьте доверие и повторите с USB.".into()
     } else {
         "Подключите и разблокируйте iPhone по USB, подтвердите доверие".into()
     }

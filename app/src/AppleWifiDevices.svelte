@@ -227,13 +227,13 @@
 <dialog bind:this={setupModal} class="connection-dialog" aria-labelledby="connection-title" on:cancel|preventDefault={closeFlow}>
   {#if flow==='usb'}
     <div class="dialog-top"><h2 id="connection-title">Подключить iPhone</h2><button type="button" class="dialog-close setup-first" aria-label="Закрыть" disabled={flowBusy} on:click={closeFlow}><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8m0-8-8 8"/></svg></button></div>
-    <p class="dialog-subtitle">Разблокируйте iPhone, подключите его по USB и подтвердите доверие к компьютеру.</p>
+    <p class="dialog-subtitle">Разблокируйте iPhone или iPad, подключите по USB и подтвердите доверие к компьютеру.</p>
     <div class="connection-destination"><small>Архив</small><strong title={archive??undefined}>{archive?pathLabel(archive):'Сначала выберите папку архива в настройках'}</strong></div>
     {#if unreachable}<p class="dialog-note">Статус подключения пока недоступен. Дождитесь повторной проверки.</p>
     {:else if !status?.available}<p class="dialog-subtitle">Для первого подключения может потребоваться Apple Devices.</p><button type="button" class="secondary" disabled={!!action} on:click={openSetup}>Инструкция Apple</button>
     {:else if !status.can_enroll&&!flowBusy}<p class="dialog-note">Сейчас добавление недоступно. Проверьте архив и подключение iPhone.</p>{/if}
     {#if selectionNetworks.length>1}<div class="network-choice"><label for="apple-auto-network">Подключение компьютера к домашней сети</label><select id="apple-auto-network" bind:value={selectedIp} disabled={!!action}><option value="">Выберите подключение</option>{#each selectionNetworks as network}<option value={network.ip}>{networkTitle(network)}</option>{/each}</select><small class="network-hint">Выберите кабель или Wi-Fi, через который ПК подключён к тому же роутеру, что и iPhone.</small></div>{/if}
-    <p class="dialog-note">После настройки iPhone сможет синхронизироваться по Wi-Fi без кабеля. При повторном подключении выберите прежний архив.</p>
+    <p class="dialog-note">По вашему разрешению iPixly включит или восстановит показ устройства по Wi-Fi. При восстановлении выберите прежний архив; другие настройки устройства не изменятся.</p>
     <footer class="dialog-actions"><button type="button" class="secondary" disabled={flowBusy} on:click={closeFlow}>Отмена</button><button type="button" class="auto-add usb-continue" disabled={!canUsb} on:click={enroll}><PhoneMark active={enrollmentMotion}/>{flowBusy?'Подключаем…':'Продолжить'}</button></footer>
   {/if}
   {#if flowError}<p class="auto-error dialog-error" role="alert">{flowError}</p>{/if}
