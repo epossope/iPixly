@@ -23,6 +23,7 @@ experimental-cloud-owner-handoff = ["ifoto-core/experimental-cloud-owner-dialog"
 experimental-cloud-owner-provider = ["experimental-cloud-owner-handoff", "ifoto-core/experimental-cloud-provider-local"]
 experimental-cloud-sync-app = ["experimental-cloud-owner-provider", "experimental-cloud-phone-roster", "ifoto-core/experimental-cloud-v4-archive", "ifoto-core/experimental-cloud-session-local-candidate", "ifoto-core/experimental-cloud-v4-session-wire"]
 experimental-cloud-sync-local-provider = ["experimental-cloud-sync-app", "ifoto-core/experimental-cloud-v4-provider-local"]
+experimental-cloud-sync-public-preview = ["experimental-cloud-sync-local-provider"]
 
 [dependencies]
 tauri = { version = "2", features = ["protocol-asset", "tray-icon"] }

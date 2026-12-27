@@ -111,9 +111,10 @@
     <article class="cloud-sync-card">
         <div class="cloud-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18h12a4 4 0 0 0 .5-8A6.5 6.5 0 0 0 6 8a5 5 0 1 0 0 10Z"/></svg></div>
         <div class="cloud-main">
-            <strong>Фото iCloud</strong>
+            <strong>Фото iCloud <span class="cloud-beta" title="Неофициальное подключение; Apple может изменить доступ">Бета</span></strong>
             {#if exactTarget}<small class="cloud-archive" title={archiveDisplay(exactTarget.archive)}>Архив: {archiveDisplay(exactTarget.archive)}</small>{#if exactTarget.linked_to_phone!==false&&safeDeviceLabel(exactTarget.device_label)!=='Фото iCloud'}<small class="cloud-device">{safeDeviceLabel(exactTarget.device_label)}</small>{/if}
             {:else if selectedArchive}<small class="cloud-archive" title={archiveDisplay(selectedArchive)}>Архив: {archiveDisplay(selectedArchive)}</small>{/if}
+            {#if current?.session==='none'&&current.phase==='disconnected'}<small>Неофициальное подключение. Пароль не сохраняется.</small>{/if}
             <span class="cloud-status" role="status"><PhoneMark active={!unreachable&&!!current?.active&&!current.paused&&!current.pause_pending&&['checking','syncing','saving'].includes(current.phase)}><i class={stateColor}></i></PhoneMark>{stateText}</span>
             {#if current&&progress&&receipt}
                 <div class="cloud-coverage">
@@ -182,7 +183,7 @@
 header{margin-bottom:10px}h3{margin:0;font-size:16px;letter-spacing:-.2px;font-weight:650}header p{font-size:12px;line-height:1.45;color:var(--text-secondary);margin:4px 0 0}
 .cloud-sync-card{display:grid;grid-template-columns:34px minmax(0,1fr) auto;align-items:start;gap:9px;padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--bg-secondary);min-width:0}
 .cloud-icon{display:grid;place-items:center;color:var(--accent);width:32px;height:34px}.cloud-icon svg{width:25px;height:25px}
-.cloud-main{display:grid;gap:3px;min-width:0}.cloud-main>strong{font-size:14px;font-weight:630}
+.cloud-main{display:grid;gap:3px;min-width:0}.cloud-main>strong{font-size:14px;font-weight:630}.cloud-beta{margin-left:4px;font-size:10px;font-weight:500;color:var(--text-secondary);border:1px solid var(--border);border-radius:5px;padding:1px 4px;vertical-align:middle}
 small{font-size:11px;color:var(--text-secondary);min-width:0}.cloud-archive{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cloud-status{font-size:11px;color:var(--text-secondary);display:flex;align-items:center;gap:5px;flex-wrap:wrap}.cloud-status i{width:7px;height:7px;border-radius:50%;background:var(--status-neutral);flex:none}
 .cloud-status i.warning{background:var(--status-warning,var(--warning))}.cloud-status i.working{background:var(--status-working,var(--accent))}.cloud-status i.success{background:var(--success)}

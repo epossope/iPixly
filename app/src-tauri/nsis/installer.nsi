@@ -549,6 +549,50 @@ Function ${PREFIX}CheckHeifOptionalInstallFile
     !insertmacro IPIXLY_REFUSE "HEIF target is linked or not an ordinary file."
   ${EndIf}
 FunctionEnd
+; A bundled provider has many nested resource targets. Check every existing
+; ancestor and ordinary single-link file before update or uninstall. Refuse
+; linked or foreign targets; do not follow links or recursively delete.
+Function ${PREFIX}CheckProviderResource
+  Pop $R9
+  System::Call 'kernel32::GetFullPathNameW(w "$R9", i ${NSIS_MAX_STRLEN}, w .r0, p 0) i .r1'
+  ${If} $1 = 0
+  ${OrIf} $1 >= ${NSIS_MAX_STRLEN}
+    !insertmacro IPIXLY_REFUSE "Cloud package target could not be verified."
+  ${EndIf}
+  StrCpy $R9 $0
+  StrLen $R2 "$INSTDIR\"
+  StrCpy $R3 $R9 $R2
+  ${If} $R3 != "$INSTDIR\"
+    !insertmacro IPIXLY_REFUSE "Cloud package target is outside the installation."
+  ${EndIf}
+  ${GetParent} "$R9" $R3
+  ${Do}
+    ${If} $R3 == "$INSTDIR"
+      ${ExitDo}
+    ${EndIf}
+    System::Call 'kernel32::GetFileAttributesW(w "$R3") i .r8 ?e'
+    Pop $R2
+    ${If} $8 = -1
+      ${If} $R2 != 2
+      ${AndIf} $R2 != 3
+        !insertmacro IPIXLY_REFUSE "Cloud package directory could not be verified."
+      ${EndIf}
+    ${Else}
+      IntOp $R2 $8 & 0x410
+      ${If} $R2 <> 16
+        !insertmacro IPIXLY_REFUSE "Cloud package directory is linked or not ordinary."
+      ${EndIf}
+    ${EndIf}
+    ${GetParent} "$R3" $R4
+    ${If} $R4 == ""
+    ${OrIf} $R4 == $R3
+      !insertmacro IPIXLY_REFUSE "Cloud package ancestry could not be verified."
+    ${EndIf}
+    StrCpy $R3 $R4
+  ${Loop}
+  Push "$R9"
+  Call ${PREFIX}CheckHeifOptionalInstallFile
+FunctionEnd
 Function ${PREFIX}CheckHeifTargets
   System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\native-heif") i .r8 ?e'
   Pop $R2
@@ -743,6 +787,12 @@ Function ValidateRegisteredDestination
     !if "{{this.[1]}}" == "native-heif/heif.dll"
       Call CheckHeifTargets
     !endif
+    StrCpy $R0 "{{this.[1]}}" 32
+    ${If} $R0 == "cloud-provider-v4-session-local\"
+    ${OrIf} $R0 == "cloud-provider-v4-session-local/"
+      Push "$INSTDIR\{{this.[1]}}"
+      Call CheckProviderResource
+    ${EndIf}
   {{/each}}
   ; Prevent PageLeaveReinstall from executing the old uninstall command.
   StrCpy $UpdateMode 1
@@ -905,7 +955,17 @@ Section Install
     CreateDirectory "$INSTDIR\\{{this}}"
   {{/each}}
   {{#each resources}}
+    ; Preserve independently rebuilt LGPL libraries and their source files.
+    ; The application's exact decoder pin refuses incompatible existing bytes.
+    StrCpy $R0 "{{this.[1]}}" 12
+    ${If} $R0 == "native-heif\"
+    ${OrIf} $R0 == "native-heif/"
+      SetOverwrite off
+    ${Else}
+      SetOverwrite on
+    ${EndIf}
     File /a "/oname={{this.[1]}}" "{{no-escape @key}}"
+    SetOverwrite on
   {{/each}}
 
   ; Copy external binaries
@@ -1076,6 +1136,14 @@ Section Uninstall
   Call un.CheckInstallAncestors
   Call un.CheckPublicNoticeTargets
   Call un.CheckDecoderTargets
+  {{#each resources}}
+    StrCpy $R0 "{{this.[1]}}" 32
+    ${If} $R0 == "cloud-provider-v4-session-local\"
+    ${OrIf} $R0 == "cloud-provider-v4-session-local/"
+      Push "$INSTDIR\{{this.[1]}}"
+      Call un.CheckProviderResource
+    ${EndIf}
+  {{/each}}
   Push "$INSTDIR\${MAINBINARYNAME}.exe"
   Call un.CheckOptionalInstallFile
   Pop $R1
