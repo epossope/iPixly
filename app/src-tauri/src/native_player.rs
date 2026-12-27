@@ -46,7 +46,7 @@ const DLL_SHA256: &str = "94fb87247732c59915cd59808bc582e843a71c22214b7b6c1e5563
 pub(crate) fn decoder_present(bundle: &Path) -> bool {
     DLL_SHA256.len() == 64 && bundle.join("libmpv-2.dll").is_file()
 }
-const URI: &CStr = c"ifotolocal://selected";
+const URI: &CStr = c"ipixlylocal://selected";
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug)]
@@ -471,7 +471,7 @@ impl Instance {
         check(unsafe {
             (s.api.add_stream)(
                 s.ctx,
-                c"ifotolocal".as_ptr(),
+                c"ipixlylocal".as_ptr(),
                 (&mut *s.source as *mut Source).cast(),
                 open_stream,
             )
@@ -839,7 +839,7 @@ impl PlayerHost {
         let ws = stop.clone();
         let st = shared.clone();
         if thread::Builder::new()
-            .name("ifoto-native-player".into())
+            .name("ipixly-native-player".into())
             .spawn(move || worker(app, n, bundle, media, rx, ws, st, wa, revoked))
             .is_err()
         {

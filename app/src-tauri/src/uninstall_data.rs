@@ -13,6 +13,8 @@ unsafe extern "system" {
 }
 #[link(name="advapi32")]
 unsafe extern "system" {
+    fn RegOpenKeyExW(key:isize,sub:*const u16,options:u32,access:u32,out:*mut isize)->i32;
+    fn RegCloseKey(key:isize)->i32;
     fn RegGetValueW(key:isize,sub:*const u16,value:*const u16,flags:u32,kind:*mut u32,out:*mut c_void,size:*mut u32)->i32;
 }
 #[link(name="user32")]
@@ -23,13 +25,33 @@ const BAD:&str="Небезопасное или неизвестное расп�
 fn bad()->io::Error {io::Error::other(BAD)}
 fn wide(s:&str)->Vec<u16>{s.encode_utf16().chain([0]).collect()}
 fn message(text:&str,style:u32)->i32{unsafe{MessageBoxW(std::ptr::null_mut(),wide(text).as_ptr(),wide("iPixly — удаление данных").as_ptr(),style)}}
-fn reg(name:&str)->io::Result<String>{
-    let sub=wide(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\iFoto");
+const HKCU:isize=0x80000001u32 as i32 as isize;
+const HKLM:isize=0x80000002u32 as i32 as isize;
+const CANONICAL:&str=r"Software\Microsoft\Windows\CurrentVersion\Uninstall\iPixly";
+const LEGACY:&str=r"Software\Microsoft\Windows\CurrentVersion\Uninstall\iFoto";
+struct Registration(isize);
+impl Drop for Registration{fn drop(&mut self){unsafe{RegCloseKey(self.0);}}}
+fn registry_key(hive:isize,path:&str,view:u32)->io::Result<Option<Registration>>{
+    let mut handle=0;let rc=unsafe{RegOpenKeyExW(hive,wide(path).as_ptr(),0,0x20019|view,&mut handle)};
+    match rc{0=>Ok(Some(Registration(handle))),2=>Ok(None),_=>Err(bad())}
+}
+fn choose_registration<T>(canonical:Option<T>,legacy:Option<T>)->io::Result<T>{
+    match (canonical,legacy){(Some(v),None)|(None,Some(v))=>Ok(v),_=>Err(bad())}
+}
+fn registration()->io::Result<Registration>{
+    for view in [0x100,0x200]{for path in [CANONICAL,LEGACY]{
+        if registry_key(HKLM,path,view)?.is_some(){return Err(bad())}
+    }}
+    choose_registration(registry_key(HKCU,CANONICAL,0x100)?,registry_key(HKCU,LEGACY,0x100)?)
+}
+impl Registration{
+fn reg(&self,name:&str)->io::Result<String>{
     let n=wide(name);let mut b=vec![0u16;32768];let mut size=(b.len()*2) as u32;let mut kind=0;
-    let rc=unsafe{RegGetValueW(0x80000001u32 as i32 as isize,sub.as_ptr(),n.as_ptr(),2,&mut kind,b.as_mut_ptr().cast(),&mut size)};
+    let rc=unsafe{RegGetValueW(self.0,std::ptr::null(),n.as_ptr(),2,&mut kind,b.as_mut_ptr().cast(),&mut size)};
     if rc!=0||kind!=1||size<2||size as usize>b.len()*2||size%2!=0{return Err(bad())}
     let units=&b[..size as usize/2];if units.last()!=Some(&0)||units[..units.len()-1].contains(&0){return Err(bad())}
     String::from_utf16(&units[..units.len()-1]).map_err(|_|bad())
+}
 }
 fn quoted(s:&str)->io::Result<PathBuf>{
     let x=s.strip_prefix('"').and_then(|x|x.strip_suffix('"')).ok_or_else(bad)?;
@@ -89,7 +111,7 @@ fn plan(install:&Path)->io::Result<Plan>{
     if exists(&config)?{
         out.hold_dir(&config)?;
         let marker=config.join("layout-v1");let mut mark=out.file(&marker)?.ok_or_else(bad)?;
-        if small(&mut mark)?!=b"ifoto-install-config-v1"{return Err(bad())}
+        if !ipixly_core::service_paths::valid_config_marker(&small(&mut mark)?){return Err(bad())}
         let mut unknown=false;
         for e in fs::read_dir(&config)?{
             let e=e?;let name=e.file_name();let Some(name)=name.to_str()else{unknown=true;out.retained+=1;continue};
@@ -162,11 +184,12 @@ fn apply(plan:Plan)->io::Result<usize>{
 /// directory handles are retained: the closed executable may be replaced.
 pub(crate) fn registered_update_destination(exe:&Path)->io::Result<(PathBuf,String,Vec<File>)>{
     if exe.file_name().and_then(|n|n.to_str())!=Some("ipixly.exe"){return Err(bad())}
-    let installed=quoted(&reg("InstallLocation")?)?;
-    let display=reg("DisplayVersion")?;
+    let registration=registration()?;
+    let installed=quoted(&registration.reg("InstallLocation")?)?;
+    let display=registration.reg("DisplayVersion")?;
     let parent=exe.parent().ok_or_else(bad)?;
-    if reg("MainBinaryName")?!="ipixly.exe"||reg("DisplayName")?!="iPixly"||
-        quoted(&reg("UninstallString")?)?!=installed.join("uninstall.exe")||
+    if registration.reg("MainBinaryName")?!="ipixly.exe"||registration.reg("DisplayName")?!="iPixly"||
+        quoted(&registration.reg("UninstallString")?)?!=installed.join("uninstall.exe")||
         installed.canonicalize()?!=parent.canonicalize()?{return Err(bad())}
     let holds=hold_chain(&installed)?;
     let root=installed.canonicalize()?;
@@ -181,8 +204,9 @@ pub(crate) fn registered_update_destination(exe:&Path)->io::Result<(PathBuf,Stri
 pub(crate) fn registered_parent()->io::Result<(PathBuf,Vec<File>)>{
     let exe=std::env::current_exe()?;if exe.file_name().and_then(|x|x.to_str())!=Some("ipixly.exe"){return Err(bad())}
     let parent=exe.parent().ok_or_else(bad)?;
-    let installed=quoted(&reg("InstallLocation")?)?;
-    if reg("MainBinaryName")?!="ipixly.exe"||reg("DisplayName")?!="iPixly"||quoted(&reg("UninstallString")?)?!=installed.join("uninstall.exe")||installed.canonicalize()?!=parent.canonicalize()?{return Err(bad())}
+    let registration=registration()?;
+    let installed=quoted(&registration.reg("InstallLocation")?)?;
+    if registration.reg("MainBinaryName")?!="ipixly.exe"||registration.reg("DisplayName")?!="iPixly"||quoted(&registration.reg("UninstallString")?)?!=installed.join("uninstall.exe")||installed.canonicalize()?!=parent.canonicalize()?{return Err(bad())}
     let registered=hold_chain(&installed)?;
     Ok((parent.to_owned(),registered))
 }
@@ -224,6 +248,13 @@ pub(crate) fn run()->i32{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn registry_identity_requires_one_exact_registration(){
+        assert_eq!(choose_registration(Some("canonical"),None).unwrap(),"canonical");
+        assert_eq!(choose_registration(None,Some("legacy")).unwrap(),"legacy");
+        assert!(choose_registration(Some("canonical"),Some("legacy")).is_err());
+        assert!(choose_registration::<&str>(None,None).is_err());
+    }
     fn setup()->(tempfile::TempDir,PathBuf,PathBuf){
         let t=tempfile::tempdir().unwrap();let root=t.path().canonicalize().unwrap();let install=root.join("app");let original=root.join("originals");
         fs::create_dir_all(install.join("data/config")).unwrap();fs::create_dir(&original).unwrap();
@@ -254,8 +285,8 @@ mod tests{
         let key:String=Sha256::digest(identity.as_bytes()).iter().map(|b|format!("{b:02x}")).collect();
         let archives=i.join("data/archives");let meta=archives.join(&key);fs::create_dir_all(&meta).unwrap();
         fs::write(meta.join("archive.path"),identity.as_bytes()).unwrap();
-        drop(ifoto_core::catalog::Catalog::open(&meta.join("catalog.db")).unwrap());
-        drop(ifoto_core::jobs::JobManager::open(&meta.join("queue.db")).unwrap());
+        drop(ipixly_core::catalog::Catalog::open(&meta.join("catalog.db")).unwrap());
+        drop(ipixly_core::jobs::JobManager::open(&meta.join("queue.db")).unwrap());
         fs::write(archives.join(format!("{key}.layout.lock")),b"").unwrap();
         assert_eq!(apply(plan(&i).unwrap()).unwrap(),0);
         assert!(!meta.join("catalog.db").exists());assert!(!meta.join("queue.db").exists());

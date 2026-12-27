@@ -1,4 +1,4 @@
-//! Bridge between the Tauri app and ifoto-core (ТЗ §6).
+//! Bridge between the Tauri app and ipixly-core (ТЗ §6).
 //!
 //! `Archive` owns one opened archive: the folder with originals, the SQLite
 //! catalog, the import queue and the Store that guarantees atomic publishes.
@@ -13,9 +13,9 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 
-use ifoto_core::catalog::{Catalog, ResourceKind};
-use ifoto_core::jobs::JobManager;
-use ifoto_core::store::Store;
+use ipixly_core::catalog::{Catalog, ResourceKind};
+use ipixly_core::jobs::JobManager;
+use ipixly_core::store::Store;
 
 /// Extensions considered media (ТЗ §4: photo and video originals).
 const MEDIA_EXT: &[&str] = &[
@@ -47,20 +47,21 @@ impl Archive {
     /// snapshotted and kept intact until post-migration cleanup.
     pub fn open_local(root: PathBuf, local_data: PathBuf) -> Result<Self,String> {
         let root=root.canonicalize().map_err(|e| e.to_string())?;
-        let meta=ifoto_core::metadata::prepare_local_metadata(&root, &local_data)?;
+        let meta=ipixly_core::metadata::prepare_local_metadata(&root, &local_data)?;
         Self::open_at(root,meta)
     }
 
     pub fn open_installed(root: PathBuf, data: &Path, previous_profile:&Path)->Result<Self,String>{
         let root=root.canonicalize().map_err(|e|e.to_string())?;
-        let prepared=ifoto_core::metadata::prepare_install_metadata(&root,data,previous_profile)?;
+        let prepared=ipixly_core::metadata::prepare_install_metadata(&root,data,previous_profile)?;
         let mut archive=Self::open_at(root,prepared.path)?;
         archive._rollback_locks=prepared.rollback_locks;
         Ok(archive)
     }
 
     fn open_at(root:PathBuf, meta:PathBuf)->Result<Self,String>{
-        for path in [&meta, &root.join(".ifoto-staging")] {
+        let staging=ipixly_core::service_paths::staging(&root).map_err(|e|e.to_string())?;
+        for path in [&meta, &staging] {
             if let Ok(m)=std::fs::symlink_metadata(path) { if !m.file_type().is_dir() || path.canonicalize().ok().is_none_or(|p|p!=*path) {return Err("Папка метаданных или временных файлов не должна быть ссылкой".into());} }
         }
         std::fs::create_dir_all(&meta).map_err(|e| e.to_string())?;
@@ -362,7 +363,7 @@ mod tests {
         assert!(stats.errors.is_empty());
 
         // Real catalog sees both items with real paths.
-        let library: Vec<ifoto_core::catalog::LibraryItem> = archive.catalog.library().unwrap();
+        let library: Vec<ipixly_core::catalog::LibraryItem> = archive.catalog.library().unwrap();
         assert_eq!(library.len(), 2);
         assert!(library.iter().all(|i| i.rel_path.starts_with("imported/")));
 

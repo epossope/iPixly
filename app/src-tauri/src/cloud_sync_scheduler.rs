@@ -2,8 +2,8 @@
 //! registration. No network, account secrets, filesystem paths or writer
 //! authority. The runner must still check its live native scope/lease before
 //! every publication, and call `finish` only after the worker actually exits.
-use ifoto_core::cloud_schedule::{Decision, Lane, Lease, Wait};
-pub(crate) use ifoto_core::cloud_schedule::{Finish, Kind, Readiness};
+use ipixly_core::cloud_schedule::{Decision, Lane, Lease, Wait};
+pub(crate) use ipixly_core::cloud_schedule::{Finish, Kind, Readiness};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{

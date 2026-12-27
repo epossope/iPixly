@@ -3,7 +3,7 @@ use idevice::{
     afc::{AfcClient, opcode::AfcFopenMode},
     usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdDevice},
 };
-use ifoto_core::store::Store;
+use ipixly_core::store::Store;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -35,7 +35,7 @@ pub struct UsbFile {
     #[serde(skip)] pub verified_metadata: Option<VerifiedUsbMetadata>,
 }
 #[derive(Clone)]
-pub struct VerifiedUsbMetadata {pub captured_iso:Option<String>,pub tz_offset_minutes:Option<i64>,pub favorite:Option<bool>,pub albums:Vec<ifoto_core::apple_metadata::AppleAlbumTag>,pub collections:Vec<ifoto_core::apple_metadata::AppleCollectionTag>,pub location:Option<ifoto_core::apple_metadata::AppleLocation>,pub subtypes:Vec<ifoto_core::apple_metadata::AppleMediaSubtype>}
+pub struct VerifiedUsbMetadata {pub captured_iso:Option<String>,pub tz_offset_minutes:Option<i64>,pub favorite:Option<bool>,pub albums:Vec<ipixly_core::apple_metadata::AppleAlbumTag>,pub collections:Vec<ipixly_core::apple_metadata::AppleCollectionTag>,pub location:Option<ipixly_core::apple_metadata::AppleLocation>,pub subtypes:Vec<ipixly_core::apple_metadata::AppleMediaSubtype>}
 impl std::fmt::Debug for VerifiedUsbMetadata {
     fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result { f.debug_struct("VerifiedUsbMetadata").field("capture_available",&self.captured_iso.is_some()).field("album_count",&self.albums.len()).field("collection_count",&self.collections.len()).field("location_available",&self.location.is_some()).field("subtype_count",&self.subtypes.len()).finish_non_exhaustive() }
 }
@@ -126,7 +126,7 @@ pub async fn connect(udid: &str) -> Result<AfcClient, String> {
     if hits.next().is_some() {
         return Err("Неоднозначное USB-подключение".into());
     }
-    let provider = device.to_provider(local_addr(), "ifoto-usb");
+    let provider = device.to_provider(local_addr(), "ipixly-usb");
     // IdeviceService::connect reads the OS pairing record; no Pair call.
     timed(AfcClient::connect(&provider), "Не удалось открыть файлы Apple: разблокируйте устройство и подтвердите доверие в Apple Devices").await
 }
@@ -287,7 +287,7 @@ pub struct GalleryMeta {pub primary:bool,#[serde(skip)] pub db_row_id:i64,pub fa
 fn after_cursor(folder:&str,name:&str,cursor:Option<&UsbCursor>)->bool{
     cursor.is_none_or(|c|folder<c.folder.as_str()||(folder==c.folder&&name<c.name.as_str()))
 }
-fn metadata_for(index:&ifoto_core::apple_metadata::PhotoIndex,path:&str,listed:&[String])->Option<GalleryMeta>{
+fn metadata_for(index:&ipixly_core::apple_metadata::PhotoIndex,path:&str,listed:&[String])->Option<GalleryMeta>{
     if index.excluded(path){return None}
     let mut companion=None;
     let asset=if let Some(asset)=index.classify(path){
@@ -324,7 +324,7 @@ fn apply_capture(file:&mut UsbFile,meta:&GalleryMeta){
     let tz_offset_minutes=if captured_iso.is_some(){meta.timezone.filter(|v|v%60==0).map(|v|i64::from(v/60))}else{None};
     file.verified_metadata=Some(VerifiedUsbMetadata{captured_iso,tz_offset_minutes,favorite:meta.favorite,albums:Vec::new(),collections:Vec::new(),location:None,subtypes:Vec::new()});
 }
-fn apply_gallery_metadata(file:&mut UsbFile,m:&GalleryMeta,index:&ifoto_core::apple_metadata::PhotoIndex){
+fn apply_gallery_metadata(file:&mut UsbFile,m:&GalleryMeta,index:&ipixly_core::apple_metadata::PhotoIndex){
     apply_capture(file,m);
     if m.primary{if let Some(meta)=file.verified_metadata.as_mut(){
         if let Some(tags)=index.user_albums(m.db_row_id){meta.albums=tags.to_vec();}
@@ -337,7 +337,7 @@ fn apply_gallery_metadata(file:&mut UsbFile,m:&GalleryMeta,index:&ifoto_core::ap
 /// coherent PhotoIndex. DB path is a hint, never authority over the remote FS:
 /// verify exact ordinary DCIM directory and current directory listing first.
 /// At most the primary and its existing conservative Live companion.
-pub(crate) async fn priority_primary_connected(afc:&mut impl MediaSource,index:&ifoto_core::apple_metadata::PhotoIndex,primary:&str)->Result<Vec<UsbFile>,String>{
+pub(crate) async fn priority_primary_connected(afc:&mut impl MediaSource,index:&ipixly_core::apple_metadata::PhotoIndex,primary:&str)->Result<Vec<UsbFile>,String>{
     if !valid_file(primary)||index.excluded(primary)||!index.classify(primary).is_some_and(|a|a.path==primary&&!a.excluded){return Ok(vec![])}
     let Some((folder,name))=primary.rsplit_once('/')else{return Ok(vec![])};
     if !directory(&afc.stat("/DCIM").await?){return Err("DCIM is not a regular directory".into())}
@@ -361,13 +361,13 @@ pub(crate) async fn priority_primary_connected(afc:&mut impl MediaSource,index:&
     }
     Ok(files)
 }
-pub async fn gallery(udid:&str,cursor:Option<UsbCursor>,index:Option<&ifoto_core::apple_metadata::PhotoIndex>,raw:bool)->Result<UsbGallery,String>{
+pub async fn gallery(udid:&str,cursor:Option<UsbCursor>,index:Option<&ipixly_core::apple_metadata::PhotoIndex>,raw:bool)->Result<UsbGallery,String>{
     if index.is_none()&&!raw{return Ok(empty_gallery())}
     let mut afc=connect(udid).await?;
     gallery_connected(&mut afc,cursor,index,raw).await
 }
 fn empty_gallery()->UsbGallery{UsbGallery{files:vec![],next:None,metadata_available:false,media:Default::default(),scanned_candidates:0,excluded_or_unknown:0,observed_primary_rows:vec![],listed_root_entries:vec![]}}
-pub(crate) async fn gallery_connected(afc:&mut impl MediaSource,cursor:Option<UsbCursor>,index:Option<&ifoto_core::apple_metadata::PhotoIndex>,raw:bool)->Result<UsbGallery,String>{
+pub(crate) async fn gallery_connected(afc:&mut impl MediaSource,cursor:Option<UsbCursor>,index:Option<&ipixly_core::apple_metadata::PhotoIndex>,raw:bool)->Result<UsbGallery,String>{
     let metadata_available=index.is_some();
     let mut media=std::collections::HashMap::new();let mut excluded_or_unknown=0;let mut observed_primary_rows=Vec::new();
     if !metadata_available&&!raw{return Ok(UsbGallery{files:vec![],next:None,metadata_available,media,scanned_candidates:0,excluded_or_unknown:0,observed_primary_rows,listed_root_entries:vec![]})}
@@ -594,7 +594,7 @@ pub async fn preview_original(udid:&str,expected:&UsbFile,cancel:&std::sync::ato
     use std::sync::atomic::Ordering;
     let (_,ext,max)=preview_format(expected).ok_or("Unsupported preview format")?;
     if !valid_file(&expected.path)||expected.size==0||expected.size>max{return Err("Preview size limit exceeded".into())}
-    let mut stage=tempfile::Builder::new().prefix("ifoto-view-").suffix(ext).tempfile().map_err(|_|"Local preview unavailable")?;
+    let mut stage=tempfile::Builder::new().prefix("ipixly-view-").suffix(ext).tempfile().map_err(|_|"Local preview unavailable")?;
     if fs4::available_space(stage.path().parent().ok_or("Local preview unavailable")?).map_err(|_|"Local disk unavailable")?.saturating_sub(512*1024*1024)<expected.size{return Err("Insufficient local preview space".into())}
     let mut afc=connect(udid).await?;
     check_folder(&mut afc,expected.path.rsplit_once('/').unwrap().0).await?;
@@ -656,7 +656,7 @@ pub(crate) async fn download_connected(
     // Both the AFC staging and Store's atomic publish staging need space.
     if fs4::available_space(store.root())
         .map_err(|e| e.to_string())?
-        .saturating_sub(ifoto_core::store::KEEP_FREE)
+        .saturating_sub(ipixly_core::store::KEEP_FREE)
         < expected.size.saturating_mul(2)
     {
         return Err("Недостаточно места для безопасной проверки USB-копии".into());
@@ -832,7 +832,7 @@ mod tests {
         let dir=tempfile::tempdir().unwrap();
         let db=dir.path().join("Photos.sqlite");
         std::fs::write(&db,include_bytes!("test_fixtures/priority_synthetic.bin")).unwrap();
-        let index=ifoto_core::apple_metadata::read_photo_db(&db).unwrap();
+        let index=ipixly_core::apple_metadata::read_photo_db(&db).unwrap();
         let mut fake=Fake{seen:vec![],symlink:false,missing:false};
         let files=priority_primary_connected(&mut fake,&index,"/DCIM/100APPLE/SYNTH_LIVE.HEIC").await.unwrap();
         assert_eq!(files.iter().map(|f|f.path.as_str()).collect::<Vec<_>>(),vec!["/DCIM/100APPLE/SYNTH_LIVE.HEIC","/DCIM/100APPLE/SYNTH_LIVE.MOV"]);
@@ -914,7 +914,7 @@ mod tests {
         let dir=tempfile::tempdir().unwrap();let db=dir.path().join("Photos.sqlite");
         std::fs::write(&db,include_bytes!("test_fixtures/apple_metadata_db.bin")).unwrap();
         std::fs::write(dir.path().join("Photos.sqlite-wal"),include_bytes!("test_fixtures/apple_metadata_wal.bin")).unwrap();
-        let i=ifoto_core::apple_metadata::read_photo_db(&db).unwrap();
+        let i=ipixly_core::apple_metadata::read_photo_db(&db).unwrap();
         let paths:Vec<String>=vec!["/DCIM/100APPLE/SYNTHETIC.HEIC".into(),"/DCIM/100APPLE/SYNTHETIC.MOV".into()];
         assert!(metadata_for(&i,&paths[0],&paths).is_none());
         assert!(metadata_for(&i,&paths[1],&paths).is_none());

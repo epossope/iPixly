@@ -59,6 +59,9 @@ ${StrLoc}
 !define VERSIONWITHBUILD "{{version_with_build}}"
 !define HOMEPAGE "{{homepage}}"
 !define INSTALLMODE "{{install_mode}}"
+!if "${INSTALLMODE}" != "currentUser"
+  !error "iPixly registry identity requires per-user installer"
+!endif
 !define LICENSE "{{license}}"
 !define INSTALLERICON "{{installer_icon}}"
 !define SIDEBARIMAGE "{{sidebar_image}}"
@@ -79,11 +82,14 @@ ${StrLoc}
 !define WEBVIEW2INSTALLERPATH "{{webview2_installer_path}}"
 !define MINIMUMWEBVIEW2VERSION "{{minimum_webview2_version}}"
 !define WINDOWSUNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall"
-; iPixly retains the installed iFoto registry identity (NOT the display name).
+; Fresh registrations use the canonical name. Exact legacy installations retain
+; their single original registration rather than copying/deleting it.
 !define LEGACYPRODUCTNAME "iFoto"
-!define UNINSTKEY "${WINDOWSUNINSTKEY}\${LEGACYPRODUCTNAME}"
-!define MANUKEY "Software\ifoto"
-!define MANUPRODUCTKEY "${MANUKEY}\${LEGACYPRODUCTNAME}"
+!define UNINSTKEY "${WINDOWSUNINSTKEY}\iPixly"
+!define LEGACYUNINSTKEY "${WINDOWSUNINSTKEY}\${LEGACYPRODUCTNAME}"
+!define MANUKEY "Software\iPixly"
+!define MANUPRODUCTKEY "${MANUKEY}\iPixly"
+!define LEGACYMANUPRODUCTKEY "Software\ifoto\iFoto"
 !define UNINSTALLERSIGNCOMMAND "{{uninstaller_sign_cmd}}"
 !define ESTIMATEDSIZE "{{estimated_size}}"
 !define STARTMENUFOLDER "{{start_menu_folder}}"
@@ -119,6 +125,13 @@ Var LegacyInstallDir
 ; We used to use the product name as main binary name,
 ; so this is not necessarily `${MAINBINARYNAME}.exe`
 Var OldMainBinaryName
+Var SelectedUninstKey
+Var SelectedManuKey
+Var ExpectedRegistrationPresent
+Var ExpectedInstallLocation
+Var ExpectedUninstaller
+Var ExpectedMain
+Var ExpectedDisplay
 
 ; Install directory passed with `/D=`, empty if there is none.
 ; Kept because `MULTIUSER_INIT` overwrites $INSTDIR when install mode is `both`
@@ -227,9 +240,6 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !endif
 
 ; Define registry key to store installer language
-!define MUI_LANGDLL_REGISTRY_ROOT "HKCU"
-!define MUI_LANGDLL_REGISTRY_KEY "${MANUPRODUCTKEY}"
-!define MUI_LANGDLL_REGISTRY_VALUENAME "Installer Language"
 
 ; Installer pages, must be ordered as they appear
 ; 1. Welcome Page
@@ -269,6 +279,8 @@ Page custom PageInPlaceOnly
 
 ; 7. Installation page
 !insertmacro MUI_PAGE_INSTFILES
+!include "nsDialogs.nsh"
+Page custom AppleComponentsPage
 
 ; 8. Finish page
 ;
@@ -288,6 +300,73 @@ Page custom PageInPlaceOnly
   !insertmacro NSIS_HOOK_PREFINISHPAGE
 !endif
 !insertmacro MUI_PAGE_FINISH
+
+Var AppleComponentsStatus
+Var AppleComponentsCode
+
+Function AppleComponentsPage
+  IfSilent appleSkip
+  StrCmp $PassiveMode 1 appleSkip
+  StrCpy $AppleComponentsCode 20
+  ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --check-apple-components' $AppleComponentsCode
+  StrCmp $AppleComponentsCode 0 appleSkip
+  !insertmacro MUI_HEADER_TEXT "Подключение iPhone и iPad" "Проверка компонентов Apple для USB и Wi-Fi"
+  nsDialogs::Create 1018
+  Pop $0
+  StrCmp $0 error appleSkip
+  ${NSD_CreateLabel} 0 0 100% 38u "Служба подключения Apple пока не ответила. Если компонентов нет, установите Apple Devices через Microsoft Store. Можно закончить установку iPixly и вернуться к этому позже."
+  Pop $0
+  ${NSD_CreateButton} 0 44u 100% 15u "Установить Apple Devices"
+  Pop $0
+  ${NSD_OnClick} $0 AppleComponentsInstall
+  ${NSD_CreateButton} 0 63u 100% 15u "Открыть Microsoft Store"
+  Pop $0
+  ${NSD_OnClick} $0 AppleComponentsStore
+  ${NSD_CreateButton} 0 82u 100% 15u "Проверить снова"
+  Pop $0
+  ${NSD_OnClick} $0 AppleComponentsCheck
+  ${NSD_CreateLabel} 0 102u 100% 26u ""
+  Pop $AppleComponentsStatus
+  nsDialogs::Show
+  Return
+appleSkip:
+  Abort
+FunctionEnd
+
+Function AppleComponentsCheck
+  Pop $0
+  StrCpy $AppleComponentsCode 20
+  ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --check-apple-components' $AppleComponentsCode
+  StrCmp $AppleComponentsCode 0 appleReady
+  ${NSD_SetText} $AppleComponentsStatus "Пока нет ответа. Если Apple Devices уже установлен, откройте его и проверьте снова."
+  Return
+appleReady:
+  ${NSD_SetText} $AppleComponentsStatus "Служба Apple готова. Подключите устройство кабелем и подтвердите доверие."
+FunctionEnd
+
+Function AppleComponentsInstall
+  Pop $0
+  ${NSD_SetText} $AppleComponentsStatus "Проверяем компоненты. Microsoft Store может запросить подтверждение."
+  StrCpy $AppleComponentsCode 20
+  ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --setup-apple-components' $AppleComponentsCode
+  StrCmp $AppleComponentsCode 0 appleReady
+  StrCmp $AppleComponentsCode 21 appleWaiting
+  ${NSD_SetText} $AppleComponentsStatus "Автоматическая установка недоступна. Откройте Microsoft Store или повторите."
+  Return
+appleWaiting:
+  ${NSD_SetText} $AppleComponentsStatus "Откройте Apple Devices и нажмите «Проверить снова»."
+  Return
+appleReady:
+  ${NSD_SetText} $AppleComponentsStatus "Служба Apple готова. Подключите устройство кабелем и подтвердите доверие."
+FunctionEnd
+
+Function AppleComponentsStore
+  Pop $0
+  ClearErrors
+  ExecShell "open" "ms-windows-store://pdp/?ProductId=9NP83LWLPZ9K"
+  IfErrors 0 +2
+  ExecShell "open" "https://apps.microsoft.com/detail/9NP83LWLPZ9K"
+FunctionEnd
 
 Function RunMainBinary
   nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
@@ -933,24 +1012,78 @@ Function CheckFreshInstallFolder
   ${Loop}
   FindClose $R3
 FunctionEnd
+; Probe key existence, not just value strings. Partial/empty registrations
+; and denied reads are never mistaken for a fresh installation.
+!macro IPIXLY_KEY_EXISTS ROOT KEY VIEW OUT
+  System::Call 'advapi32::RegOpenKeyExW(p ${ROOT}, w "${KEY}", i 0, i ${VIEW}, *p .r8) i .r7'
+  ${If} $7 = 0
+    System::Call 'advapi32::RegCloseKey(p r8)'
+    StrCpy ${OUT} 1
+  ${ElseIf} $7 = 2
+    StrCpy ${OUT} 0
+  ${Else}
+    !insertmacro IPIXLY_REFUSE "Не удалось безопасно проверить регистрацию установки."
+  ${EndIf}
+!macroend
+
+!macro IPIXLY_DEFINE_REGISTRY_SELECT PREFIX
+Function ${PREFIX}SelectRegistryIdentity
+  ; x64 currentUser installation has exact 64-bit registry view.
+  SetRegView 64
+  !insertmacro IPIXLY_KEY_EXISTS 0x80000002 "${LEGACYUNINSTKEY}" 0x20119 $6
+  !insertmacro IPIXLY_KEY_EXISTS 0x80000002 "${UNINSTKEY}" 0x20119 $5
+  ${If} $6 = 1
+  ${OrIf} $5 = 1
+    !insertmacro IPIXLY_REFUSE "Обнаружена общесистемная установка. Данные не изменены."
+  ${EndIf}
+  !insertmacro IPIXLY_KEY_EXISTS 0x80000002 "${LEGACYUNINSTKEY}" 0x20219 $6
+  !insertmacro IPIXLY_KEY_EXISTS 0x80000002 "${UNINSTKEY}" 0x20219 $5
+  ${If} $6 = 1
+  ${OrIf} $5 = 1
+    !insertmacro IPIXLY_REFUSE "Обнаружена общесистемная установка. Данные не изменены."
+  ${EndIf}
+  !insertmacro IPIXLY_KEY_EXISTS 0x80000001 "${LEGACYUNINSTKEY}" 0x20119 $6
+  !insertmacro IPIXLY_KEY_EXISTS 0x80000001 "${UNINSTKEY}" 0x20119 $5
+  ${If} $6 = 1
+  ${AndIf} $5 = 1
+    !insertmacro IPIXLY_REFUSE "Найдены две регистрации iPixly. Данные не изменены."
+  ${EndIf}
+  StrCpy $4 "${UNINSTKEY}"
+  StrCpy $3 "${MANUPRODUCTKEY}"
+  ${If} $6 = 1
+    StrCpy $4 "${LEGACYUNINSTKEY}"
+    StrCpy $3 "${LEGACYMANUPRODUCTKEY}"
+  ${EndIf}
+  ; Freeze selected path for the complete installer/uninstaller process.
+  ${If} $SelectedUninstKey != ""
+  ${AndIf} $SelectedUninstKey != $4
+    !insertmacro IPIXLY_REFUSE "Регистрация изменилась. Данные не изменены."
+  ${EndIf}
+  StrCpy $SelectedUninstKey $4
+  StrCpy $SelectedManuKey $3
+FunctionEnd
+!macroend
+!insertmacro IPIXLY_DEFINE_REGISTRY_SELECT ""
+!insertmacro IPIXLY_DEFINE_REGISTRY_SELECT "un."
+
 Function ValidateRegisteredDestination
   Call CheckInstallAncestors
+  Call SelectRegistryIdentity
   StrCpy $LegacyInstallDir ""
-  ReadRegStr $6 HKLM "${WINDOWSUNINSTKEY}\iFoto" "UninstallString"
-  ReadRegStr $7 HKLM "${WINDOWSUNINSTKEY}\iPixly" "UninstallString"
-  ${If} "$6$7" != ""
-    !insertmacro IPIXLY_REFUSE "A machine-wide installation is registered. This per-user update will not change it."
-  ${EndIf}
-  ReadRegStr $0 HKCU "${WINDOWSUNINSTKEY}\iPixly" "UninstallString"
-  ReadRegStr $1 HKCU "${WINDOWSUNINSTKEY}\iPixly" "DisplayName"
-  ${If} "$0$1" != ""
-    !insertmacro IPIXLY_REFUSE "A separate iPixly installation is already registered. No changes were made."
-  ${EndIf}
-  ReadRegStr $0 SHCTX "${UNINSTKEY}" "UninstallString"
-  ReadRegStr $1 SHCTX "${UNINSTKEY}" "InstallLocation"
-  ReadRegStr $2 SHCTX "${UNINSTKEY}" "MainBinaryName"
-  ReadRegStr $3 SHCTX "${UNINSTKEY}" "DisplayName"
+  ReadRegStr $0 SHCTX "$SelectedUninstKey" "UninstallString"
+  ReadRegStr $1 SHCTX "$SelectedUninstKey" "InstallLocation"
+  ReadRegStr $2 SHCTX "$SelectedUninstKey" "MainBinaryName"
+  ReadRegStr $3 SHCTX "$SelectedUninstKey" "DisplayName"
+  StrCpy $ExpectedUninstaller $0
+  StrCpy $ExpectedInstallLocation $1
+  StrCpy $ExpectedMain $2
+  StrCpy $ExpectedDisplay $3
+  !insertmacro IPIXLY_KEY_EXISTS 0x80000001 "$SelectedUninstKey" 0x20119 $ExpectedRegistrationPresent
   ${If} "$0$1$2$3" == ""
+    !insertmacro IPIXLY_KEY_EXISTS 0x80000001 "$SelectedUninstKey" 0x20119 $6
+    ${If} $6 = 1
+      !insertmacro IPIXLY_REFUSE "Неполная регистрация установки. Данные не изменены."
+    ${EndIf}
     ${If} $ExistingOnly = 1
       SetErrorLevel 81
       !insertmacro IPIXLY_REFUSE "The verified installation is no longer registered. No files were written."
@@ -1095,11 +1228,12 @@ Function .onInit
     StrCpy $UpdateMode 1
   ${EndIf}
 
+  !insertmacro SetContext
+  Call SelectRegistryIdentity
+
   !if "${DISPLAYLANGUAGESELECTOR}" == "true"
     !insertmacro MUI_LANGDLL_DISPLAY
   !endif
-
-  !insertmacro SetContext
 
   ${If} $INSTDIR != "${PLACEHOLDER_INSTALL_DIR}"
     ; Remember the install dir passed with `/D=`,
@@ -1134,7 +1268,7 @@ Function .onInit
   ; Display the installer before checking user-selected paths. An unregistered
   ; old folder or invalid default must let the interactive user choose another
   ; location. The directory page and install section both validate before writes.
-  ReadRegStr $R0 SHCTX "${UNINSTKEY}" "UninstallString"
+  ReadRegStr $R0 SHCTX "$SelectedUninstKey" "UninstallString"
   ${If} $R0 != ""
     StrCpy $UpdateMode 1
   ${EndIf}
@@ -1150,7 +1284,7 @@ Function .onInit
     ${If} $WixSearchResult != ""
       ReadRegStr $ExistingVersion HKLM "$WixSearchResult" "DisplayVersion"
     ${Else}
-      ReadRegStr $ExistingVersion SHCTX "${UNINSTKEY}" "DisplayVersion"
+      ReadRegStr $ExistingVersion SHCTX "$SelectedUninstKey" "DisplayVersion"
     ${EndIf}
     nsis_tauri_utils::SemverCompare "${VERSION}" $ExistingVersion
     Pop $VersionCompareResult
@@ -1250,6 +1384,22 @@ Section Install
     WriteRegStr SHCTX "Software\Classes\\{{protocol}}\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
   {{/each}}
 
+  ; Recheck the exact selected record after writing application resources,
+  ; before replacing the uninstaller or writing any registry value.
+  Call SelectRegistryIdentity
+  !insertmacro IPIXLY_KEY_EXISTS 0x80000001 "$SelectedUninstKey" 0x20119 $6
+  ReadRegStr $0 SHCTX "$SelectedUninstKey" "UninstallString"
+  ReadRegStr $1 SHCTX "$SelectedUninstKey" "InstallLocation"
+  ReadRegStr $2 SHCTX "$SelectedUninstKey" "MainBinaryName"
+  ReadRegStr $3 SHCTX "$SelectedUninstKey" "DisplayName"
+  ${If} $6 != $ExpectedRegistrationPresent
+  ${OrIf} $0 != $ExpectedUninstaller
+  ${OrIf} $1 != $ExpectedInstallLocation
+  ${OrIf} $2 != $ExpectedMain
+  ${OrIf} $3 != $ExpectedDisplay
+    !insertmacro IPIXLY_REFUSE "Регистрация изменилась во время установки. Запись не заменена."
+  ${EndIf}
+
   ; Create uninstaller
   ClearErrors
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -1257,46 +1407,53 @@ Section Install
     !insertmacro IPIXLY_REFUSE "Uninstaller could not be written. Previous application and data retained."
   ${EndIf}
 
-  ; Save $INSTDIR in registry for future installations
-  WriteRegStr SHCTX "${MANUPRODUCTKEY}" "" $INSTDIR
+  ; Refuse a changed identity before registration. Never create an alias.
+  Call SelectRegistryIdentity
+  ; Never replace an unrelated manufacturer value; orphaned metadata is not
+  ; evidence of authority over a different directory.
+  ReadRegStr $R0 SHCTX "$SelectedManuKey" ""
+  ${If} $R0 == ""
+  ${OrIf} $R0 == $INSTDIR
+    WriteRegStr SHCTX "$SelectedManuKey" "" $INSTDIR
+  ${EndIf}
 
   !if "${INSTALLMODE}" == "both"
     ; Save install mode to be selected by default for the next installation such as updating
     ; or when uninstalling
-    WriteRegStr SHCTX "${UNINSTKEY}" $MultiUser.InstallMode 1
+    WriteRegStr SHCTX "$SelectedUninstKey" $MultiUser.InstallMode 1
   !endif
 
   ; Capture the previous known main name before updating the registry.
-  ReadRegStr $OldMainBinaryName SHCTX "${UNINSTKEY}" "MainBinaryName"
+  ReadRegStr $OldMainBinaryName SHCTX "$SelectedUninstKey" "MainBinaryName"
 
   ; Save current MAINBINARYNAME for future updates
-  WriteRegStr SHCTX "${UNINSTKEY}" "MainBinaryName" "${MAINBINARYNAME}.exe"
+  WriteRegStr SHCTX "$SelectedUninstKey" "MainBinaryName" "${MAINBINARYNAME}.exe"
 
   ; Registry information for add/remove programs
-  WriteRegStr SHCTX "${UNINSTKEY}" "DisplayName" "${PRODUCTNAME}"
-  WriteRegStr SHCTX "${UNINSTKEY}" "DisplayIcon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\""
-  WriteRegStr SHCTX "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
-  WriteRegStr SHCTX "${UNINSTKEY}" "Publisher" "${MANUFACTURER}"
-  WriteRegStr SHCTX "${UNINSTKEY}" "InstallLocation" "$\"$INSTDIR$\""
-  WriteRegStr SHCTX "${UNINSTKEY}" "UninstallString" "$\"$INSTDIR\uninstall.exe$\""
-  WriteRegDWORD SHCTX "${UNINSTKEY}" "NoModify" "1"
-  WriteRegDWORD SHCTX "${UNINSTKEY}" "NoRepair" "1"
+  WriteRegStr SHCTX "$SelectedUninstKey" "DisplayName" "${PRODUCTNAME}"
+  WriteRegStr SHCTX "$SelectedUninstKey" "DisplayIcon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\""
+  WriteRegStr SHCTX "$SelectedUninstKey" "DisplayVersion" "${VERSION}"
+  WriteRegStr SHCTX "$SelectedUninstKey" "Publisher" "${MANUFACTURER}"
+  WriteRegStr SHCTX "$SelectedUninstKey" "InstallLocation" "$\"$INSTDIR$\""
+  WriteRegStr SHCTX "$SelectedUninstKey" "UninstallString" "$\"$INSTDIR\uninstall.exe$\""
+  WriteRegDWORD SHCTX "$SelectedUninstKey" "NoModify" "1"
+  WriteRegDWORD SHCTX "$SelectedUninstKey" "NoRepair" "1"
 
   ${GetSize} "$INSTDIR" "/M=uninstall.exe /S=0K /G=0" $InstalledSize $InstalledFileCount $InstalledDirCount
   IntOp $InstalledSize $InstalledSize + ${ESTIMATEDSIZE}
   IntFmt $InstalledSize "0x%08X" $InstalledSize
-  WriteRegDWORD SHCTX "${UNINSTKEY}" "EstimatedSize" "$InstalledSize"
+  WriteRegDWORD SHCTX "$SelectedUninstKey" "EstimatedSize" "$InstalledSize"
 
   !if "${HOMEPAGE}" != ""
-    WriteRegStr SHCTX "${UNINSTKEY}" "URLInfoAbout" "${HOMEPAGE}"
-    WriteRegStr SHCTX "${UNINSTKEY}" "URLUpdateInfo" "${HOMEPAGE}"
-    WriteRegStr SHCTX "${UNINSTKEY}" "HelpLink" "${HOMEPAGE}"
+    WriteRegStr SHCTX "$SelectedUninstKey" "URLInfoAbout" "${HOMEPAGE}"
+    WriteRegStr SHCTX "$SelectedUninstKey" "URLUpdateInfo" "${HOMEPAGE}"
+    WriteRegStr SHCTX "$SelectedUninstKey" "HelpLink" "${HOMEPAGE}"
   !endif
 
   ; Verify mandatory registry values before deleting the old main.
-  ReadRegStr $R0 SHCTX "${UNINSTKEY}" "MainBinaryName"
-  ReadRegStr $R1 SHCTX "${UNINSTKEY}" "InstallLocation"
-  ReadRegStr $R2 SHCTX "${UNINSTKEY}" "UninstallString"
+  ReadRegStr $R0 SHCTX "$SelectedUninstKey" "MainBinaryName"
+  ReadRegStr $R1 SHCTX "$SelectedUninstKey" "InstallLocation"
+  ReadRegStr $R2 SHCTX "$SelectedUninstKey" "UninstallString"
   ${If} $R0 != "${MAINBINARYNAME}.exe"
   ${OrIf} $R1 != '$\"$INSTDIR$\"'
   ${OrIf} $R2 != '$\"$INSTDIR\uninstall.exe$\"'
@@ -1359,9 +1516,23 @@ Function .onInstSuccess
   ${EndIf}
 FunctionEnd
 
+Function un.ValidateRegistration
+  Call un.SelectRegistryIdentity
+  ReadRegStr $0 SHCTX "$SelectedUninstKey" "InstallLocation"
+  ReadRegStr $1 SHCTX "$SelectedUninstKey" "UninstallString"
+  ReadRegStr $2 SHCTX "$SelectedUninstKey" "MainBinaryName"
+  ReadRegStr $3 SHCTX "$SelectedUninstKey" "DisplayName"
+  ${If} $0 != '$\"$INSTDIR$\"'
+  ${OrIf} $1 != '$\"$INSTDIR\uninstall.exe$\"'
+  ${OrIf} $2 != "ipixly.exe"
+  ${OrIf} $3 != "iPixly"
+    !insertmacro IPIXLY_REFUSE "Регистрация удаления не соответствует установленному iPixly."
+  ${EndIf}
+FunctionEnd
+
 Function un.onInit
   !insertmacro SetContext
-
+  Call un.ValidateRegistration
   !if "${INSTALLMODE}" == "both"
     !insertmacro MULTIUSER_UNINIT
   !endif
@@ -1389,6 +1560,7 @@ Var DeepLinkCommand
 {{/if}}
 
 Section Uninstall
+  Call un.ValidateRegistration
   Call un.CheckInstallAncestors
   Call un.CheckPublicNoticeTargets
   Call un.CheckDecoderTargets
@@ -1411,7 +1583,7 @@ Section Uninstall
     !insertmacro NSIS_HOOK_PREUNINSTALL
   !endif
 
-  !insertmacro IFOTO_REQUIRE_CLOSED "${MAINBINARYNAME}.exe"
+  !insertmacro IPIXLY_REQUIRE_CLOSED "${MAINBINARYNAME}.exe"
   ${If} $PurgeDataRequested = 1
   ${AndIf} $PassiveMode <> 1
   ${AndIf} $UpdateMode <> 1
@@ -1513,13 +1685,21 @@ Section Uninstall
     ${EndIf}
   ${EndIf}
 
+  ; Remove only the exact still-owned registration. Preserve unknown
+  ; manufacturer values and only clear our own exact path.
+  Call un.ValidateRegistration
+  ReadRegStr $R0 SHCTX "$SelectedManuKey" ""
+  ${If} $R0 == $INSTDIR
+    DeleteRegValue SHCTX "$SelectedManuKey" ""
+    DeleteRegKey /ifempty SHCTX "$SelectedManuKey"
+  ${EndIf}
   ; Remove registry information for add/remove programs
   !if "${INSTALLMODE}" == "both"
-    DeleteRegKey SHCTX "${UNINSTKEY}"
+    DeleteRegKey SHCTX "$SelectedUninstKey"
   !else if "${INSTALLMODE}" == "perMachine"
-    DeleteRegKey HKLM "${UNINSTKEY}"
+    DeleteRegKey HKLM "$SelectedUninstKey"
   !else
-    DeleteRegKey HKCU "${UNINSTKEY}"
+    DeleteRegKey HKCU "$SelectedUninstKey"
   !endif
 
   ; Removes the Autostart entry for ${PRODUCTNAME} from the HKCU Run key if it exists.
@@ -1572,7 +1752,7 @@ FunctionEnd
 Function GetPreviousInstallLocation
   ; The registered uninstaller path does not depend on the publisher, which may
   ; have changed since the previous installation. Strip its surrounding quotes.
-  ReadRegStr $PreviousInstallDir SHCTX "${UNINSTKEY}" "UninstallString"
+  ReadRegStr $PreviousInstallDir SHCTX "$SelectedUninstKey" "UninstallString"
   StrCpy $PreviousInstallDir $PreviousInstallDir -1 1
   ${GetParent} $PreviousInstallDir $PreviousInstallDir
 FunctionEnd

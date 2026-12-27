@@ -176,11 +176,12 @@ mod windows_impl {
     pub(super) mod manual { include!("library_delete.rs"); }
  pub(super) mod purge { include!("trash_purge.rs"); }
     use crate::recovery_commands::checked_handle;
-    use ifoto_core::catalog::LibraryItem;
+    use ipixly_core::catalog::LibraryItem;
     use serde::{Deserialize,Serialize};
     use std::{fs::{self,File,OpenOptions},io::{Read,Write},path::{Path,PathBuf},os::windows::fs::{MetadataExt,OpenOptionsExt},sync::atomic::Ordering,collections::{HashMap,HashSet}};
 
-    const TRASH:&str=".ifoto-trash";
+    const TRASH:&str=ipixly_core::service_paths::TRASH;
+    fn trash_path(root:&Path)->Result<PathBuf,String>{ipixly_core::service_paths::trash(root).map_err(|e|e.to_string())}
     const MAX_INTENTS:usize=20_000;
     const MAX_JOURNAL:usize=64*1024;
     const MAX_BATCH_BYTES:u64=512*1024*1024;
@@ -228,7 +229,7 @@ mod windows_impl {
     fn hold_trash(root:&Path,create:bool)->Result<Option<(PathBuf,File,File)>,String>{
         let root_hold=checked_handle(root,true).map_err(io_error)?;
         if !ntfs(&root_hold){return Err("Корзина iPixly поддерживает только локальный диск NTFS.".into())}
-        let dir=root.join(TRASH);
+        let dir=trash_path(root)?;
         if is_absent(&dir) {
             if !create{return Ok(None)}
             fs::create_dir(&dir).map_err(io_error)?;
@@ -270,11 +271,11 @@ mod windows_impl {
     fn intents(root:&Path)->Result<Vec<Intent>,String>{
         // No creation during read. Old intents without a payload are expected
         // after successful restoration or interruption before rename.
-        if is_absent(&root.join(TRASH)){return Ok(vec![])}
+        if is_absent(&trash_path(root)?){return Ok(vec![])}
         let Some((dir,_root,_trash))=hold_trash(root,false)? else{return Ok(vec![])};
         let mut out=Vec::new();
         for (index,e) in fs::read_dir(&dir).map_err(io_error)?.enumerate(){
-            if index>=MAX_INTENTS{return Err("Слишком много записей корзины; откройте папку .ifoto-trash для ручной проверки.".into())}
+            if index>=MAX_INTENTS{return Err("Слишком много записей корзины; проверьте папку корзины iPixly.".into())}
             let Ok(e)=e else{continue};let Some(id)=e.file_name().to_str().map(str::to_owned) else{continue};
             if !valid_id(&id){continue}
             // Damaged or unsafe individual records are never moved; their
@@ -286,7 +287,8 @@ mod windows_impl {
         Ok(out)
     }
     pub(super) fn list(a:&Archive)->Result<Vec<TrashEntry>,String>{
-        let mut out=intents(&a.root)?.into_iter().filter(|i|!is_absent(&a.root.join(TRASH).join(&i.operation_id).join(&i.payload))).map(|i|TrashEntry{purge_started:purge::marked(&a.root.join(TRASH).join(&i.operation_id)),operation_id:i.operation_id,rel_path:i.rel_path,size:i.size,file_count:1,is_live:false}).collect::<Vec<_>>();
+        let trash=trash_path(&a.root)?;
+        let mut out=intents(&a.root)?.into_iter().filter(|i|!is_absent(&trash.join(&i.operation_id).join(&i.payload))).map(|i|TrashEntry{purge_started:purge::marked(&trash.join(&i.operation_id)),operation_id:i.operation_id,rel_path:i.rel_path,size:i.size,file_count:1,is_live:false}).collect::<Vec<_>>();
         out.extend(manual::trash_entries(&a.root)?);Ok(out)
     }
     /// Resolve only a valid operation journal to a checked exact payload.
@@ -327,7 +329,7 @@ mod windows_impl {
     #[cfg(feature="experimental-cloud-sync-app")]
     pub(super) fn known_removed_content(root:&Path,size:u64,sha:&str)->Result<bool,String>{
         if size==0||sha.len()!=64||!sha.bytes().all(|b|b.is_ascii_hexdigit()){return Err("Invalid media receipt".into())}
-        if is_absent(&root.join(TRASH)){return Ok(false)}
+        if is_absent(&trash_path(root)?){return Ok(false)}
         let Some((trash,_root,_trash))=hold_trash(root,false)? else{return Ok(false)};
         let entries=fs::read_dir(&trash).map_err(io_error)?;
         for (index,entry) in entries.enumerate(){
@@ -531,7 +533,7 @@ mod windows_impl {
             let a=Archive::open(root.clone()).unwrap();let d=a.catalog.device("local","synthetic",None).unwrap();
             let id=a.catalog.upsert_asset(d,"synthetic","photo",None,None,false,false,false).unwrap();
             let sha:String=Sha256::digest(bytes).iter().map(|b|format!("{b:02x}")).collect();
-            a.catalog.record_resource(id,ifoto_core::catalog::ResourceKind::Original,rel,bytes.len() as u64,&sha).unwrap();
+            a.catalog.record_resource(id,ipixly_core::catalog::ResourceKind::Original,rel,bytes.len() as u64,&sha).unwrap();
             let f=checked_handle(&p,false).unwrap();
             let proof=CleanupProof{asset_id:id,rel_path:rel.into(),browse_session:None,size:bytes.len() as u64,modified:f.metadata().unwrap().modified().unwrap(),expected_sha:Some(sha),file_identity:cleanup_file_identity(&f)};
             drop(f);(dir,a,proof)
@@ -549,6 +551,21 @@ mod windows_impl {
             assert_eq!(fs::metadata(&original).unwrap().modified().unwrap(),p.modified);
             assert!(verify_retained(&a,&p).is_err());
             assert_eq!(fs::read(&original).unwrap(),vec![b'x';p.size as usize]);assert!(!a.root.join(TRASH).exists());
+        }
+        #[test]
+        fn legacy_trash_restores_exact_original_and_dual_directory_refuses(){
+            let (_d,a,p)=fixture();let original=a.root.join(&p.rel_path);let bytes=fs::read(&original).unwrap();
+            for _ in 0..100 {if a.browse.status().done{break}std::thread::sleep(std::time::Duration::from_millis(20));}
+            let legacy=a.root.join(".ifoto-trash");fs::create_dir(&legacy).unwrap();
+            let (trash,_root,_trash)=hold_trash(&a.root,true).unwrap().unwrap();assert_eq!(trash,legacy);
+            move_one(&a,&p,&a.catalog.library().unwrap(),&HashSet::new(),&HashSet::new(),&trash).unwrap();
+            let items=list(&a).unwrap();assert_eq!(items.len(),1);let id=&items[0].operation_id;
+            let new=a.root.join(TRASH);fs::create_dir(&new).unwrap();
+            assert!(list(&a).is_err());assert!(hold_trash(&a.root,true).is_err());
+            assert_eq!(fs::read(trash.join(id).join("synthetic.jpg")).unwrap(),bytes);
+            fs::remove_dir(new).unwrap();
+            assert_eq!(list(&a).unwrap().len(),1);restore_one(&a.root,&trash,id).unwrap();
+            assert_eq!(fs::read(original).unwrap(),bytes);assert!(list(&a).unwrap().is_empty());
         }
         #[test]
         fn managed_still_quarantine_preserves_metadata_and_exact_bytes_then_restores(){
@@ -596,7 +613,7 @@ mod windows_impl {
             let (trash,_root,_trash)=hold_trash(&a.root,true).unwrap().unwrap();
             a.catalog.record_live_identity(p.expected_sha.as_deref().unwrap(),Some(("still",&"c".repeat(64)))).unwrap();
             assert!(a.catalog.live_protected_assets().unwrap().contains(&p.asset_id));
-            a.catalog.record_resource(p.asset_id,ifoto_core::catalog::ResourceKind::LiveVideo,"imported/motion.mov",2,&"a".repeat(64)).unwrap();
+            a.catalog.record_resource(p.asset_id,ipixly_core::catalog::ResourceKind::LiveVideo,"imported/motion.mov",2,&"a".repeat(64)).unwrap();
             assert!(move_one(&a,&p,&a.catalog.library().unwrap(),&HashSet::new(),&HashSet::new(),&trash).is_err());
             assert!(original.is_file());assert!(list(&a).unwrap().is_empty());
         }

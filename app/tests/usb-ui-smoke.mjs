@@ -54,7 +54,8 @@ try{
    assert.equal(await ev("document.querySelectorAll('.photo-open[title=\"SYNTH_00000.MOV\"]').length"),0);
    await clickFilter('Файлы');await wait("document.querySelector('.photo-open[title=\"SYNTH_00000.MOV\"]')");
    await clickFilter('Все');await wait("document.querySelector('.photo-open[title=\"SYNTH_00001.JPG\"]')");
-   console.log('LIVE logical primary count 5351, candidate MOV only in Files, indexed MOV remains visible, retry recovered actual image');
+   assert(await ev("document.querySelector('.gallery-footer').innerText.includes('объектов')"));
+ console.log('LIVE logical primary count 5351, candidate MOV only in Files, indexed MOV remains visible, retry recovered actual image');
  }
  let first=await ev("({tiles:document.querySelectorAll('.photo-tile').length,total:document.body.innerText.includes('5\u00a0352')||document.body.innerText.includes('5 352'),height:document.querySelector('.photo-scroll').scrollHeight,viewport:document.querySelector('.photo-scroll').clientHeight,calls:window.__mock.calls})");
  console.log('INITIAL',JSON.stringify(first));assert(first.tiles>0&&first.tiles<200);assert(first.height>50000);assert(first.calls.usb_scan_poll===11);

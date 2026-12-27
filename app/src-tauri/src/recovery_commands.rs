@@ -5,7 +5,7 @@ use crate::{
     importer::ImporterHandle,
     state::{AppState, is_media, is_video},
 };
-use ifoto_core::catalog::{Catalog, RecoveredOriginal};
+use ipixly_core::catalog::{Catalog, RecoveredOriginal};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -45,8 +45,8 @@ fn valid_name(path: &Path) -> bool {
         && !n.ends_with(['.', ' '])
         && !n.contains([':', '\\', '/'])
         && !n.chars().any(char::is_control)
-        && !n.eq_ignore_ascii_case(".ifoto")
-        && !n.eq_ignore_ascii_case(".ifoto-staging")
+        && !ipixly_core::service_paths::reserved(n)
+
 }
 fn ordinary(path: &Path, dir: bool) -> bool {
     let Ok(m) = std::fs::symlink_metadata(path) else {

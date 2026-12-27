@@ -1,4 +1,5 @@
 <script lang="ts">
+    import RenditionGallery from "./RenditionGallery.svelte";
     import { invoke } from '@tauri-apps/api/core';
     import { onDestroy, createEventDispatcher } from 'svelte';
     import VirtualPhotoGrid from './VirtualPhotoGrid.svelte';
@@ -125,7 +126,7 @@
 </script>
 <div class="archive-gallery">
     <header class="archive-head">
-        <div class="archive-title"><h1>{section==='favorites'?'Избранное':section==='hidden'?'Скрытые':'Медиатека'}</h1><span class="archive-count" title={selectMode?countDescription:countDescription+' · Live Photo: '+liveCount.toLocaleString('ru-RU')+' · фото и видео Live считаются одним объектом'} aria-label={countDescription}>{countLabel}</span></div>
+        <div class="archive-title"><h1>{section==='favorites'?'Избранное':section==='hidden'?'Скрытые':'Медиатека'}</h1><span class="archive-count" title={selectMode?countDescription:countDescription+' · Live Photo: '+liveCount.toLocaleString('ru-RU')+' · подтверждённые фото и видео Live считаются одним объектом · несопоставленные файлы не объединяются'} aria-label={countDescription}>{countLabel}</span></div>
         <input class="archive-search search-input" type="search" placeholder="Поиск" aria-label="Поиск по имени, дате и типу файла" bind:value={query} on:input={()=>dispatch('search')}/>
         {#if section==='library'}<button type="button" class="cleanup-action" title="Очистка медиатеки" aria-label="Очистка медиатеки" on:click={()=>dispatch('cleanup')}><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h16M9 8V5h6v3M6 8l1 12h10l1-12M10 12v5M14 12v5"/></svg>Очистка</button>{/if}
         <div class="archive-actions">
@@ -140,9 +141,10 @@
             <div class="density"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 12h16M12 4v16"/></svg><input type="range" min="32" max="224" step="12" bind:value={density} aria-label="Размер миниатюр" title={grouping==='year'?'По годам':grouping==='month'?'По месяцам':'По дням'}/></div>
         </div>
     </header>
+    {#if import.meta.env.VITE_CLOUD_RENDITION_GALLERY==='1'&&section==='library'&&!query&&(filter==='all'||filter==='photo')&&!selectMode}{#key archivePath}<RenditionGallery {archivePath}/>{/key}{/if}
     {#if browseStatus&&!browseStatus.done}<p class="browse-status" role="status">Читаем архив… {browseStatus.found.toLocaleString('ru-RU')} файлов</p>
     {:else if browseStatus?.limited}<p class="browse-status" role="status">{browseStatus.limit_reason==='resident_rows'?'Показаны первые 100 000 файлов. Остальные пока не отображаются.':browseStatus.limit_reason==='worker_unavailable'?'Не удалось начать чтение папки. Повторите выбор архива.':'Сканирование завершено не полностью.'}</p>{/if}
-    {#if browseStatus?.done&&browseStatus.unavailable}<p class="browse-status" role="status">Не удалось прочитать: {browseStatus.unavailable.toLocaleString('ru-RU')} объектов. Доступные файлы показаны.</p>{/if}
+    {#if browseStatus?.done&&browseStatus.unavailable}<p class="browse-status" role="status">Не удалось прочитать: {browseStatus.unavailable.toLocaleString('ru-RU')} файлов. Доступные файлы показаны.</p>{/if}
     {#if tiles.length}
         {#key filter}<VirtualPhotoGrid items={tiles} {thumbs} {density} {grouping} {selected} {selectMode} selectable={selectMode} allowReadonlySelection={true} deleteEnabled={!deleteDisabled} on:deleteSelection={()=>deleteSelected()} disabled={selectionBusy} on:toggle={e=>toggle(e.detail)} on:range={e=>range(e.detail)} on:broken={e=>brokenThumb(e.detail)} on:open={e=>dispatch('open',{item:byId.has(e.detail)?{...byId.get(e.detail),preview:thumbs[e.detail]??null}:null,siblings:tiles.map(t=>({...byId.get(t.id),preview:thumbs[t.id]??null}))})} {contextActions} on:context={e=>contextAction(e.detail)} on:favorite={e=>{const i=byId.get(e.detail);if(i?.asset_id>0)dispatch('favorite',i)}}/>{/key}
     {:else}

@@ -111,13 +111,20 @@ try{
  assert(await ev("document.querySelector('.phone-row[aria-label=\"iPhone 15\"]').innerText.includes('F:/synthetic-archive')"));
  assert(await ev("!Object.keys(window.__mock.calls).some(k=>k.startsWith('wifi_apple_'))&&!Object.keys(window.__mock.calls).some(k=>k.startsWith('localsend_'))&&!window.__mock.calls.resume_queue&&!document.querySelector('.connection-dialog').open"));
  // Existing device recovery reuses the existing card and preserves its state.
- await ev("window.__mock.multiNetwork=false;window.__mock.autoRepair=true;window.__mock.autoStatus.can_enroll=true;Object.assign(window.__mock.autoStatus.devices.find(d=>d.id==='opaque-3'),{last_sync:'2026-12-26T12:00:00Z',queued:5,queue_control:'paused',detail:'Wi-Fi unavailable'})");
+ await ev("Object.assign(window.__mock.autoStatus.devices.find(d=>d.id==='opaque-2'),{phase:'phone_wait',active:false,archive:'F:/other-synthetic'})");
+ await wait("document.querySelector('.phone-row[aria-label=\"iPhone 13\"] .repair-button')");
+ await ev("document.querySelector('.phone-row[aria-label=\"iPhone 13\"] .repair-button').click()");
+ await wait("document.querySelector('.phone-row[aria-label=\"iPhone 13\"] .auto-error')?.innerText.includes('прежний архив')");
+ assert(await ev("!document.querySelector('.connection-dialog').open&&window.__mock.calls.apple_auto_enroll===2"));
+ await ev("window.__mock.multiNetwork=false;window.__mock.autoRepair=true;window.__mock.autoStatus.can_enroll=true;Object.assign(window.__mock.autoStatus.devices.find(d=>d.id==='opaque-3'),{last_sync:'2026-12-26T12:00:00Z',queued:5,queue_control:'paused',phase:'phone_wait',active:false,detail:'Wi-Fi unavailable'})");
  await wait("!document.querySelector('.auto-add').disabled");
- await ev("document.querySelector('.auto-add').click()");
+ await wait("document.querySelector('.phone-row[aria-label=\"iPhone 15\"] .repair-button')");
+ await ev("document.querySelector('.phone-row[aria-label=\"iPhone 15\"] .repair-button').click()");
  await wait("document.querySelector('.connection-dialog[open] .usb-continue')");
  await wait("!document.querySelector('.usb-continue').disabled");
  await ev("document.querySelector('.usb-continue').click()");
  await wait("window.__mock.calls.apple_auto_enroll===3&&!document.querySelector('.connection-dialog').open");
+ assert.equal(await ev("window.__mock.autoEnrollArgs.repairId"),'opaque-3');
  assert.equal(await ev("document.querySelectorAll('.phone-row').length"),3);
  assert(await ev("(()=>{const d=window.__mock.autoStatus.devices.find(d=>d.id==='opaque-3');return d.archive==='F:/synthetic-archive'&&d.enabled===false&&d.queue_control==='paused'&&d.last_sync==='2026-12-26T12:00:00Z'&&d.queued===5})()"));
  console.log('PASS existing iPhone recovery retains same card/archive/queue status in mocked IPC');

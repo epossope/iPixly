@@ -28,7 +28,7 @@ struct GroupIntent{version:u32,operation_id:String,is_live:bool,parts:Vec<Part>}
 
 struct Resolver{
     rows:Vec<LibraryItem>,
-    links:HashMap<String,ifoto_core::catalog::LiveLink>,
+    links:HashMap<String,ipixly_core::catalog::LiveLink>,
     protected:HashSet<i64>,
 }
 impl Resolver{
@@ -222,11 +222,11 @@ fn read_group(op:&Path,id:&str)->Result<GroupIntent,String>{
 pub(super) fn purge_parts(op:&Path,id:&str)->Result<Vec<super::purge::Payload>,String>{Ok(read_group(op,id)?.parts.into_iter().map(|p|super::purge::Payload{name:p.payload,rel:p.rel_path,size:p.size,sha:p.sha256,identity:(p.volume,p.file_index)}).collect())}
 fn has_payload(op:&Path,i:&GroupIntent)->bool{i.parts.iter().any(|p|!is_absent(&op.join(&p.payload)))}
 fn groups(root:&Path)->Result<Vec<GroupIntent>,String>{
-    if is_absent(&root.join(TRASH)){return Ok(vec![])}
+    if is_absent(&trash_path(root)?){return Ok(vec![])}
     let Some((trash,_root,_trash))=hold_trash(root,false)? else{return Ok(vec![])};
     let mut out=Vec::new();
     for (n,e) in fs::read_dir(&trash).map_err(io_error)?.enumerate(){
-        if n>=MAX_INTENTS{return Err("Слишком много записей корзины. Проверьте .ifoto-trash вручную.".into())}
+        if n>=MAX_INTENTS{return Err("Слишком много записей корзины. Проверьте папку корзины iPixly вручную.".into())}
         let Ok(e)=e else{continue};let Some(id)=e.file_name().to_str().map(str::to_owned) else{continue};
         if !group_id(&id){continue}
         let Ok(_hold)=ordinary_dir(&e.path()) else{continue};
@@ -236,8 +236,9 @@ fn groups(root:&Path)->Result<Vec<GroupIntent>,String>{
     Ok(out)
 }
 pub(super) fn trash_entries(root:&Path)->Result<Vec<TrashEntry>,String>{
-    let mut out=groups(root)?.into_iter().filter(|g|has_payload(&root.join(TRASH).join(&g.operation_id),g)).map(|g|TrashEntry{purge_started:purge::marked(&root.join(TRASH).join(&g.operation_id)),operation_id:g.operation_id.clone(),
-        rel_path:g.parts[0].rel_path.clone(),size:g.parts.iter().filter(|p|!is_absent(&root.join(TRASH).join(&g.operation_id).join(&p.payload))).map(|p|p.size).sum(),file_count:g.parts.iter().filter(|p|!is_absent(&root.join(TRASH).join(&g.operation_id).join(&p.payload))).count(),is_live:g.is_live}).collect::<Vec<_>>();
+    let trash=trash_path(root)?;
+    let mut out=groups(root)?.into_iter().filter(|g|has_payload(&trash.join(&g.operation_id),g)).map(|g|TrashEntry{purge_started:purge::marked(&trash.join(&g.operation_id)),operation_id:g.operation_id.clone(),
+        rel_path:g.parts[0].rel_path.clone(),size:g.parts.iter().filter(|p|!is_absent(&trash.join(&g.operation_id).join(&p.payload))).map(|p|p.size).sum(),file_count:g.parts.iter().filter(|p|!is_absent(&trash.join(&g.operation_id).join(&p.payload))).count(),is_live:g.is_live}).collect::<Vec<_>>();
     out.sort_unstable_by(|a,b|a.rel_path.cmp(&b.rel_path));Ok(out)
 }
 fn missing_groups(a:&Archive)->Result<Vec<GroupIntent>,String>{
@@ -363,7 +364,7 @@ mod tests{
     fn make(a:&Archive,device:i64,uuid:&str,rel:&str,kind:&str,bytes:&[u8],favorite:bool)->i64{
         let id=a.catalog.upsert_asset(device,uuid,kind,None,None,favorite,false,false).unwrap();
         fs::write(a.root.join(rel),bytes).unwrap();
-        a.catalog.record_resource(id,ifoto_core::catalog::ResourceKind::Original,rel,bytes.len() as u64,&digest(bytes)).unwrap();id
+        a.catalog.record_resource(id,ipixly_core::catalog::ResourceKind::Original,rel,bytes.len() as u64,&digest(bytes)).unwrap();id
     }
     fn fixture()->(tempfile::TempDir,Archive){
         let dir=tempfile::tempdir().unwrap();let root=dir.path().canonicalize().unwrap();
@@ -421,7 +422,7 @@ mod tests{
         a.browse=crate::folder_browse::FolderBrowse::start(a.root.clone());wait(&a);
         let rows=crate::commands::merge_browse(&a,crate::commands::to_dto(&a,a.catalog.library().unwrap()),None);
         assert!(rows.is_empty());
-        assert!(a.browse.rows().iter().all(|r|!r.rel.contains(".ifoto-trash")));
+        assert!(a.browse.rows().iter().all(|r|!r.rel.contains(".ifoto-trash")&&!r.rel.contains(".ipixly-trash")));
         fs::write(a.root.join("imported/live.mov"),b"collision").unwrap();
         assert!(restore_group(&a.root,&trash,id).is_err());
         assert_eq!(fs::read(a.root.join("imported/live.mov")).unwrap(),b"collision");

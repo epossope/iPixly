@@ -19,4 +19,4 @@ The module does not open, write, or delete any persistent app path. Test uses a 
 3. Integrate safe atomic encrypted persistence in trusted native backend, with corruption and crash/replacement/rollback tests, explicit sign-out and token rotation tests; no webview exposure or logs. Test a controlled disposable account with separate owner approval, not real credentials here.
 4. Verify security and real original read, then safe multi-account/phone archive reconciliation; feature remains OFF pending gate evidence and approval.
 
-Offline command: `cargo test -p ifoto-core --offline --features experimental-cloud-session-envelope cloud_session_envelope` with `CARGO_BUILD_JOBS=1`. Native Windows DPAPI CurrentUser is tested on fixed synthetic bytes; no cross-Windows-user or real Apple account/session test is included.
+Offline command: `cargo test -p ipixly-core --offline --features experimental-cloud-session-envelope cloud_session_envelope` with `CARGO_BUILD_JOBS=1`. Native Windows DPAPI CurrentUser is tested on fixed synthetic bytes; no cross-Windows-user or real Apple account/session test is included.

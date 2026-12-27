@@ -61,7 +61,7 @@ try{
  assert.deepEqual(await ev("window.__mock.checkArgs"),[false]);
  await ev("window.dispatchEvent(new Event('focus'));window.dispatchEvent(new Event('focus'))");
  await sleep(200);assert.equal(await ev("window.__mock.calls.check_update"),1);
- assert(await ev("Number(localStorage.getItem('ifoto-update-next-84h-v1'))-Date.now()>83*60*60*1000"));
+ assert(await ev("Number(localStorage.getItem('ipixly-update-next-84h-v1'))-Date.now()>83*60*60*1000"));
  await ev("window.__mock.clockOffset=83*60*60*1000;window.dispatchEvent(new Event('focus'))");
  await sleep(200);assert.equal(await ev("window.__mock.calls.check_update"),1);
  await ev("window.__mock.clockOffset=85*60*60*1000;window.dispatchEvent(new Event('focus'))");

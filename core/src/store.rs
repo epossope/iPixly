@@ -22,7 +22,8 @@ use sha2::{Digest, Sha256};
 pub const KEEP_FREE: u64 = 2_000_000_000;
 
 /// Staging lives beside the archive (same disk) so the final rename is atomic.
-const STAGING_DIR: &str = ".ifoto-staging";
+#[cfg(test)]
+const STAGING_DIR: &str = crate::service_paths::STAGING;
 
 /// Larger sequential verification reads for large originals, bounded heap
 /// storage. No byte, EOF, SHA or flush check is removed.
@@ -105,6 +106,7 @@ impl VerifiedUsbStage {
 }
 pub struct Store {
     root: PathBuf,
+    stage_dir: PathBuf,
 }
 
 impl Store {
@@ -115,7 +117,8 @@ impl Store {
             return Err(StoreError::NotAFolder(root));
         }
         let root=root.canonicalize()?;
-        let store = Self { root };
+        let stage_dir=crate::service_paths::staging(&root)?;
+        let store = Self { root, stage_dir };
         store.ensure_directory(&store.staging(), true)?;
         Ok(store)
     }
@@ -125,13 +128,14 @@ impl Store {
     }
 
     fn staging(&self) -> PathBuf {
-        self.root.join(STAGING_DIR)
+        self.stage_dir.clone()
     }
 
     /// Staging is always on the archive volume. Re-create it on demand if
     /// another idle Store instance removed an empty directory during close.
     pub fn ensure_staging_dir(&self)->Result<PathBuf,StoreError>{
         let path=self.staging();
+        if crate::service_paths::staging(&self.root)?!=path{return Err(StoreError::BadPath("Служебная папка изменилась".into()))}
         self.ensure_directory(&path,true)?;
         Ok(path)
     }
@@ -143,6 +147,7 @@ impl Store {
     }
 
     fn ensure_directory(&self, path:&Path, create:bool)->Result<bool,StoreError>{
+        if path==self.stage_dir&&crate::service_paths::staging(&self.root)?!=self.stage_dir{return Err(StoreError::BadPath("Служебная папка изменилась".into()))}
         match std::fs::symlink_metadata(path){
             Ok(m)=>{
                 if !m.file_type().is_dir() || path.canonicalize()?!=path {
@@ -171,7 +176,7 @@ impl Store {
             }
             parts.push(name);
         }
-        if parts.is_empty()||parts[0].eq_ignore_ascii_case(".ifoto")||parts[0].eq_ignore_ascii_case(STAGING_DIR){return Err(StoreError::BadPath(rel.into()));}
+        if parts.is_empty()||parts.iter().any(|p|crate::service_paths::reserved(p)){return Err(StoreError::BadPath(rel.into()));}
         if self.root.canonicalize()?!=self.root{return Err(StoreError::BadPath("archive root changed".into()));}
         let mut abs=self.root.clone();
         for (i,name) in parts.iter().enumerate(){
@@ -314,6 +319,32 @@ impl Store {
     #[cfg(all(not(windows),feature="experimental-cloud-ingestion"))]
     pub(crate) fn publish_new_cloud<R:Read>(&self,_reader:R,_rel:&str,_size:u64,_sha:&str,_guard:impl FnMut()->bool)->Result<StoredFile,StoreError>{
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported,"cloud held stage unavailable").into())
+    }
+    /// Read only a previously settled rendition from its exact service root.
+    /// Never creates folders, grants filesystem paths, follows reparse points
+    /// or trusts a prior hash cache. Return bytes from the same held handle.
+    #[cfg(all(windows,feature="experimental-cloud-rendition-gallery"))]
+    pub(crate) fn read_cloud_rendition(root:&Path,rel:&str,size:u64,sha:&str,mut current:impl FnMut()->bool)->Result<Vec<u8>,StoreError>{
+        use std::os::windows::fs::{OpenOptionsExt,MetadataExt};
+        if size==0||size>16*1024*1024||!current(){return Err(StoreError::BadPath("rendition permit".into()))}
+        let root=root.canonicalize()?;let stage_dir=crate::service_paths::staging(&root)?;let store=std::mem::ManuallyDrop::new(Self{root,stage_dir});
+        let path=store.resolve(rel,false)?;
+        let _parents=stage_windows::hold_parents(&path)?;
+        let mut file=std::fs::OpenOptions::new().read(true).share_mode(1).custom_flags(0x00200000).open(&path)?;
+        let m=file.metadata()?;
+        if !m.is_file()||m.file_attributes()&0x400!=0||m.len()!=size||stage_windows::final_path(&file)?!=path{
+            return Err(StoreError::BadPath("rendition identity".into()))
+        }
+        let mut out=Vec::with_capacity(size as usize);let mut buf=[0;65536];
+        loop{
+            if !current(){return Err(std::io::Error::new(std::io::ErrorKind::Interrupted,"rendition revoked").into())}
+            let n=file.read(&mut buf)?;if n==0{break}
+            if out.len()+n>size as usize{return Err(StoreError::LengthMismatch{expected:size,got:(out.len()+n) as u64})}
+            out.extend_from_slice(&buf[..n]);
+        }
+        let actual=Sha256::digest(&out).iter().map(|v|format!("{v:02x}")).collect::<String>();
+        if out.len() as u64!=size||actual!=sha||stage_windows::final_path(&file)?!=path||!current(){return Err(StoreError::BadPath("rendition proof".into()))}
+        Ok(out)
     }
     /// Exact current local original verification for native cloud receipts.
     /// Hold all ancestors and a no-write/no-delete regular file handle; no
@@ -687,6 +718,20 @@ mod tests {
         let mut changed=store.prepare_usb_stage(usb_stage(&store,&bad),bad.len() as u64,&hex(&Sha256::digest(&bad))).unwrap();
         assert!(matches!(store.publish_usb_stage(&mut changed,"imported/large.mov"),Err(StoreError::OverwriteForbidden(_))));
         assert_eq!(std::fs::read(dir.path().join("imported/large.mov")).unwrap(),data);
+    }
+
+    #[test]
+    fn existing_stage_is_retained_and_collision_fails_closed(){
+        let d=tempfile::tempdir().unwrap();let r=d.path().canonicalize().unwrap();
+        let old=r.join(".ifoto-staging");std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("usb-retained.part"),b"interrupted").unwrap();
+        let store=Store::new(&r).unwrap();assert_eq!(store.ensure_staging_dir().unwrap(),old);
+        let new=r.join(crate::service_paths::STAGING);std::fs::create_dir(&new).unwrap();
+        assert!(store.ensure_staging_dir().is_err());assert!(Store::new(&r).is_err());
+        assert_eq!(std::fs::read(old.join("usb-retained.part")).unwrap(),b"interrupted");
+        std::fs::remove_dir(new).unwrap();
+        assert_eq!(store.ensure_staging_dir().unwrap(),old);drop(store);
+        assert_eq!(std::fs::read(old.join("usb-retained.part")).unwrap(),b"interrupted");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Windows test-only daemon identity guard. No calls from release IPC.
+//! Windows identity checks for the exact Apple usbmuxd loopback listener.
 use std::{
     fs::{File, OpenOptions},
     mem::size_of,

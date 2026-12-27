@@ -146,6 +146,10 @@ pub struct QueueSummary {
     pub verified_bytes: u64,
     pub known_total_bytes: u64,
     pub unknown_sizes: u64,
+    /// Proven current queue objects, not source-library completeness.
+    pub known_media_objects: u64,
+    pub known_media_done: u64,
+    pub known_media_files: u64,
 }
 /// Technical resume marker for one completely settled gallery page. It
 /// contains no photo metadata beyond the bounded validated cursor itself.
@@ -181,6 +185,32 @@ const CANCELLED_APPLE_ELIGIBLE:&str="j.source='apple_usb' AND j.resource_kind='o
 pub struct JobManager {
     db: Connection,
     paused: std::sync::atomic::AtomicBool,
+}
+
+/// Source selection for the queue projection. The manual group is kept for
+/// existing callers, while the USB tab shows only jobs belonging to USB.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueueSource {
+    All,
+    Manual,
+    Usb,
+    Wifi,
+    ICloud,
+}
+
+impl QueueSource {
+    fn predicate(self, history: bool) -> &'static str {
+        match (self, history) {
+            (Self::All, _) => "1",
+            (Self::Manual, true) => "source!='icloud_native' AND COALESCE(transport,'') NOT IN ('apple_wifi','icloud_native','icloud_local')",
+            (Self::Manual, false) => "source!='icloud_native' AND COALESCE(transport,'') NOT IN ('apple_wifi','icloud_native','icloud_local') AND source_device_id NOT LIKE 'icloud-local:%'",
+            (Self::Usb, true) => "source='apple_usb' AND COALESCE(transport,'') IN ('','apple_usb')",
+            (Self::Usb, false) => "source='apple_usb' AND COALESCE(transport,'') IN ('','apple_usb') AND source_device_id NOT LIKE 'icloud-local:%'",
+            (Self::Wifi, _) => "transport='apple_wifi'",
+            (Self::ICloud, true) => "(source='icloud_native' OR transport IN ('icloud_native','icloud_local'))",
+            (Self::ICloud, false) => "(source='icloud_native' OR transport IN ('icloud_native','icloud_local') OR source_device_id LIKE 'icloud-local:%')",
+        }
+    }
 }
 
 impl JobManager {
@@ -327,11 +357,17 @@ impl JobManager {
 
     /// Durable totals read from one SQLite snapshot, independently of the
     /// worker's in-memory batch and the small visible journal tail.
-    pub fn queue_summary(&self) -> Result<QueueSummary,JobError> {self.scoped_summary(false)}
-    pub fn manual_queue_summary(&self)->Result<QueueSummary,JobError>{self.scoped_summary(true)}
-    fn scoped_summary(&self,manual:bool) -> Result<QueueSummary,JobError> {
+    pub fn queue_summary(&self) -> Result<QueueSummary,JobError> {self.source_summary(QueueSource::All)}
+    pub fn manual_queue_summary(&self)->Result<QueueSummary,JobError>{self.source_summary(QueueSource::Manual)}
+    pub fn source_summary(&self, source: QueueSource) -> Result<QueueSummary,JobError> {
+        let current = source.predicate(false);
+        let history = source.predicate(true);
         self.db.query_row(
-            "SELECT COUNT(*),
+            &format!("WITH current_jobs AS (SELECT id,source,transport,asset_uuid,state,bytes_done,expected_size FROM jobs WHERE state!='cancelled' AND (state!='done' OR id NOT IN (SELECT job_id FROM queue_acknowledged)) AND ({current})),
+              media_groups AS (SELECT m.scope_key,m.logical_key,COUNT(*) AS files,MIN(j.state='done') AS settled
+                FROM current_jobs j JOIN queue_media_identity m ON m.job_id=j.id AND m.role_key=j.asset_uuid
+                WHERE j.source='icloud_native' AND j.transport='icloud_native' GROUP BY m.scope_key,m.logical_key)
+              SELECT COUNT(*),
                 COALESCE(SUM(state='discovered'),0),COALESCE(SUM(state='queued'),0),
                 COALESCE(SUM(state='copying'),0),COALESCE(SUM(state='verifying'),0),
                 COALESCE(SUM(state='done'),0),COALESCE(SUM(state='paused'),0),
@@ -339,7 +375,14 @@ impl JobManager {
                 COALESCE(SUM(CASE WHEN state='done' THEN bytes_done ELSE 0 END),0),
                 COALESCE(SUM(CASE WHEN state='done' THEN bytes_done WHEN expected_size>=0 THEN expected_size ELSE 0 END),0),
                 COALESCE(SUM(CASE WHEN state!='done' AND (expected_size IS NULL OR expected_size<0) THEN 1 ELSE 0 END),0)
-             ,(SELECT COUNT(*) FROM jobs j JOIN queue_acknowledged a ON a.job_id=j.id WHERE j.state='done' AND (NOT ?1 OR (COALESCE(j.transport,'') NOT IN ('apple_wifi','icloud_native','icloud_local') AND j.source!='icloud_native' AND j.source_device_id NOT LIKE 'icloud-local:%')))+(SELECT COUNT(*) FROM queue_history WHERE state='done' AND (NOT ?1 OR (COALESCE(transport,'') NOT IN ('apple_wifi','icloud_native','icloud_local') AND source!='icloud_native'))),(SELECT COUNT(*) FROM queue_history WHERE state IN ('error','source_unavailable') AND (NOT ?1 OR (COALESCE(transport,'') NOT IN ('apple_wifi','icloud_native','icloud_local') AND source!='icloud_native'))),(SELECT COUNT(*) FROM queue_history WHERE state='cancelled' AND (NOT ?1 OR (COALESCE(transport,'') NOT IN ('apple_wifi','icloud_native','icloud_local') AND source!='icloud_native'))) FROM jobs WHERE state!='cancelled' AND (state!='done' OR id NOT IN (SELECT job_id FROM queue_acknowledged)) AND (NOT ?1 OR (COALESCE(transport,'') NOT IN ('apple_wifi','icloud_native','icloud_local') AND source!='icloud_native' AND source_device_id NOT LIKE 'icloud-local:%'))",params![manual],|r|{
+              ,(SELECT COUNT(*) FROM jobs WHERE state='done' AND id IN (SELECT job_id FROM queue_acknowledged) AND ({current}))
+                +(SELECT COUNT(*) FROM queue_history WHERE state='done' AND ({history})),
+               (SELECT COUNT(*) FROM queue_history WHERE state IN ('error','source_unavailable') AND ({history})),
+               (SELECT COUNT(*) FROM queue_history WHERE state='cancelled' AND ({history})),
+               (SELECT COUNT(*) FROM media_groups),
+               (SELECT COALESCE(SUM(settled),0) FROM media_groups),
+               (SELECT COALESCE(SUM(files),0) FROM media_groups)
+             FROM current_jobs"), [], |r|{
                 let get=|index:usize|->rusqlite::Result<u64>{
                     let n:i64=r.get(index)?;
                     u64::try_from(n).map_err(|_|rusqlite::Error::IntegralValueOutOfRange(index,n))
@@ -348,6 +391,7 @@ impl JobManager {
                     total:get(0)?,archived_done:get(12)?,archived_errors:get(13)?,archived_cancelled:get(14)?,discovered:get(1)?,queued:get(2)?,copying:get(3)?,verifying:get(4)?,
                     done:get(5)?,paused:get(6)?,error:get(7)?,source_unavailable:get(8)?,
                     verified_bytes:get(9)?,known_total_bytes:get(10)?,unknown_sizes:get(11)?,
+                    known_media_objects:get(15)?,known_media_done:get(16)?,known_media_files:get(17)?,
                 })
             })
             .map_err(JobError::from)
@@ -383,9 +427,9 @@ impl JobManager {
     pub fn acknowledge_manual_done(&self)->Result<usize,JobError>{
         self.db.execute("INSERT OR IGNORE INTO queue_acknowledged(job_id) SELECT id FROM jobs WHERE state='done' AND verified_sha256 IS NOT NULL AND COALESCE(transport,'') NOT IN ('apple_wifi','icloud_native','icloud_local') AND source!='icloud_native' AND source_device_id NOT LIKE 'icloud-local:%'",[]).map_err(JobError::from)
     }
-    pub fn journal_page(&self,filter:&str,before:Option<i64>,limit:u32)->Result<Vec<JobRecord>,JobError>{self.scoped_journal_page(filter,before,limit,false)}
-    pub fn manual_journal_page(&self,filter:&str,before:Option<i64>,limit:u32)->Result<Vec<JobRecord>,JobError>{self.scoped_journal_page(filter,before,limit,true)}
-    fn scoped_journal_page(&self,filter:&str,before:Option<i64>,limit:u32,manual:bool)->Result<Vec<JobRecord>,JobError>{
+    pub fn journal_page(&self,filter:&str,before:Option<i64>,limit:u32)->Result<Vec<JobRecord>,JobError>{self.source_journal_page(QueueSource::All,filter,before,limit)}
+    pub fn manual_journal_page(&self,filter:&str,before:Option<i64>,limit:u32)->Result<Vec<JobRecord>,JobError>{self.source_journal_page(QueueSource::Manual,filter,before,limit)}
+    pub fn source_journal_page(&self, source: QueueSource, filter: &str, before: Option<i64>, limit: u32)->Result<Vec<JobRecord>,JobError>{
         let predicate=match filter{
             "all"=>"state!='cancelled' AND (state!='done' OR id NOT IN (SELECT job_id FROM queue_acknowledged))",
             "active"=>"state IN ('discovered','queued','copying','verifying','paused')",
@@ -397,11 +441,19 @@ impl JobManager {
         // History snapshots have negative opaque IDs, ordered newest first.
         // They cannot be mistaken for retryable current job IDs. Existing
         // acknowledged done rows remain browseable until explicit re-selection.
-        let sql=if filter=="history"{
-            "SELECT * FROM (SELECT id,state,source,rel_path,expected_size,attempts,bytes_done,verified_sha256,CASE WHEN source_device_id LIKE 'icloud-local:%' THEN 'icloud_local' ELSE transport END AS transport,last_error,updated_at FROM jobs WHERE state='done' AND id IN (SELECT job_id FROM queue_acknowledged) UNION ALL SELECT -event_id AS id,state,source,rel_path,expected_size,attempts,bytes_done,verified_sha256,transport,last_error,updated_at FROM queue_history) WHERE (?1 IS NULL OR id>?1) AND (NOT ?3 OR (COALESCE(transport,'') NOT IN ('apple_wifi','icloud_native','icloud_local') AND source!='icloud_native')) ORDER BY id ASC LIMIT ?2".to_owned()
-        }else{format!("SELECT id,state,source,rel_path,expected_size,attempts,bytes_done,verified_sha256,CASE WHEN source_device_id LIKE 'icloud-local:%' THEN 'icloud_local' ELSE transport END AS transport,last_error,updated_at FROM jobs WHERE ({predicate}) AND (?1 IS NULL OR id<?1) AND (NOT ?3 OR (COALESCE(transport,'') NOT IN ('apple_wifi','icloud_native','icloud_local') AND source!='icloud_native' AND source_device_id NOT LIKE 'icloud-local:%')) ORDER BY id DESC LIMIT ?2")};
+        let current = source.predicate(false);
+        let history = source.predicate(true);
+        let columns = "id,state,source,rel_path,expected_size,attempts,bytes_done,verified_sha256,
+                       CASE WHEN source_device_id LIKE 'icloud-local:%' THEN 'icloud_local' ELSE transport END AS transport,last_error,updated_at";
+        let sql = if filter == "history" {
+            format!("SELECT * FROM (SELECT {columns} FROM jobs WHERE ({predicate}) AND ({current})
+                UNION ALL SELECT -event_id AS id,state,source,rel_path,expected_size,attempts,bytes_done,verified_sha256,transport,last_error,updated_at
+                FROM queue_history WHERE ({history})) WHERE (?1 IS NULL OR id>?1) ORDER BY id ASC LIMIT ?2")
+        } else {
+            format!("SELECT {columns} FROM jobs WHERE ({predicate}) AND ({current}) AND (?1 IS NULL OR id<?1) ORDER BY id DESC LIMIT ?2")
+        };
         let mut stmt=self.db.prepare(&sql)?;
-        let rows=stmt.query_map(params![before,limit.clamp(1,51),manual],|row|Ok(JobRecord{
+        let rows=stmt.query_map(params![before,limit.clamp(1,51)],|row|Ok(JobRecord{
             id:row.get(0)?,state:row.get(1)?,source:row.get(2)?,rel_path:row.get(3)?,expected_size:row.get::<_,Option<i64>>(4)?.and_then(|n|u64::try_from(n).ok()),attempts:row.get(5)?,bytes_done:row.get::<_,Option<i64>>(6)?.and_then(|n|u64::try_from(n).ok()).unwrap_or(0),verified_sha256:row.get(7)?,transport:row.get(8)?,last_error:row.get(9)?,updated_at:row.get(10)?,
         }))?.collect::<Result<Vec<_>,_>>()?;
         Ok(rows)
@@ -960,6 +1012,31 @@ impl JobManager {
             params![device,r.role_key,r.rel,r.size as i64,r.sha],|row|row.get(0))?;
         tx.execute("INSERT INTO cloud_ingest_role VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'reserved',?11)",
             params![r.role_key,r.scope_key,r.evidence,r.source_version,r.tier.code(),r.disposition.code(),r.rel,r.size as i64,r.sha,r.epoch as i64,id])?;
+        // A standalone role identifies itself. Native Live motion is linked
+        // only by the authenticated still role in Record (not filename/size).
+        // A legacy, unproven row is never assigned a guessed identity.
+        let hex_key=|v:&str|v.len()==64&&v.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b));
+        if hex_key(&r.scope_key)&&hex_key(&r.role_key){
+            if let Some(parent)=&r.live_still {
+                if parent!=&r.role_key&&hex_key(parent){
+                    // The exact paired still was settled before motion can
+                    // be reserved. Require its durable receipt and job row.
+                    let prior:Option<i64>=tx.query_row("SELECT c.job_id FROM cloud_ingest_role c JOIN jobs j ON j.id=c.job_id
+                       WHERE c.role_key=?1 AND c.scope_key=?2 AND c.state='done' AND j.source='icloud_native' AND j.transport='icloud_native'
+                       AND j.asset_uuid=c.role_key AND j.state='done' AND j.rel_path=c.rel_path AND j.bytes_done=c.size AND j.verified_sha256=c.sha",
+                       params![parent,r.scope_key],|row|row.get(0)).optional()?;
+                    if let Some(prior)=prior {
+                        // Fresh exact pair evidence may establish the old still
+                        // identity, but never overwrite conflicting identity.
+                        tx.execute("INSERT OR IGNORE INTO queue_media_identity VALUES(?1,?2,?3,?3)",params![prior,r.scope_key,parent])?;
+                        let same:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM queue_media_identity WHERE job_id=?1 AND scope_key=?2 AND role_key=?3 AND logical_key=?3)",params![prior,r.scope_key,parent],|row|row.get(0))?;
+                        if same {tx.execute("INSERT INTO queue_media_identity VALUES(?1,?2,?3,?4)",params![id,r.scope_key,r.role_key,parent])?;}
+                    }
+                }
+            } else {
+                tx.execute("INSERT INTO queue_media_identity VALUES(?1,?2,?3,?3)",params![id,r.scope_key,r.role_key])?;
+            }
+        }
         tx.commit()?;Ok(())
     }
     #[cfg(feature="experimental-cloud-ingestion")]
@@ -1028,6 +1105,12 @@ CREATE INDEX IF NOT EXISTS jobs_folder_runnable_id ON jobs(id)
     WHERE source IN ('folder','apple_usb') AND state IN ('discovered','queued');
 CREATE TABLE IF NOT EXISTS apple_source_observation(job_id INTEGER PRIMARY KEY,modified INTEGER NOT NULL,size INTEGER NOT NULL,sha TEXT NOT NULL,source_uuid TEXT);
 CREATE TABLE IF NOT EXISTS queue_acknowledged(job_id INTEGER PRIMARY KEY);
+-- Presentation-only, native proven cloud logical identity. No authority or
+-- retry policy derives from this table. Old jobs intentionally have no row.
+CREATE TABLE IF NOT EXISTS queue_media_identity(job_id INTEGER PRIMARY KEY,
+    scope_key TEXT NOT NULL CHECK(length(scope_key)=64 AND scope_key NOT GLOB '*[^0-9a-f]*'),
+    role_key TEXT NOT NULL CHECK(length(role_key)=64 AND role_key NOT GLOB '*[^0-9a-f]*'),
+    logical_key TEXT NOT NULL CHECK(length(logical_key)=64 AND logical_key NOT GLOB '*[^0-9a-f]*'));
 CREATE TABLE IF NOT EXISTS queue_reset_intent(id INTEGER PRIMARY KEY CHECK(id=1));
 CREATE TABLE IF NOT EXISTS apple_scan_generation(id INTEGER PRIMARY KEY CHECK(id=1),generation INTEGER NOT NULL CHECK(generation>=0));
 INSERT OR IGNORE INTO apple_scan_generation(id,generation) VALUES(1,0);
@@ -1080,6 +1163,61 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let jobs = JobManager::open(&dir.path().join(".ifoto/jobs.db")).unwrap();
         (dir, jobs)
+    }
+
+    #[cfg(feature="experimental-cloud-ingestion")]
+    #[test]
+    fn proven_cloud_queue_object_counts_survive_reopen_partial_pair_and_legacy(){
+        use crate::cloud_reconciliation::ingestion::{Record,ProofTier,ReceiptDisposition};
+        let (dir,j)=manager();let path=dir.path().join(".ifoto/jobs.db");
+        let scope="a".repeat(64);j.cloud_init(&scope,1).unwrap();
+        let make=|ch:&str,parent:Option<String>|{
+            let key=ch.repeat(64);
+            Record{live_still:parent,scope_key:scope.clone(),role_key:key.clone(),evidence:"e".repeat(64),
+                source_version:"f".repeat(64),uuid:None,rel:format!("imported/icloud/{key}.jpg"),size:4,
+                sha:"d".repeat(64),epoch:1,tier:ProofTier::AuthenticatedTransport,disposition:ReceiptDisposition::PublishedOriginal}
+        };
+        let counts=|s:QueueSummary|(s.total,s.done,s.known_media_objects,s.known_media_done,s.known_media_files);
+        let still=make("1",None);
+        j.cloud_reserve("fixture",&still).unwrap();
+        assert_eq!(counts(j.queue_summary().unwrap()),(1,0,1,0,1));
+        j.cloud_published(&still).unwrap();j.cloud_settle(&still).unwrap();
+        // Only the still has entered this queue so far; no assertion about
+        // all source resources. As soon as motion enters, the same object's
+        // current queue work is incomplete until both roles are done.
+        assert_eq!(counts(j.queue_summary().unwrap()),(1,1,1,1,1));
+        // Simulate old schema: absence of a proof is not guessed on reopen.
+        j.db.execute_batch("DROP TABLE queue_media_identity").unwrap();drop(j);
+        let j=JobManager::open(&path).unwrap();
+        assert_eq!(counts(j.queue_summary().unwrap()),(1,1,0,0,0));
+        let motion=make("2",Some(still.role_key.clone()));
+        j.cloud_reserve("fixture",&motion).unwrap();
+        assert_eq!(counts(j.queue_summary().unwrap()),(2,1,1,0,2));
+        assert!(j.cloud_reserve("fixture",&motion).is_err()); // no duplicate
+        let video=make("3",None);
+        j.cloud_reserve("fixture",&video).unwrap();j.cloud_published(&video).unwrap();j.cloud_settle(&video).unwrap();
+        assert_eq!(counts(j.source_summary(QueueSource::ICloud).unwrap()),(3,2,2,1,3));
+        let usb=j.enqueue_usb("phone","/DCIM/fixture.jpg","imported/fixture.jpg",4).unwrap();
+        assert_eq!(j.enqueue_usb("phone","/DCIM/fixture.jpg","imported/fixture.jpg",4).unwrap(),usb);
+        j.park_folder().unwrap();
+        assert_eq!(counts(j.queue_summary().unwrap()),(4,2,2,1,3));
+        assert_eq!(counts(j.source_summary(QueueSource::Usb).unwrap()),(1,0,0,0,0));
+        assert_eq!(counts(j.source_summary(QueueSource::Wifi).unwrap()),(0,0,0,0,0));
+        drop(j);let j=JobManager::open(&path).unwrap();
+        assert_eq!(counts(j.queue_summary().unwrap()),(4,2,2,1,3));
+        j.cloud_published(&motion).unwrap();j.cloud_settle(&motion).unwrap();
+        assert_eq!(counts(j.source_summary(QueueSource::ICloud).unwrap()),(3,3,2,2,3));
+        // A missing parent receipt cannot establish a motion identity, even
+        // though the technical reservation is retained for recovery.
+        let unknown=make("4",Some("9".repeat(64)));
+        j.cloud_reserve("fixture",&unknown).unwrap();
+        assert_eq!(counts(j.source_summary(QueueSource::ICloud).unwrap()),(4,3,2,2,3));
+        assert_eq!(j.acknowledge_done().unwrap(),3);
+        assert_eq!(counts(j.source_summary(QueueSource::ICloud).unwrap()),(1,0,0,0,0));
+        let wifi=j.claim_independent_wifi("phone2","/DCIM/wifi.jpg","imported/wifi.jpg",5).unwrap().unwrap();
+        j.fail(wifi.id,false,"synthetic disconnect").unwrap();
+        assert_eq!(counts(j.source_summary(QueueSource::Wifi).unwrap()),(1,0,0,0,0));
+        let (_other_dir,other)=manager();assert_eq!(counts(other.queue_summary().unwrap()),(0,0,0,0,0));
     }
 
     #[test]
@@ -1579,6 +1717,49 @@ mod tests {
         assert_eq!(j.queue_summary().unwrap().done,1);
         assert_eq!(j.manual_queue_summary().unwrap().done,0);
     }
+    #[test]
+    fn unified_sources_keep_pagination_counts_and_history_after_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("queue.db");
+        let mut jobs = JobManager::open(&path).unwrap();
+        {
+            let txn = jobs.db.transaction().unwrap();
+            txn.execute_batch("
+                WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<15000)
+                INSERT INTO jobs(source,source_device_id,asset_uuid,resource_kind,rel_path,expected_size,state,transport)
+                SELECT CASE n%3 WHEN 0 THEN 'icloud_native' ELSE 'apple_usb' END,
+                       'fixture-'||(n%4), 'asset-'||n, 'original', 'imported/'||n||'.jpg', 101,
+                       CASE n%4 WHEN 0 THEN 'queued' WHEN 1 THEN 'copying' WHEN 2 THEN 'done' ELSE 'source_unavailable' END,
+                       CASE n%3 WHEN 0 THEN 'icloud_native' WHEN 1 THEN NULL ELSE 'apple_wifi' END FROM ids;
+                UPDATE jobs SET bytes_done=expected_size,verified_sha256=printf('%064d',id) WHERE state='done';
+                INSERT INTO jobs(source,source_device_id,asset_uuid,resource_kind,rel_path,state)
+                    VALUES ('folder','icloud-local:legacy','asset-legacy','original','legacy.jpg','source_unavailable');
+                INSERT INTO jobs(source,source_device_id,asset_uuid,resource_kind,rel_path,state)
+                    VALUES ('folder','folder-fixture','asset-local','original','local.jpg','queued');
+            ").unwrap();
+            txn.commit().unwrap();
+        }
+        assert_eq!(jobs.queue_summary().unwrap().total, 15002);
+        assert_eq!(jobs.source_summary(QueueSource::Usb).unwrap().total, 5000);
+        assert_eq!(jobs.source_summary(QueueSource::Wifi).unwrap().total, 5000);
+        assert_eq!(jobs.source_summary(QueueSource::ICloud).unwrap().total, 5001);
+        assert_eq!(jobs.source_summary(QueueSource::ICloud).unwrap().source_unavailable, 1251);
+        let first = jobs.source_journal_page(QueueSource::Wifi,"all",None,50).unwrap();
+        let second = jobs.source_journal_page(QueueSource::Wifi,"all",Some(first.last().unwrap().id),50).unwrap();
+        assert_eq!((first.len(),second.len()), (50,50));
+        assert!(first.iter().chain(&second).all(|job|job.transport.as_deref()==Some("apple_wifi")));
+        assert!(second[0].id < first.last().unwrap().id);
+        assert_eq!(jobs.acknowledge_manual_done().unwrap(),1250);
+        drop(jobs);
+        let jobs = JobManager::open(&path).unwrap();
+        for (source, archived, live) in [(QueueSource::Usb,1250,3750),(QueueSource::Wifi,0,5000),(QueueSource::ICloud,0,5001)] {
+            let summary = jobs.source_summary(source).unwrap();
+            assert_eq!((summary.archived_done,summary.total),(archived,live));
+        }
+        assert!(jobs.source_journal_page(QueueSource::ICloud,"history",None,51).unwrap().is_empty());
+        assert_eq!(jobs.source_journal_page(QueueSource::Usb,"history",None,51).unwrap().len(),51);
+    }
+
     #[test]
     fn manual_queue_never_shows_or_mutates_cloud_reservation(){
         let t=tempfile::tempdir().unwrap();let j=JobManager::open(&t.path().join("queue.db")).unwrap();

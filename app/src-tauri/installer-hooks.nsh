@@ -1,6 +1,6 @@
 ;; Never force-close either installed executable during an in-place upgrade.
 ;; Tauri subsequently migrates the registered old main binary and shortcuts.
-!macro IFOTO_REQUIRE_CLOSED EXE
+!macro IPIXLY_REQUIRE_CLOSED EXE
   ${If} ${FileExists} "$INSTDIR\${EXE}"
     !insertmacro RestartManager_StartSession $RestartManagerSession
     ${If} $RestartManagerSession == ""
@@ -14,7 +14,7 @@
     !insertmacro RestartManager_EndSession $RestartManagerSession
     Pop $0
     ${If} $0 <> 0
-      !insertmacro IPIXLY_REFUSE "Закройте iPixly и старый iFoto перед установкой, затем повторите."
+      !insertmacro IPIXLY_REFUSE "Закройте все открытые версии iPixly перед установкой, затем повторите."
     ${EndIf}
   ${EndIf}
 !macroend
@@ -28,7 +28,7 @@
   ${AndIf} $0 != "ipixly.exe"
     !insertmacro IPIXLY_REFUSE "Неизвестное имя прежнего приложения. Файлы не изменены."
   ${EndIf}
-  !insertmacro IFOTO_REQUIRE_CLOSED "ifoto-app.exe"
-  !insertmacro IFOTO_REQUIRE_CLOSED "iphoto.exe"
-  !insertmacro IFOTO_REQUIRE_CLOSED "ipixly.exe"
+  !insertmacro IPIXLY_REQUIRE_CLOSED "ifoto-app.exe"
+  !insertmacro IPIXLY_REQUIRE_CLOSED "iphoto.exe"
+  !insertmacro IPIXLY_REQUIRE_CLOSED "ipixly.exe"
 !macroend

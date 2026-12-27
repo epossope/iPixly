@@ -7,9 +7,9 @@
 
 Бесплатная медиатека для Windows. Переносите фотографии, видео и Live Photo с iPhone на компьютер и храните оригиналы у себя, без облака.
 
-[![Скачать для Windows x64](docs/download-windows.svg)](https://github.com/epossope/iPixly/releases/download/v0.3.6/iPixly_0.3.6_x64-setup.exe)
+[![Скачать для Windows x64](docs/download-windows.svg)](https://github.com/epossope/iPixly/releases/download/v0.3.7/iPixly_0.3.7_x64-setup.exe)
 
-**Версия 0.3.6 · Windows 10/11, 64 бит · предварительный релиз**
+**Версия 0.3.7 · Windows 10/11, 64 бит · предварительный релиз**
 
 <p align="center">
   <img src="docs/screenshots/library-demo.png" alt="Медиатека iPixly с демонстрационными изображениями" width="900">
@@ -17,7 +17,7 @@
 
 *Интерфейс с синтетической демонстрационной медиатекой (без личных снимков).*
 
-> Версия 0.3.6 — предварительная. Нативный Wi-Fi и повторный импорт проверены на одном iPhone; совместимость с другими iPhone и iPad ещё проверяется. Предыдущий установщик 0.3.4 доступен в Releases.
+> Версия 0.3.7 — предварительная. Синхронизация USB/Wi-Fi и iCloud зависит от устройства, сетевых условий и Apple. Длительная одновременная работа двух устройств и установка на чистую Windows ещё требуют отдельной проверки. Предыдущая версия 0.3.6 доступна в Releases.
 
 ### Экспериментальные функции
 
@@ -48,6 +48,6 @@
 
 ### Разработчикам
 
-Для сборки нужны Windows x64, Rust/MSVC, Node.js, pnpm и WebView2. Установите зависимости командами pnpm --dir app install --frozen-lockfile и cargo fetch --locked; затем соберите интерфейс (pnpm --dir app build) и приложение (cargo build --locked -p ifoto-app --release). Для полного предварительного установщика используется отдельный профиль `tauri.public.full.conf.json` и проверка ресурсов `scripts/verify-public-full-package.mjs`; прежний decoder-free профиль и скрипт остаются отдельными. Смотрите [сборку компонентов iCloud](docs/ICLOUD_V4_PUBLIC_PREVIEW_READINESS.md) и [пересборку HEIF](docs/PUBLIC_HEIF_REDISTRIBUTION.md).
+Для сборки нужны Windows x64, Rust/MSVC, Node.js, pnpm и WebView2. Установите зависимости командами pnpm --dir app install --frozen-lockfile и cargo fetch --locked; затем соберите интерфейс (pnpm --dir app build) и приложение (cargo build --locked -p ipixly-app --release). Для полного предварительного установщика используется отдельный профиль `tauri.public.full.conf.json` и проверка ресурсов `scripts/verify-public-full-package.mjs`; прежний decoder-free профиль и скрипт остаются отдельными. Смотрите [сборку компонентов iCloud](docs/ICLOUD_V4_PUBLIC_PREVIEW_READINESS.md) и [пересборку HEIF](docs/PUBLIC_HEIF_REDISTRIBUTION.md).
 
-[Все версии](https://github.com/epossope/iPixly/releases) · [Что нового в 0.3.6](docs/RELEASE_NOTES_0.3.6.md) · [Декодер](docs/NATIVE_DECODER.md) · [Лицензия MIT](LICENSE) · [Лицензии зависимостей](THIRD_PARTY_NOTICES.md)
+[Все версии](https://github.com/epossope/iPixly/releases) · [Что нового в 0.3.7](docs/RELEASE_NOTES_0.3.7.md) · [Декодер](docs/NATIVE_DECODER.md) · [Лицензия MIT](LICENSE) · [Лицензии зависимостей](THIRD_PARTY_NOTICES.md)

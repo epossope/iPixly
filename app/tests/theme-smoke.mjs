@@ -32,6 +32,7 @@ try{
  const ev=async expression=>(await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true})).result.value;
  const wait=async(expr,max=100)=>{for(let i=0;i<max;i++){if(await ev(expr))return;await sleep(100)}{console.log('TIMEOUT_DIAGNOSTIC',JSON.stringify(await ev('window.__mock')),errors);throw Error('timeout '+expr)}};
  await call('Runtime.enable');await call('Page.enable');
+ await call('Page.addScriptToEvaluateOnNewDocument',{source:"if(!sessionStorage.getItem('brand-test-seeded')){localStorage.setItem('ifoto-theme-preference','dark');sessionStorage.setItem('brand-test-seeded','1')}"});
  await call('Page.navigate',{url:'http://127.0.0.1:'+server.address().port+'/'});
  await wait("document.querySelector('.archive-gallery')");
  async function screenshot(name){const p=path.join(profile,name+'.png');fs.writeFileSync(p,Buffer.from((await call('Page.captureScreenshot',{format:'png'})).data,'base64'));return p}
@@ -39,6 +40,8 @@ try{
  const theme=()=>ev('document.documentElement.dataset.theme');
  await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'dark'}]});
  await wait("document.documentElement.dataset.theme==='dark'");
+ assert.equal(await ev("localStorage.getItem('ipixly-theme-preference')"),'dark');
+ assert.equal(await ev("localStorage.getItem('ifoto-theme-preference')"),null);
  await ev("document.querySelector('[aria-label=Настройки]').click()");
  await wait("document.querySelector('.storage-settings')");
  assert(await ev("document.querySelector('.sidebar-theme').nextElementSibling.matches('.sidebar-bottom')&&!document.querySelector('.appearance-card')&&document.querySelectorAll('.settings-grid .storage-card').length===4"));
@@ -47,7 +50,7 @@ try{
    await ev("document.querySelector('.sidebar-theme').click()");
    await wait("document.documentElement.dataset.theme==="+JSON.stringify(mode));
    assert.equal(await theme(),mode);
-   assert.equal(await ev("localStorage.getItem('ifoto-theme-preference')"),mode);
+   assert.equal(await ev("localStorage.getItem('ipixly-theme-preference')"),mode);
    assert(await ev("getComputedStyle(document.querySelector('.wordmark-"+mode+"')).display==='block'&&document.querySelector('.wordmark-"+mode+"').naturalWidth>0"));
    assert.equal(await color('.storage-card'),'rgba(0, 0, 0, 0)');
    const expected=mode==='light'?'rgb(255, 255, 255)':'rgb(28, 28, 30)';

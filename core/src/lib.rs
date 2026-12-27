@@ -48,3 +48,5 @@ pub mod cloud_journal;
 
 #[cfg(all(test,feature="experimental-cloud-rendition-ledger"))]
 mod cloud_rendition_ledger_fixture;
+
+pub mod service_paths;

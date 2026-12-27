@@ -47,7 +47,7 @@ fallback, real account, installation, or personal media use.
   replace real provider or mint arbitrary wire authority.
 
 Combined offline Windows release tests:
-cargo test -p ifoto-core --release --offline --locked --jobs 1
+cargo test -p ipixly-core --release --offline --locked --jobs 1
  --features experimental-cloud-v4-archive cloud_ -- --test-threads=1
 73 passed, 0 failed, 8 existing explicit real-runtime/synthetic fixture
 tests ignored. Four new tests include direct frozen factory trait callbacks,

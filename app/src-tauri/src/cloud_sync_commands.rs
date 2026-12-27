@@ -2,7 +2,7 @@
 //! actions carry an opaque current native scope; selected archive and writer
 //! lease are re-resolved from actual AppState, never from a UI path.
 use crate::{cloud_sync_runtime::{CloudSyncRuntime,Scope,Target,Status,Phase,Session,StartKind,Permit,ScanKind},commands,state::AppState};
-use ifoto_core::{
+use ipixly_core::{
     apple_archive_bindings::{ArchiveGuard,Registry,CloudOwnershipStatus},
     catalog::Catalog,jobs::JobManager,
     cloud_reconciliation::ingestion::{IngestError,source_binding::{BatchAuthority,NativeWriterLender,TrustedCloudRoster}},
@@ -104,14 +104,14 @@ impl NativeWriterLender for AppLender<'_>{
         crate::cleanup_delete::known_removed_content(&self.selected.root,size,sha).map_err(|_|IngestError::Unresolved)
     }
     fn with_writer(&self,cancelled:&mut dyn FnMut()->bool,
-        action:&mut dyn for<'loan> FnMut(&ifoto_core::metadata::BorrowedArchiveLease<'loan>)->Result<(),IngestError>)->Result<(),IngestError>{
+        action:&mut dyn for<'loan> FnMut(&ipixly_core::metadata::BorrowedArchiveLease<'loan>)->Result<(),IngestError>)->Result<(),IngestError>{
         // This timeout is for waiting for a shared writer gate, not for HTTP;
         // the factory independently enforces the full operation deadline.
         let deadline=Instant::now()+Duration::from_secs(30);
         loop{
             if cancelled()||!self.selected.current(self.app){return Err(IngestError::Cancelled)}
             if let Some(result)=self.selected.worker.with_held_archive_lease(|gate,file|{
-                let loan=ifoto_core::metadata::BorrowedArchiveLease::from_importer_guard(&self.selected.guard,&self.selected.install,gate,file)
+                let loan=ipixly_core::metadata::BorrowedArchiveLease::from_importer_guard(&self.selected.guard,&self.selected.install,gate,file)
                     .map_err(|_|IngestError::Authority)?;
                 action(&loan)
             }){return result}
@@ -204,7 +204,7 @@ fn operation_id()->Result<[u8;32],cloud_worker_factory::Error>{
     if unsafe{BCryptGenRandom(None,&mut op,BCRYPT_USE_SYSTEM_PREFERRED_RNG)}.0!=0||op==[0;32]{return Err(cloud_worker_factory::Error::Native)}
     Ok(op)
 }
-fn prepare_key(registry:&Registry,store:&InstallationKeyStore,interactive:bool)->Result<ifoto_core::cloud_session_envelope::identity::InstallationKey,cloud_worker_factory::Error>{
+fn prepare_key(registry:&Registry,store:&InstallationKeyStore,interactive:bool)->Result<ipixly_core::cloud_session_envelope::identity::InstallationKey,cloud_worker_factory::Error>{
     use cloud_worker_factory::Error;
     match store.load(){
         Ok(key)=>Ok(key),
@@ -396,7 +396,7 @@ fn run_owned(app:AppHandle,window:Option<WebviewWindow>,selected:Arc<Selected>,p
         state.progress(&permit,p);
     }))).unwrap_or(Err(cloud_worker_factory::Error::Native));
     if pulse.get()||last.get().is_some_and(|p|p.skipped_saved>0||(selected.linked.is_some()&&p.resumed_from==0&&p.library_count.is_some()&&p.scanned_assets>0)){let _=app.emit("cloud:transfer",Transfer{archive,active:false});}
-    if let Ok(store)=InstallationKeyStore::open_install_data(&selected.install){let _=store.append_cloud_journal(ifoto_core::cloud_journal::Entry::terminal(unix_now(),&result,last.get()));}
+    if let Ok(store)=InstallationKeyStore::open_install_data(&selected.install){let _=store.append_cloud_journal(ipixly_core::cloud_journal::Entry::terminal(unix_now(),&result,last.get()));}
     let cancelled=!authorized();
     let fresh=Selected::resolve(&app).ok().filter(|s|s.scope==selected.scope&&s.current(&app));
     let mut session=fresh.as_ref().map(saved_session).unwrap_or(Session::None);

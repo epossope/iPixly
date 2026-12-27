@@ -204,7 +204,7 @@ mod tests{
     }
     #[test]
     fn archive_reindex_links_verified_independent_resources_without_moving(){
-        use ifoto_core::catalog::{Catalog,ResourceKind};use sha2::{Digest,Sha256};
+        use ipixly_core::catalog::{Catalog,ResourceKind};use sha2::{Digest,Sha256};
         let d=tempfile::tempdir().unwrap();let root=d.path().canonicalize().unwrap();
         std::fs::create_dir(root.join("imported")).unwrap();
         let a="imported/first.jpg";let b="imported/other.mov";let still=jpeg(ID);let motion=mov(ID);
@@ -233,7 +233,7 @@ mod tests{
     fn real_motion_metadata_and_compatibility_copy(){
         let d=tempfile::tempdir().unwrap();let p=d.path().join("a.jpg");let m=d.path().join("a.mov");
         std::fs::write(&p,jpeg(ID)).unwrap();
-        let ff=std::path::PathBuf::from(std::env::var_os("IFOTO_FFMPEG_EXE").expect("set IFOTO_FFMPEG_EXE to an installed FFmpeg binary"));
+        let ff=std::path::PathBuf::from(std::env::var_os("IPIXLY_FFMPEG_EXE").or_else(||std::env::var_os("IFOTO_FFMPEG_EXE")).expect("set IPIXLY_FFMPEG_EXE to an installed FFmpeg binary"));
         let mut cmd=std::process::Command::new(ff);
         #[cfg(windows)]{use std::os::windows::process::CommandExt;cmd.creation_flags(0x08000000);}
         let status=cmd.args(["-hide_banner","-loglevel","error","-y","-f","lavfi","-i","testsrc2=size=320x240:rate=24","-t","1","-c:v","libx264","-pix_fmt","yuv420p","-movflags","use_metadata_tags","-metadata",&format!("com.apple.quicktime.content.identifier={ID}")]).arg(&m).status().unwrap();

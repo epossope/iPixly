@@ -70,11 +70,11 @@ try{
  assert(!(await text()).includes('Новых:'),'Legacy ACK cannot claim new physical files');
  const coverage={library_count:5665,from_rank:0,to_rank:64,covered_objects:64,already_saved:30,deferred_unsupported:1,deferred_scope:3,deferred_unavailable:4,unavailable_objects:1,gap_reason_counts:[0,0,1,0,0]};
  await set({status:{...base,phase:'syncing',active:true,progress:{...progress,failed:0,failure:null},transfer_summary:{published_since_connect:69,coverage}}});
- await wait("document.querySelector('.resource-counts')?.innerText.includes('Новых оригиналов: 69')");
+ await wait("document.querySelector('.resource-counts')?.innerText.includes('Новых оригиналов (файлы): 69')");
  assert((await text()).includes('Требуют сверки архива: 3')&&(await text()).includes('Объекты без доступного оригинала: 1'));
  assert((await text()).includes('неподдерживаемый формат: 1'));
  await set({status:{...base,phase:'checking',active:true,progress_current:false,progress:{...progress,failed:0,failure:null},transfer_summary:{published_since_connect:69,coverage}}});
- await wait("document.querySelector('.resource-counts')?.innerText.includes('Новых оригиналов: 69')");
+ await wait("document.querySelector('.resource-counts')?.innerText.includes('Новых оригиналов (файлы): 69')");
  assert(!(await text()).includes('В текущей части осталось'));
  await set({status:{...base,phase:'syncing',active:true,progress:{...progress,failed:0,failure:null}}});
  const nativeProgress={...progress,failed:0,failure:null,published_originals:4,content_aliases:10,recovered_receipts:8};

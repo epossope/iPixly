@@ -1,5 +1,5 @@
 [package]
-name = "ifoto-core"
+name = "ipixly-core"
 version = "0.1.0"
 description = "Store, Catalog and JobManager for the iFoto iPhone media archive (see docs/ARCHITECTURE.md)"
 edition.workspace = true
@@ -21,6 +21,7 @@ experimental-apple-preview-only = []
 experimental-cloud-reconciliation = []
 experimental-cloud-rendition-ledger = []
 experimental-cloud-rendition-persistence = ["experimental-cloud-ingestion"]
+experimental-cloud-rendition-gallery = ["experimental-cloud-rendition-persistence"]
 experimental-cloud-ingestion = ["experimental-cloud-reconciliation"]
 
 experimental-cloud-session-envelope = []

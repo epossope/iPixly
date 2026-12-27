@@ -422,7 +422,7 @@ impl SoftwareDecoder {
         check(unsafe {
             (self.api.add_stream)(
                 ctx,
-                c"ifotolocal".as_ptr(),
+                c"ipixlylocal".as_ptr(),
                 (&mut *f.source as *mut LimitedSource).cast(),
                 limited_open,
             )

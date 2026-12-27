@@ -925,6 +925,17 @@ impl Registry {
         let state=Self::cloud_check_owner(&self.db,archive,owner,phone)?.ok_or("cloud_owner_not_enrolled")?;
         if !state.active{return Err("cloud_owner_disconnected")}Ok(state.epoch)
     }
+    #[cfg(feature="experimental-cloud-rendition-gallery")]
+    pub(crate) fn cloud_rendition_read_owner(&self,archive:&ArchiveGuard)->Result<(String,u64)>{
+        let state=self.cloud_owner_state(archive)?.ok_or("cloud_owner_not_enrolled")?;
+        if !state.active{return Err("cloud_owner_disconnected")}
+        let owner:String=self.db.query_row("SELECT owner_key FROM cloud_archive_ownership WHERE archive_id=?1 AND epoch=?2 AND active=1",params![archive.identity.as_slice(),state.epoch as i64],|r|r.get(0)).map_err(|_|"cloud_owner_stale")?;
+        let phone=self.cloud_phone_binding(archive)?;
+        let exact=Self::cloud_check_owner(&self.db,archive,&owner,phone.as_ref().map(|r|&r.device))?.ok_or("cloud_owner_stale")?;
+        if !exact.active||exact.epoch!=state.epoch{return Err("cloud_owner_stale")}
+        // Paused synchronization does not revoke local read access.
+        Ok((owner,state.epoch))
+    }
     #[cfg(feature="experimental-cloud-ingestion")]
     pub(crate) fn cloud_writer_owner(&self,archive:&ArchiveGuard,owner:&str,phone:Option<&Enrollment>)->Result<u64>{
         archive.current()?;archive.validate_destination()?;

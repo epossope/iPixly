@@ -1105,3 +1105,6 @@ mod tests {
 #[cfg(all(windows,feature="experimental-cloud-rendition-persistence"))]
 #[path="cloud_rendition_persist.rs"]
 pub(crate) mod cloud_rendition_persist;
+
+#[cfg(all(windows,feature="experimental-cloud-rendition-gallery"))]
+pub use cloud_rendition_persist::{RenditionTile,RenditionPage};

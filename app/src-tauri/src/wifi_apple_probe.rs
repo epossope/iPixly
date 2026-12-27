@@ -251,7 +251,7 @@ async fn roster(expected: &DaemonIdentity) -> Result<Vec<Row>> {
         expected,
         dict(&[
             ("MessageType", strval("ListDevices")),
-            ("ClientVersionString", strval("ifoto-wifi-probe")),
+            ("ClientVersionString", strval("ipixly-wifi-probe")),
             ("kLibUSBMuxVersion", numval(3)),
         ]),
     )
@@ -687,7 +687,7 @@ pub(crate) async fn probe(
         let d = plist_exchange(
             &mut lockdown,
             dict(&[
-                ("Label", strval("ifoto-wifi-probe")),
+                ("Label", strval("ipixly-wifi-probe")),
                 ("Request", strval("StartSession")),
                 ("HostID", strval(&creds.host_id)),
                 ("SystemBUID", strval(&creds.buid)),

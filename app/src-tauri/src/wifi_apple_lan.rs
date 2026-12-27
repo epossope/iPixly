@@ -865,6 +865,24 @@ fn daemon_peer(rows:&[super::Row],udid:&str,lan:TrustedLan)->Result<Option<Ipv4A
 }
 async fn discover(enrollment:&Enrollment,cancel:&Cancel)->Result<Ipv4Addr>{
     let dns=discover_exact_service(enrollment,cancel).await;
+    let initial=resolve_discovery(enrollment,cancel,dns).await;
+    // One fresh exact PTR window only after both mechanisms observed absence.
+    // Never retry conflicts or trust errors, never use yesterday's IP.
+    retry_absent_discovery(initial,||async {
+        let dns=ptr_peer(enrollment.lan,&enrollment.service,cancel).await?
+            .ok_or("Apple Bonjour service absent");
+        resolve_discovery(enrollment,cancel,dns).await
+    }).await
+}
+async fn retry_absent_discovery<F:FnOnce()->Fut,Fut:std::future::Future<Output=Result<Ipv4Addr>>>(
+    initial:Result<Ipv4Addr>, retry:F
+)->Result<Ipv4Addr>{
+    match initial {
+        Err("Apple Bonjour service absent"|"Apple Bonjour endpoint absent")=>retry().await,
+        _=>initial,
+    }
+}
+async fn resolve_discovery(enrollment:&Enrollment,cancel:&Cancel,dns:Result<Ipv4Addr>)->Result<Ipv4Addr>{
     // A changed Bonjour name can make the old service absent. Ask only
     // the signed Apple daemon, scoped to the enrolled device and LAN.
     match dns{
@@ -1382,9 +1400,9 @@ const DUAL_MIN:u64=2*1024*1024;
 const DUAL_MAX:u64=64*1024*1024;
 pub(crate) fn dual_space_budget(a:u64,b:u64,free:u64)->bool{
     if !(DUAL_MIN..=DUAL_MAX).contains(&a)||!(DUAL_MIN..=DUAL_MAX).contains(&b)||a.max(b)>a.min(b).saturating_mul(4){return false}
-    a.checked_add(b).and_then(|n|n.checked_mul(2)).and_then(|n|n.checked_add(ifoto_core::store::KEEP_FREE)).is_some_and(|need|free>=need)
+    a.checked_add(b).and_then(|n|n.checked_mul(2)).and_then(|n|n.checked_add(ipixly_core::store::KEEP_FREE)).is_some_and(|need|free>=need)
 }
-async fn read_full_stage(afc:&mut impl crate::usb::MediaSource,f:&crate::usb::UsbFile,store:&ifoto_core::store::Store)->std::result::Result<VerifiedStage,String>{
+async fn read_full_stage(afc:&mut impl crate::usb::MediaSource,f:&crate::usb::UsbFile,store:&ipixly_core::store::Store)->std::result::Result<VerifiedStage,String>{
     let t=Instant::now();
     let (stage,sha)=crate::usb::download_connected(afc,f,store).await?;
     Ok(VerifiedStage{stage,sha,copy_ms:t.elapsed().as_millis().min(u64::MAX as u128) as u64,received:std::time::Instant::now()})
@@ -1393,7 +1411,7 @@ async fn read_full_stage(afc:&mut impl crate::usb::MediaSource,f:&crate::usb::Us
 /// caller's primary lease exists. A stalled/failed secondary is discarded.
 async fn read_dual_stages(
     a:&mut impl crate::usb::MediaSource,b:&mut impl crate::usb::MediaSource,
-    first:&crate::usb::UsbFile,second:&crate::usb::UsbFile,store:&ifoto_core::store::Store,secondary_meter:Option<&TransferMeter>,
+    first:&crate::usb::UsbFile,second:&crate::usb::UsbFile,store:&ipixly_core::store::Store,secondary_meter:Option<&TransferMeter>,
 )->std::result::Result<(VerifiedStage,Option<VerifiedStage>),String>{
     join_ahead(
         async{timeout(Duration::from_secs(4*3600),read_full_stage(a,first,store)).await.map_err(|_|"Apple download timed out".to_owned())?},
@@ -1473,8 +1491,8 @@ impl LanConnection {
     /// An interrupted step is an error; never represent it as zero availability.
     #[cfg(feature="experimental-apple-preview-only")]
     pub(crate) async fn preview_cache_sample(
-        &mut self, plan:&ifoto_core::apple_metadata::apple_preview_only::AvailabilityPlan,
-        gate:&(impl ifoto_core::apple_metadata::apple_preview_only::CoverageGate+Sync),
+        &mut self, plan:&ipixly_core::apple_metadata::apple_preview_only::AvailabilityPlan,
+        gate:&(impl ipixly_core::apple_metadata::apple_preview_only::CoverageGate+Sync),
     )->Result<PreviewAvailability>{
         let paths=plan.paths(gate).ok_or("Preview scope unavailable")?;
         let mut afc=self.afc.take().ok_or("Apple AFC unavailable")?;
@@ -1501,8 +1519,8 @@ impl LanConnection {
     /// No read/open, no import, no content comparison and no original proof.
     #[cfg(feature="experimental-apple-preview-only")]
     pub(crate) async fn preview_cache_available(
-        &mut self, plan:&ifoto_core::apple_metadata::apple_preview_only::PreviewPlan,
-        gate:&(impl ifoto_core::apple_metadata::apple_preview_only::Gate+Sync),
+        &mut self, plan:&ipixly_core::apple_metadata::apple_preview_only::PreviewPlan,
+        gate:&(impl ipixly_core::apple_metadata::apple_preview_only::Gate+Sync),
     )->Result<bool>{
         let path=plan.availability_path(gate).ok_or("Preview scope unavailable")?;
         let mut afc=self.afc.take().ok_or("Apple AFC unavailable")?;
@@ -1530,7 +1548,7 @@ impl LanConnection {
     pub(crate) async fn gallery_page(
         &mut self,
         cursor: Option<crate::usb::UsbCursor>,
-        index: Option<&ifoto_core::apple_metadata::PhotoIndex>,
+        index: Option<&ipixly_core::apple_metadata::PhotoIndex>,
         raw: bool,
     ) -> std::result::Result<crate::usb::UsbGallery, String> {
         let mut afc = self.afc.take().ok_or("Apple AFC unavailable")?;
@@ -1542,7 +1560,7 @@ impl LanConnection {
             r.and(Err("Apple connection interrupted".into()))
         }
     }
-    pub(crate) async fn priority_primary(&mut self,index:&ifoto_core::apple_metadata::PhotoIndex,primary:&str)->std::result::Result<Vec<crate::usb::UsbFile>,String>{
+    pub(crate) async fn priority_primary(&mut self,index:&ipixly_core::apple_metadata::PhotoIndex,primary:&str)->std::result::Result<Vec<crate::usb::UsbFile>,String>{
         let mut afc=self.afc.take().ok_or("Apple AFC unavailable")?;
         let r=tokio::select!{biased;_=self.heartbeat.failed()=>Err("Apple heartbeat stopped".into()),_=self.cancel.clone().wait()=>Err("Apple operation cancelled".into()),
             r=timeout(Duration::from_secs(50),crate::usb::priority_primary_connected(&mut afc,index,primary))=>r.map_err(|_|"Apple priority listing timed out".to_owned()).and_then(|x|x)};
@@ -1551,7 +1569,7 @@ impl LanConnection {
     pub(crate) async fn download_file(
         &mut self,
         expected: &crate::usb::UsbFile,
-        store: &ifoto_core::store::Store,
+        store: &ipixly_core::store::Store,
         meter:Arc<TransferMeter>,
     ) -> std::result::Result<(tempfile::NamedTempFile, String), String> {
         let mut afc = self.afc.take().ok_or("Apple AFC unavailable")?;
@@ -1592,8 +1610,8 @@ impl LanConnection {
     /// The second stream reads one bounded gallery/hint result in memory.
     /// It must never cause a verified primary to fail solely by its own error.
     pub(crate) async fn download_with_ahead(
-        &mut self,expected:&crate::usb::UsbFile,store:&ifoto_core::store::Store,
-        request:Option<ScanAhead>,index:&ifoto_core::apple_metadata::PhotoIndex,meter:Arc<TransferMeter>,
+        &mut self,expected:&crate::usb::UsbFile,store:&ipixly_core::store::Store,
+        request:Option<ScanAhead>,index:&ipixly_core::apple_metadata::PhotoIndex,meter:Arc<TransferMeter>,
     )->std::result::Result<DownloadWithAhead,String>{
         let request=if cfg!(feature="experimental-afc-prefetch"){request}else{None};
         if request.is_none()||!self.ensure_ahead_stream().await{
@@ -1637,7 +1655,7 @@ impl LanConnection {
     /// Optional second full-file stage, not a second queue lease. Call only
     /// with two exact authorized current candidates; no publication here.
     pub(crate) async fn download_dual_originals(
-        &mut self,first:&crate::usb::UsbFile,second:&crate::usb::UsbFile,store:&ifoto_core::store::Store,primary_meter:Arc<TransferMeter>,secondary_meter:Arc<TransferMeter>,
+        &mut self,first:&crate::usb::UsbFile,second:&crate::usb::UsbFile,store:&ipixly_core::store::Store,primary_meter:Arc<TransferMeter>,secondary_meter:Arc<TransferMeter>,
     )->std::result::Result<(VerifiedStage,Option<VerifiedStage>),String>{
         let safe=cfg!(feature="experimental-afc-dual-originals")&&first.path!=second.path&&
             fs4::available_space(store.root()).ok().is_some_and(|free|dual_space_budget(first.size,second.size,free));
@@ -1690,12 +1708,12 @@ impl LanConnection {
             Err(r.err().unwrap_or("Apple connection interrupted").to_owned())
         }
     }
-    pub(crate) async fn read_photo_index(&mut self)->std::result::Result<ifoto_core::apple_metadata::PhotoIndex,String>{
+    pub(crate) async fn read_photo_index(&mut self)->std::result::Result<ipixly_core::apple_metadata::PhotoIndex,String>{
         self.read_photo_index_with_fingerprint().await.map(|v|v.0)
     }
     pub(crate) async fn read_photo_index_with_fingerprint(
         &mut self,
-    ) -> std::result::Result<(ifoto_core::apple_metadata::PhotoIndex,[u8;32],CatalogRevision), String> {
+    ) -> std::result::Result<(ipixly_core::apple_metadata::PhotoIndex,[u8;32],CatalogRevision), String> {
         self.ahead_afc.take();
         if !self.lockdown_usable{return Err("Apple lockdown unavailable".into())}
         // Independent fresh AFC, same pinned endpoint/heartbeat. Drop main
@@ -1726,8 +1744,8 @@ impl LanConnection {
     }
     #[cfg(feature="experimental-cloud-phone-roster")]
     async fn read_cloud_roster_with_fingerprint(
-        &mut self,ctx:ifoto_core::apple_metadata::CloudCommitmentContext,
-    ) -> std::result::Result<(ifoto_core::apple_metadata::PhotoIndex,ifoto_core::apple_metadata::CloudIdentityRoster,[u8;32]), String> {
+        &mut self,ctx:ipixly_core::apple_metadata::CloudCommitmentContext,
+    ) -> std::result::Result<(ipixly_core::apple_metadata::PhotoIndex,ipixly_core::apple_metadata::CloudIdentityRoster,[u8;32]), String> {
         self.ahead_afc.take();
         if !self.lockdown_usable{return Err("Apple lockdown unavailable".into())}
         // Independent fresh AFC, same pinned endpoint/heartbeat. Drop main
@@ -1832,21 +1850,21 @@ pub(crate) async fn connect(enrollment: &Enrollment, cancel: &Cancel) -> Result<
 /// no raw source IDs or paths. Use only in the native source-binding adapter.
 #[cfg(feature="experimental-cloud-phone-roster")]
 pub(crate) struct BoundCloudRoster{
-    roster:ifoto_core::apple_metadata::CloudIdentityRoster,revision:[u8;32],scope:[u8;32],epoch:u64,
+    roster:ipixly_core::apple_metadata::CloudIdentityRoster,revision:[u8;32],scope:[u8;32],epoch:u64,
 }
 #[cfg(feature="experimental-cloud-phone-roster")]
 impl BoundCloudRoster{
-    pub(crate) fn into_parts(self)->(ifoto_core::apple_metadata::CloudIdentityRoster,[u8;32],[u8;32],u64){(self.roster,self.revision,self.scope,self.epoch)}
+    pub(crate) fn into_parts(self)->(ipixly_core::apple_metadata::CloudIdentityRoster,[u8;32],[u8;32],u64){(self.roster,self.revision,self.scope,self.epoch)}
 }
 /// Explicit native call only. Holds the verified physical archive guard across
 /// fresh AFC acquisition; same device, pinned certificate, service, and exact
 /// registry scope/epoch checked both before and after. No cached roster.
 #[cfg(feature="experimental-cloud-phone-roster")]
 pub(crate) async fn acquire_bound_cloud_roster(
-    enrollment:&Enrollment,device:&ifoto_core::apple_archive_bindings::Enrollment,
-    registry:&ifoto_core::apple_archive_bindings::Registry,archive:&ifoto_core::apple_archive_bindings::ArchiveGuard,
-    catalog:&ifoto_core::catalog::Catalog,jobs:&ifoto_core::jobs::JobManager,
-    ctx:ifoto_core::apple_metadata::CloudCommitmentContext,cancel:&Cancel,
+    enrollment:&Enrollment,device:&ipixly_core::apple_archive_bindings::Enrollment,
+    registry:&ipixly_core::apple_archive_bindings::Registry,archive:&ipixly_core::apple_archive_bindings::ArchiveGuard,
+    catalog:&ipixly_core::catalog::Catalog,jobs:&ipixly_core::jobs::JobManager,
+    ctx:ipixly_core::apple_metadata::CloudCommitmentContext,cancel:&Cancel,
 )->Result<BoundCloudRoster>{
     if enrollment.udid!=device.device_id()||enrollment.pin!=device.certificate_pin()||
         dns_name(device.bonjour_service()).as_ref()!=Some(&enrollment.service){return Err("Apple cloud binding changed")}
@@ -1905,7 +1923,7 @@ mod dual_stage_tests{
     use super::*;
     use std::io::Write;
     use crate::usb::{MediaSource,UsbFile,Meta};
-    use ifoto_core::{catalog::Catalog,jobs::JobManager,store::Store};
+    use ipixly_core::{catalog::Catalog,jobs::JobManager,store::Store};
     struct SyntheticSource{
         path:String,data:Vec<u8>,barrier:Arc<tokio::sync::Barrier>,fail:bool,stall:bool
     }
@@ -1939,7 +1957,7 @@ mod dual_stage_tests{
         (SyntheticSource{path:a.path.clone(),data:vec![17;DUAL_MIN as usize],barrier:barrier.clone(),fail:false,stall:false},
         SyntheticSource{path:b.path.clone(),data:vec![if same{17}else{29};DUAL_MIN as usize],barrier,fail:false,stall:false})
     }
-    fn settle(catalog:&Catalog,store:&Store,jobs:&JobManager,job:&ifoto_core::jobs::Job,f:&UsbFile,verified:VerifiedStage)->bool{
+    fn settle(catalog:&Catalog,store:&Store,jobs:&JobManager,job:&ipixly_core::jobs::Job,f:&UsbFile,verified:VerifiedStage)->bool{
         match crate::importer::publish_apple_stage(job,catalog,store,f,verified.stage,&verified.sha,None){
             crate::importer::Outcome::Done{size,sha,duplicate}=>{
                 jobs.done_apple(job.id,"apple_wifi",size,&sha,f.modified,None).unwrap();duplicate
@@ -1989,7 +2007,7 @@ mod dual_stage_tests{
     }
     #[test]
     fn dual_budget_bounds_and_checked_sum(){
-        let reserve=ifoto_core::store::KEEP_FREE+4*DUAL_MIN;
+        let reserve=ipixly_core::store::KEEP_FREE+4*DUAL_MIN;
         assert!(dual_space_budget(DUAL_MIN,DUAL_MIN,reserve));
         assert!(!dual_space_budget(DUAL_MIN,DUAL_MIN,reserve-1));
         assert!(!dual_space_budget(u64::MAX,DUAL_MIN,u64::MAX));
@@ -2361,6 +2379,22 @@ mod tests {
         drop(l);
         assert!(DeviceLease::take("SYNTHETIC-DEVICE").is_ok());
         drop(other);
+    }
+    #[tokio::test]
+    async fn retry_discovery_only_after_absence_and_never_crosses_device_hint(){
+        let a=Ipv4Addr::new(192,168,1,10);
+        let b=Ipv4Addr::new(192,168,1,11);
+        let retry_calls=std::cell::Cell::new(0);
+        let retry=||{retry_calls.set(retry_calls.get()+1);std::future::ready(Ok(b))};
+        assert_eq!(retry_absent_discovery(Ok(a),retry).await,Ok(a));
+        assert_eq!(retry_calls.get(),0);
+        assert_eq!(retry_absent_discovery(Err("Apple Bonjour service absent"),retry).await,Ok(b));
+        assert_eq!(retry_calls.get(),1);
+        assert_eq!(retry_absent_discovery(Err("Apple Bonjour endpoint absent"),||std::future::ready(Err("Apple Bonjour endpoint absent"))).await,Err("Apple Bonjour endpoint absent"));
+        for e in ["Apple Bonjour source ambiguous","Apple Bonjour endpoint invalid","Apple pair identity changed","Apple LAN cancelled"] {
+            assert_eq!(retry_absent_discovery(Err(e),retry).await,Err(e));
+        }
+        assert_eq!(retry_calls.get(),1);
     }
     #[tokio::test]
     async fn wifi_setting_repair_is_explicit_supported_and_read_back() {

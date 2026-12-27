@@ -15,5 +15,5 @@ Actual native integration test cloud_batch_authority_actual_native_remembered_se
 Also actual reviewed V4 remembered-session **provider package** first-native-prompt-only preflight PASS 4.90s, zero-capability Job, exact package/profile/scratch cleanup, no credentials/network; deliberate callback cancellation before any owner data. This proof does not establish actual Apple reduced-cookie acceptance or durable real account login. The next separately authorized local real user login can attempt SAVE after real bounded import; report factual success/refusal and do not repeatedly prompt during a valid saved session. Provider expiry/revocation can still require interactive owner reauthentication.
 
 Run isolated synthetic fixture:
-cargo test -p ifoto-core --offline --features experimental-cloud-v4-archive cloud_batch_authority_actual_native_remembered_session_roundtrip -- --ignored --nocapture
+cargo test -p ipixly-core --offline --features experimental-cloud-v4-archive cloud_batch_authority_actual_native_remembered_session_roundtrip -- --ignored --nocapture
 with IPIXLY_FACTORY_V4_REMEMBER_SYNTHETIC_SOURCE pointing only at exact reviewed synthetic runtime and IPIXLY_FACTORY_OWNER_TEST_BASE to a fresh isolated test parent. No actual archive/install path.

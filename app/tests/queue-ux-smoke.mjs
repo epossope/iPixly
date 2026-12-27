@@ -26,7 +26,8 @@ const dist=path.join(root,'../dist'),mock=fs.readFileSync(path.join(root,'mock.j
  if(cmd==='get_jobs'&&cancelled){return []}
  if(cmd==='get_jobs_page'&&cancelled){return args.filter==='history'?{jobs:[{...fixture,id:2,state:'cancelled',rel_path:'imported/SYNTH_CANCELLED.JPG',last_error:null}],next:null}:{jobs:[],next:null}}
  if(cmd==='archive_completed_jobs'){window.__mock.calls.archive_completed_jobs=(window.__mock.calls.archive_completed_jobs??0)+1;acknowledged=true;return 161}
- if(cmd==='get_jobs_page'){window.__mock.calls.get_jobs_page=(window.__mock.calls.get_jobs_page??0)+1;return args.filter==='problems'?{jobs:[fixture],next:null}:args.filter==='history'&&acknowledged?{jobs:[{...fixture,id:1,state:'done',rel_path:'imported/SYNTH_1.JPG',last_error:null,bytes_done:100}],next:null}:{jobs:[],next:null}}
+ if(cmd==='get_jobs_page'){window.__mock.calls.get_jobs_page=(window.__mock.calls.get_jobs_page??0)+1;window.__mock.lastQueueSource=args.source;return args.filter==='history'?(acknowledged?{jobs:[{...fixture,id:1,state:'done',rel_path:'imported/SYNTH_1.JPG',last_error:null,bytes_done:100}],next:null}:{jobs:[],next:null}):{jobs:[fixture],next:null}}
+ if(cmd==='get_queue_summary'&&args?.source==='icloud'){return {total:3,done:2,discovered:0,queued:0,copying:0,verifying:0,paused:0,error:0,source_unavailable:1,verified_bytes:200,known_total_bytes:300,unknown_sizes:0,known_media_objects:2,known_media_done:1,known_media_files:3}}
  if(cmd==='get_queue_summary'&&acknowledged){const q=await original(cmd,args);return {...q,total:q.total-q.done,done:0,archived_done:161,error:1,paused:q.paused-1,verified_bytes:0,known_total_bytes:q.known_total_bytes-q.verified_bytes}}
  return original(cmd,args)};})();
 `+nativeDrag;
@@ -72,12 +73,29 @@ try{
  assert.equal(await dragCount(),countBefore+9,'all noninteractive top-bar targets drag');
  await mouse('.mini-state span',2);assert.equal(await ev("window.__mock.calls['plugin:window|internal_toggle_maximize']??0"),1,'double click maximizes');
  await mouse('.mini-state span',1,2);
- for(const sel of ['.mini-title svg','.queue-toggle svg','.window-controls button svg','.brand-name-toggle img'])await mouse(sel);
+ for(const sel of ['.mini-title svg','.window-controls button svg','.brand-name-toggle img'])await mouse(sel);
  assert.equal(await dragCount(),countBefore+9,'interactive descendants and right click never drag');
  await ev("document.querySelector('.window-controls button').click()");assert.equal(await ev("window.__mock.calls['plugin:window|minimize']??0"),1);
  await ev("document.querySelector('.window-controls button:nth-child(2)').click()");assert.equal(await ev("window.__mock.calls['plugin:window|toggle_maximize']??0"),1);
  await ev("document.querySelector('.mini-title').click()");
  await wait("document.querySelector('.queue-panel') && document.querySelector('.big')?.innerText.replace(/\\s/g,'').includes('161из5352')");
+ assert(await ev("document.querySelector('.object-count-note')?.innerText.includes('Объекты в очереди: неизвестно')"));
+ assert(await ev("document.querySelector('.mini-count')?.innerText.includes('файлов')"));
+ const tabs=await ev("Array.from(document.querySelectorAll('.source-tabs button'),b=>b.innerText)");
+ assert.deepEqual(tabs,['Все','USB','Wi-Fi','iCloud']);
+ for(const [label,source] of [['USB','usb'],['Wi-Fi','wifi'],['iCloud','icloud']]){
+   await ev("[...document.querySelectorAll('.source-tabs button')].find(x=>x.innerText==="+JSON.stringify(label)+").click()");
+   await wait("window.__mock.lastQueueSource==="+JSON.stringify(source));
+   assert(await ev("!document.querySelector('.queue-lane[aria-label=\"Ручной импорт\"]')"));
+   if(source==='icloud'){
+     await wait("document.querySelector('.total-count .caption')?.innerText.includes('Объекты с готовыми заданиями')");
+     assert(await ev("document.querySelector('.big')?.innerText.replace(/\\s/g,'').includes('1из2')"));
+     assert(await ev("document.querySelector('.object-count-note')?.innerText.includes('Файлов готово: 2 из 3')"));
+   }
+ }
+ await ev("document.querySelector('.source-tabs button').click()");
+ await wait("window.__mock.lastQueueSource==='all'");
+ console.log('PASS queue source selection travels through the IPC page and isolates the manual controls');
  const paused=await ev("({text:document.querySelector('.queue-panel').innerText,button:document.querySelector('.queue-toggle')?.getAttribute('aria-label'),count:document.querySelectorAll('.queue-toggle').length})");
  assert(paused.text.includes('На паузе'));assert(paused.text.replace(/\s/g,'').includes('5191'));assert.equal(paused.button,'Продолжить очередь');assert.equal(paused.count,1);
  assert(await ev("!document.querySelector('.queue-panel .rate')"));
@@ -118,16 +136,17 @@ try{
  await wait("document.querySelector('.job-detail')?.innerText.includes('Попыток')");
  await ev("document.querySelector('.job-details-btn').click()");
  await wait("!document.querySelector('.job-detail')");
- // Global pause works while browsing Favorites, and one click means one request.
+ // The compact header opens the journal. Source controls are kept in the queue.
  await ev("[...document.querySelectorAll('.sidebar-item')].find(b=>b.innerText.includes('Избранное')).click()");
- await wait("document.querySelector('.archive-gallery')&&document.querySelector('.queue-mini')&&document.querySelector('.queue-toggle')?.getAttribute('aria-label')==='Приостановить очередь'");
+ await wait("document.querySelector('.archive-gallery')&&document.querySelector('.queue-mini')&&!document.querySelector('.queue-toggle')");
+ await ev("document.querySelector('.mini-title').click()");
+ await wait("document.querySelector('.queue-toggle')?.getAttribute('aria-label')==='Приостановить очередь'");
  await ev("(()=>{const b=document.querySelector('.queue-toggle');b.click();b.click();b.click()})()");
  await wait("window.__mock.calls.pause_queue===1&&document.querySelector('.queue-toggle')?.getAttribute('aria-label')==='Продолжить очередь'&&!document.querySelector('.queue-toggle').disabled");
  assert.equal(await ev("window.__mock.calls.pause_queue"),1);
  // A failed resume leaves paused authoritative state and offers no automatic retry.
  await ev("window.__mock.failResume=true;document.querySelector('.queue-toggle').click()");
- await wait("window.__mock.calls.resume_queue===2&&document.querySelector('.mini-error')&&!document.querySelector('.queue-toggle').disabled");
- const beforeErrorDrag=await dragCount();await mouse('.mini-error summary');assert.equal(await dragCount(),beforeErrorDrag);
+ await wait("window.__mock.calls.resume_queue===2&&document.querySelector('.queue-lane [role=alert]')&&!document.querySelector('.queue-toggle').disabled");
  assert(await ev("document.querySelector('.queue-toggle').getAttribute('aria-label')==='Продолжить очередь'"));
  await sleep(1000);assert.equal(await ev("window.__mock.calls.resume_queue"),2);
  await ev("[...document.querySelectorAll('.sidebar-item')].find(b=>b.innerText.includes('Очередь')).click()");
@@ -136,21 +155,21 @@ try{
  await ev("[...document.querySelectorAll('.finish-actions button')].find(x=>x.innerText.startsWith('В историю')).click()");
  await wait("document.querySelector('.finish-actions').innerText.includes('Оригиналы')");assert.equal(await ev("window.__mock.calls.archive_completed_jobs??0"),0);
  await ev("[...document.querySelectorAll('.finish-actions button')].find(x=>x.innerText==='Подтвердить').click()");
- await wait("window.__mock.calls.archive_completed_jobs===1&&document.querySelector('.queue-panel').innerText.includes('В истории: 161')");
+ await wait("window.__mock.calls.archive_completed_jobs===1&&document.querySelector('.queue-panel').innerText.includes('Записи файлов в истории: 161')");
  await ev("[...document.querySelectorAll('.filters button')].find(x=>x.innerText==='Проблемы').click()");await wait("document.querySelector('.job-name')?.innerText==='SYNTH_ERROR.JPG'");
  await ev("[...document.querySelectorAll('.filters button')].find(x=>x.innerText==='История').click()");await wait("document.querySelector('.job-name')?.innerText==='SYNTH_1.JPG'");
  assert.equal(await ev("window.__mock.calls.resume_queue"),2);console.log('PASS done acknowledged separately, errors and history reachable, no auto resume');
- // Global and queue-view cancel share the same deliberate modal; dismiss never sends IPC.
- assert.equal(await ev("document.querySelectorAll('.queue-cancel').length"),2);
- const beforeCancelDrag=await dragCount();await mouse('.window-titlebar .queue-cancel svg');assert.equal(await dragCount(),beforeCancelDrag);
- await ev("document.querySelector('.window-titlebar .queue-cancel').click()");
+ // The manual lane owns its confirmation and there is no header cancel.
+ assert.equal(await ev("document.querySelectorAll('.queue-lane .queue-cancel').length"),1);
+ assert(await ev("!document.querySelector('.window-titlebar .queue-cancel')"));
+ await ev("document.querySelector('.queue-lane .queue-cancel').click()");
  await wait("document.querySelector('.cancel-queue-dialog:not(.library-delete-dialog)').open");
  assert.equal(await ev("window.__mock.calls.cancel_queue??0"),0);
  assert(await ev("document.querySelector('.cancel-queue-dialog:not(.library-delete-dialog)').innerText.includes('оригиналы не удаляются')"));
  await ev("[...document.querySelectorAll('.cancel-queue-dialog:not(.library-delete-dialog) button')].find(x=>x.innerText==='Продолжить работу').click()");
  await wait("!document.querySelector('.cancel-queue-dialog:not(.library-delete-dialog)').open");
  assert.equal(await ev("window.__mock.calls.cancel_queue??0"),0);
- await ev("document.querySelector('.queue-heading .queue-cancel').click()");
+ await ev("document.querySelector('.queue-lane .queue-cancel').click()");
  await wait("document.querySelector('.cancel-queue-dialog:not(.library-delete-dialog)').open");
  await ev("(()=>{const b=document.querySelector('.cancel-queue-dialog:not(.library-delete-dialog) .cancel-confirm');b.click();b.click()})()");
  await wait("window.__mock.calls.cancel_queue===1&&!document.querySelector('.queue-mini')");
@@ -159,11 +178,12 @@ try{
  await wait("document.querySelector('.job-name')?.innerText==='SYNTH_CANCELLED.JPG'");
  assert(await ev("document.querySelector('.job-pill').innerText==='Отменено'"));
  assert.equal(await ev("window.__mock.calls.cancel_queue"),1);
- console.log('PASS cancel from titlebar and queue view, dismiss no IPC, explicit confirm one call, cancelled history and hidden idle titlebar');
+ console.log('PASS scoped queue cancellation, dismiss no IPC, explicit confirm one call, cancelled history and hidden idle titlebar');
  const idleDrag=await dragCount();await mouse('.title-queue');await mouse('.window-drag');assert.equal(await dragCount(),idleDrag+2,'empty queue strip remains draggable');
  await mouse('.title-queue',2);assert.equal(await ev("window.__mock.calls['plugin:window|internal_toggle_maximize']??0"),2,'empty queue strip double click maximizes');
  await mouse('.window-close svg');assert.equal(await dragCount(),idleDrag+2);await ev("document.querySelector('.window-close').click()");assert.equal(await ev("window.__mock.calls['plugin:window|close']??0"),1);
  console.log('PASS locked native Tauri drag handler: active/empty titlebar, double click, interactive exclusions and controls');
  const screenshot=await call('Page.captureScreenshot',{format:'png'});fs.writeFileSync(path.join(profile,'synthetic-queue.png'),Buffer.from(screenshot.data,'base64'));
- console.log('PASS Russian persistent queue, navigation while preparing, resume exact count, 0 JS exceptions? '+errors.length);assert.equal(errors.length,0)
+ console.log('Preview '+path.join(profile,'synthetic-queue.png'));
+ console.log('PASS Russian persistent queue, navigation while preparing, resume exact count, JS exceptions '+errors.length);assert.equal(errors.length,0)
 }finally{if(ws)ws.close();chrome.kill();server.close()}

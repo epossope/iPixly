@@ -206,6 +206,8 @@ impl OwnedCloudArchive {
         else if r.rel!=rel{return Err(IngestError::Unresolved)}
         w.recover(&r,&mut cancelled)?;
         if p.still.is_none(){w.catalog.cloud_record_provider_date(&r,p.candidate.capture_utc_ms).map_err(|_|IngestError::Archive)?;}
+        #[cfg(all(windows,feature="experimental-cloud-rendition-persistence"))]
+        w.reconcile_rendition(&p.candidate,&r,&mut cancelled);
         Ok(Some(bytes))
     }
     /// Commit authenticated retained raw bytes to an explicitly authorized
@@ -232,11 +234,13 @@ impl OwnedCloudArchive {
         }
         let outcome=w.publish(&r,&mut stage.file,&mut cancelled,&mut removed,false)?;
         if p.still.is_none(){w.catalog.cloud_record_provider_date(&r,p.candidate.capture_utc_ms).map_err(|_|IngestError::Archive)?;}
+        #[cfg(all(windows,feature="experimental-cloud-rendition-persistence"))]
+        w.reconcile_rendition(&p.candidate,&r,&mut cancelled);
         Ok(outcome)
     }
 }
 pub(super) fn unknown_trash_refusal(root:&Path,_size:u64,_sha:&str)->Result<bool,IngestError>{
-    let trash=root.join(".ifoto-trash");
+    let trash=crate::service_paths::trash(root).map_err(|_|IngestError::Unresolved)?;
     match std::fs::symlink_metadata(&trash){
         Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(false),
         Ok(m) if m.is_dir()&&!m.file_type().is_symlink()=>{
@@ -290,6 +294,19 @@ impl<'a> CloudOnlyWriter<'a>{
             &&self.ownership.current(self.registry,&self.catalog,&self.jobs)
             &&self.jobs.cloud_scope_current(&self.ownership.owner,self.ownership.writer_epoch()).unwrap_or(false)
     }
+    #[cfg(all(windows,feature="experimental-cloud-rendition-persistence"))]
+    fn reconcile_rendition(&self, candidate: &TransportCandidate, record: &Record, cancelled: &mut impl FnMut() -> bool) {
+        if candidate.remote.role != Role::Still || record.disposition != ReceiptDisposition::PublishedOriginal {
+            return;
+        }
+        // Original publication is already durable. A failed optional link
+        // leaves the copy ledger untouched and will be checked on exact replay.
+        let _ = crate::catalog::cloud_rendition_persist::promote_retained_copy(
+            &self.catalog, &self.store, &self.jobs, record, &candidate.remote.master,
+            || !cancelled() && self.current(),
+        );
+    }
+
     fn recover(&mut self,r:&Record,cancelled:&mut impl FnMut()->bool)->Result<(),IngestError>{
         if cancelled(){return Err(IngestError::Cancelled)}
         if !self.current(){return Err(IngestError::Authority)}

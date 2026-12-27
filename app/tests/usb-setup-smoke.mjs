@@ -6,7 +6,7 @@ import http from 'node:http';
 import {spawn} from 'node:child_process';
 import assert from 'node:assert/strict';
 const root=path.dirname(fileURLToPath(import.meta.url));
-const dist=path.join(root,'../dist'),mock=fs.readFileSync(path.join(root,'mock-tab.js'),'utf8').replace("case 'usb_devices':return ['synthetic-device'];","case 'usb_devices':if(!m.serviceReady)throw 'Apple Mobile Device Service недоступен';return [];case 'usb_open_apple_devices':m.serviceReady=true;return;");
+const dist=path.join(root,'../dist'),mock=fs.readFileSync(path.join(root,'mock-tab.js'),'utf8').replace("case 'usb_devices':return ['synthetic-device'];","case 'usb_devices':if(!m.serviceReady)throw 'Apple Mobile Device Service недоступен';return [];case 'usb_setup_apple_devices':throw new Error('synthetic signed installer unavailable');case 'usb_open_apple_devices':m.serviceReady=true;return;");
 const server=http.createServer((req,res)=>{
  let name=req.url==='/'?'index.html':req.url.replace(/^\//,'');
  if(name.includes('..'))return res.writeHead(404).end();
@@ -16,7 +16,7 @@ const server=http.createServer((req,res)=>{
  res.setHeader('Content-Type',name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'application/octet-stream');res.end(fs.readFileSync(p))
 });
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
-const profile=fs.mkdtempSync(path.join(os.tmpdir(),'ifoto-tab-ui-'));
+const profile=fs.mkdtempSync(path.join(os.tmpdir(),'ipixly-tab-ui-'));
 const chrome=spawn('C:/Program Files/Google/Chrome/Application/chrome.exe',['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-component-update','--remote-debugging-port=0','--user-data-dir='+profile,'--window-size=1360,880','about:blank'],{windowsHide:true,stdio:'ignore'});
 console.log('START',JSON.stringify({pid:process.pid,chrome:chrome.pid,profile})); let ws;const deadline=setTimeout(()=>{console.error('UI smoke timed out');chrome.kill();process.exit(2)},50000); const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 try{
@@ -36,6 +36,10 @@ try{
  await wait("document.querySelector('.usb-gallery')",150);
  await ev("[...document.querySelectorAll('.sidebar-item')].find(b=>b.textContent.includes('iPhone')).click()");
  await wait("[...document.querySelectorAll('.gallery-empty button')].some(b=>b.textContent.includes('Microsoft Store'))",360);
+ assert.equal(await ev("window.__mock.calls.usb_open_apple_devices??0"),0);
+ assert.equal(await ev("window.__mock.calls.usb_setup_apple_devices??0"),0);
+ await ev("[...document.querySelectorAll('.gallery-empty button')].find(b=>b.textContent.includes('Установить Apple Devices')).click()");
+ await wait("window.__mock.calls.usb_setup_apple_devices===1&&document.querySelector('.gallery-empty').innerText.includes('Откройте Microsoft Store, чтобы установить Apple Devices.')");
  assert.equal(await ev("window.__mock.calls.usb_open_apple_devices??0"),0);
  assert.equal(await ev("window.__mock.calls.usb_scan_start??0"),0);
  await ev("[...document.querySelectorAll('.gallery-empty button')].find(b=>b.textContent.includes('Microsoft Store')).click()");

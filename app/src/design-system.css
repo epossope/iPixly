@@ -92,6 +92,7 @@ body{font-size:13px;font-weight:400;font-variant-numeric:tabular-nums}
 /* One width and flat grouped rows across settings, Wi-Fi, queue and repair. */
 #app .layout .persistent-wifi{padding:0}
 #app .layout .storage-settings,#app .layout .wifi-panel,#app .layout .queue-panel,#app .layout .repair{max-width:980px;margin:0;padding:10px var(--ui-page) 24px;border:0;border-radius:0;background:transparent}
+#app .layout .wifi-panel,#app .layout .queue-panel{box-sizing:border-box;width:100%;margin-inline:auto}
 #app .layout .settings-heading,#app .layout .wifi-head,#app .layout .queue-heading{min-height:var(--ui-header);margin:0 0 6px;border-bottom:1px solid var(--border-subtle);padding:0 0 6px;align-items:center}
 #app .layout .settings-grid{display:grid;grid-template-columns:1fr;gap:0}
 #app .layout .storage-card,#app .layout .live-setting{background:transparent;border:0;border-bottom:1px solid var(--border-subtle);border-radius:0;padding:13px 0;margin:0;min-height:62px}

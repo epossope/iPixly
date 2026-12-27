@@ -2,7 +2,7 @@
 //! check, feature-gated and fail-closed without the reviewed provider pin.
 //! No file/date/credential renderer parameters, archive writes or auto login.
 use crate::{commands, state::AppState};
-use ifoto_core::{
+use ipixly_core::{
     apple_archive_bindings::{ArchiveGuard, Registry},
     cloud_owner_dialog::{self, Mode, OperationScope, OwnerInput},
     cloud_owner_wire::{self, ConnectGrant},
@@ -108,7 +108,7 @@ fn provider_root(app:&AppHandle)->Option<PathBuf>{
 }
 #[cfg(feature="experimental-cloud-owner-provider")]
 fn provider_available(app:&AppHandle)->bool{
-    provider_root(app).is_some_and(|p|ifoto_core::cloud_worker_factory::reviewed_provider_available(&p))
+    provider_root(app).is_some_and(|p|ipixly_core::cloud_worker_factory::reviewed_provider_available(&p))
 }
 #[cfg(not(feature="experimental-cloud-owner-provider"))]
 fn provider_available(_: &AppHandle)->bool{false}
@@ -364,8 +364,8 @@ fn run_attempt(app:&AppHandle,window:&WebviewWindow,state:&CloudOwnerState,id:&s
 #[cfg(not(feature="experimental-cloud-owner-provider"))]
 fn run_provider(_: &AppHandle,_:&WebviewWindow,_:&CloudOwnerState,_:&str,_:&Arc<NativeAttempt>,_:ConnectGrant)->Outcome{Outcome::status(CloudStatus::Unavailable)}
 #[cfg(feature="experimental-cloud-owner-provider")]
-fn factory_failure(e:ifoto_core::cloud_worker_factory::Error,stage:CloudStatus)->CloudStatus{
-    use ifoto_core::cloud_worker_factory::Error::*;
+fn factory_failure(e:ipixly_core::cloud_worker_factory::Error,stage:CloudStatus)->CloudStatus{
+    use ipixly_core::cloud_worker_factory::Error::*;
     match e{
         Package|PackagePin|Disabled=>CloudStatus::ProviderPackage,
         ScratchBase|ScratchCopy=>CloudStatus::ProviderScratch,
@@ -412,7 +412,7 @@ pub(crate) fn local_provider_scratch(data:&std::path::Path)->std::io::Result<(Pa
 }
 #[cfg(feature="experimental-cloud-owner-provider")]
 fn run_provider(app:&AppHandle,window:&WebviewWindow,state:&CloudOwnerState,id:&str,attempt:&Arc<NativeAttempt>,grant:ConnectGrant)->Outcome{
-    use ifoto_core::cloud_worker_factory::launch_reviewed_connect_provider;
+    use ipixly_core::cloud_worker_factory::launch_reviewed_connect_provider;
     let fail=Outcome::status;
     let Some(root)=provider_root(app)else{return fail(CloudStatus::ProviderPackage)};
     let Ok(data)=app.path().app_local_data_dir()else{return fail(CloudStatus::ProviderScratch)};
@@ -442,7 +442,7 @@ mod tests {
     #[cfg(feature="experimental-cloud-owner-provider")]
     #[test]
     fn provider_bootstrap_failure_is_not_password_failure(){
-        use ifoto_core::cloud_worker_factory::Error::AuthenticationPhase;
+        use ipixly_core::cloud_worker_factory::Error::AuthenticationPhase;
         assert!(matches!(factory_failure(AuthenticationPhase(38),CloudStatus::Authenticating),CloudStatus::ProviderPackage));
         assert!(matches!(factory_failure(AuthenticationPhase(27),CloudStatus::Authenticating),CloudStatus::ProviderIsolation));
         assert!(matches!(factory_failure(AuthenticationPhase(22),CloudStatus::Authenticating),CloudStatus::PromptFailed));

@@ -30,7 +30,7 @@ Both libraries are LGPL v3 ([libheif COPYING](https://github.com/strukturag/libh
 
 ## Acceptance
 
-Run the normal `cargo test --release --offline --locked -p ifoto-app native_heif::tests`, then with `IPIXLY_HEIF_TEST_DIR` set only in the test environment to the verified generated `native-heif` directory, `cargo test --release --offline --locked -p ifoto-app native_heif::tests::approved_primary_grid_and_transforms -- --ignored`. Synthetic 2x2 grid, orthogonal rotation and both mirror axes compare actual RGB pixels. No runtime directory override is exposed in production. Test original files only with owner authorization; no original or decoded pixel data is logged or retained.
+Run the normal `cargo test --release --offline --locked -p ipixly-app native_heif::tests`, then with `IPIXLY_HEIF_TEST_DIR` set only in the test environment to the verified generated `native-heif` directory, `cargo test --release --offline --locked -p ipixly-app native_heif::tests::approved_primary_grid_and_transforms -- --ignored`. Synthetic 2x2 grid, orthogonal rotation and both mirror axes compare actual RGB pixels. No runtime directory override is exposed in production. Test original files only with owner authorization; no original or decoded pixel data is logged or retained.
 
 ## Local installer handoff only
 

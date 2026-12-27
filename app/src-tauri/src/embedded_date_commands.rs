@@ -1,7 +1,7 @@
 //! User-initiated, bounded metadata recovery. No filesystem writes, no blanket
 //! scan, no rehash unless a valid standalone fallback capture date is found.
 use crate::state::AppState;
-use ifoto_core::{
+use ipixly_core::{
     catalog::{Catalog, Resource},
     embedded_date::{extract_embedded_capture_date, EmbeddedCaptureDate},
 };

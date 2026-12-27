@@ -1,7 +1,7 @@
 [package]
-name = "ifoto-app"
+name = "ipixly-app"
 default-run = "ipixly"
-version = "0.3.6"
+version = "0.3.7"
 description = "iPixly Tauri app РІР‚вЂќ Windows media archive for iPhone"
 edition = "2024"
 license = "MIT"
@@ -16,13 +16,14 @@ tauri-build = { version = "2", features = [] }
 [features]
 experimental-afc-prefetch = []
 experimental-afc-dual-originals = []
-experimental-apple-graph-verified-people = ["ifoto-core/experimental-apple-graph-verified-people"]
-experimental-apple-preview-only = ["ifoto-core/experimental-apple-preview-only"]
-experimental-cloud-phone-roster = ["experimental-cloud-owner-handoff", "ifoto-core/experimental-cloud-ingestion"]
-experimental-cloud-owner-handoff = ["ifoto-core/experimental-cloud-owner-dialog"]
-experimental-cloud-owner-provider = ["experimental-cloud-owner-handoff", "ifoto-core/experimental-cloud-provider-local"]
-experimental-cloud-sync-app = ["experimental-cloud-owner-provider", "experimental-cloud-phone-roster", "ifoto-core/experimental-cloud-v4-archive", "ifoto-core/experimental-cloud-session-local-candidate", "ifoto-core/experimental-cloud-v4-session-wire"]
-experimental-cloud-sync-local-provider = ["experimental-cloud-sync-app", "ifoto-core/experimental-cloud-v4-provider-local"]
+experimental-apple-graph-verified-people = ["ipixly-core/experimental-apple-graph-verified-people"]
+experimental-apple-preview-only = ["ipixly-core/experimental-apple-preview-only"]
+experimental-cloud-phone-roster = ["experimental-cloud-owner-handoff", "ipixly-core/experimental-cloud-ingestion"]
+experimental-cloud-owner-handoff = ["ipixly-core/experimental-cloud-owner-dialog"]
+experimental-cloud-owner-provider = ["experimental-cloud-owner-handoff", "ipixly-core/experimental-cloud-provider-local"]
+experimental-cloud-sync-app = ["experimental-cloud-owner-provider", "experimental-cloud-phone-roster", "ipixly-core/experimental-cloud-v4-archive", "ipixly-core/experimental-cloud-session-local-candidate", "ipixly-core/experimental-cloud-v4-session-wire"]
+experimental-cloud-rendition-gallery = ["experimental-cloud-sync-app", "ipixly-core/experimental-cloud-rendition-gallery"]
+experimental-cloud-sync-local-provider = ["experimental-cloud-sync-app", "ipixly-core/experimental-cloud-v4-provider-local"]
 experimental-cloud-sync-public-preview = ["experimental-cloud-sync-local-provider"]
 
 [dependencies]
@@ -33,7 +34,7 @@ serde_json = "1"
 sha2 = { workspace = true }
 fs4 = { workspace = true }
 walkdir = "2"
-ifoto-core = { path = "../../core" }
+ipixly-core = { path = "../../core" }
 if-addrs = "=0.15.0"
 idevice = { version = "0.1.68", features = ["afc", "usbmuxd", "pair"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "time", "sync", "net"] }

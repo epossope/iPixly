@@ -479,7 +479,7 @@ fn prepare(
                     // concurrently creating stale metadata for this exact archive.
                     rollback_locks.push(lock_file(
                         &old_parent.join(format!("{key}.layout.lock")),
-                        "Close previous iFoto instance before migration",
+                        "Close the previous application instance before migration",
                     )?);
                     if validate(&old_meta, true)? {
                         if !exists {
@@ -487,7 +487,7 @@ fn prepare(
                         }
                         rollback_locks.push(lock_file(
                             &old_meta.join("import-worker.lock"),
-                            "Close previous iFoto instance before migration",
+                            "Close the previous application instance before migration",
                         )?);
                         profile_source = Some(old_meta);
                     }
@@ -509,7 +509,7 @@ fn prepare(
         files_safe(&legacy)?;
         rollback_locks.push(lock_file(
             &legacy.join("import-worker.lock"),
-            "Close the old iFoto version before migrating metadata",
+            "Close the previous application version before migrating metadata",
         )?);
     }
     let stage = tempfile::Builder::new()

@@ -281,6 +281,14 @@ impl Catalog {
         }
         tx.commit()?;Ok(added)
     }
+    /// Albums with an Apple key-photo observation, even if the exact
+    /// original is not currently available. Expose no source identifiers.
+    pub fn apple_person_observed_keys(&self) -> Result<std::collections::HashSet<i64>, CatalogError> {
+        let mut query = self.db.prepare("SELECT album_id FROM apple_person_key_photos")?;
+        let keys = query.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
+        Ok(keys)
+    }
+
     /// Only locally catalogued visible original members with a proven key
     /// photo. Quarantine/missing-file checks remain at the active archive view.
     pub fn apple_person_key_photo_ids(&self)->Result<std::collections::HashMap<i64,i64>,CatalogError>{
@@ -768,6 +776,7 @@ mod tests {
         assert_eq!(cat.apple_person_key_photo_ids().unwrap().get(&album),Some(&a));
         tag.key_photo.as_mut().unwrap().source_asset_uuid=key2.into();cat.link_apple_collections("phone",&sha_a,42,&[tag.clone()]).unwrap();
         assert!(cat.apple_person_key_photo_ids().unwrap().is_empty()); // changed but not yet imported
+        assert!(cat.apple_person_observed_keys().unwrap().contains(&album));
         tag.key_photo.as_mut().unwrap().is_this_photo=true;cat.link_apple_collections("phone",&sha_b,43,&[tag.clone()]).unwrap();
         assert_eq!(cat.apple_person_key_photo_ids().unwrap().get(&album),Some(&b));
         cat.link_apple_collections("other-phone",&sha_a,42,&[tag.clone()]).unwrap();assert_eq!(cat.apple_person_key_photo_ids().unwrap().len(),2);

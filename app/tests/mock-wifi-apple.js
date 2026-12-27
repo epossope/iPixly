@@ -15,8 +15,19 @@ case 'list_local_albums':return [{id:1,uuid:'synthetic-album',name:'Тестов
 case 'list_local_album_items':return [rows[1]];
 case 'usb_devices':return [];
 case 'get_jobs':return [];
+case 'get_jobs_page':{
+    const rows=[
+        {id:103,source:'apple_usb',transport:'apple_wifi',state:'copying',rel_path:'imported/2026/IMG_0023.HEIC',attempts:1,expected_size:4389451},
+        {id:102,source:'apple_usb',transport:'apple_wifi',state:'done',rel_path:'imported/2026/IMG_0022.MOV',attempts:1,expected_size:27203852,bytes_done:27203852},
+        {id:101,source:'apple_usb',transport:'apple_wifi',state:'source_unavailable',rel_path:'imported/2026/IMG_0021.HEIC',attempts:2,expected_size:3728341}
+    ];
+    return {jobs:args.source==='wifi'&&args.filter==='all'?rows:[],next:null};
+}
 case 'get_manual_queue_summary':return {...emptyQueue(),...(window.__mock.manualSummary??{})};
-case 'get_queue_summary':return {...emptyQueue(),...(window.__mock.allSummary??window.__mock.manualSummary??{})};
+case 'get_queue_summary':
+    if(args.source==='wifi')return {...emptyQueue(),total:3,done:1,copying:1,source_unavailable:1,
+        verified_bytes:27203852,known_total_bytes:35321644};
+    return {...emptyQueue(),...(window.__mock.allSummary??window.__mock.manualSummary??{})};
 case 'get_import_status':return {total:0,done:0,imported:0,duplicates:0,failed:0,paused:false,running:false,errors:[],...(window.__mock.manualProgress??{})};
 case 'pause_queue':{window.__mock.manualProgress={total:3,done:0,paused:true,running:false};window.__mock.manualSummary={total:3,paused:3};return {archive:'F:/synthetic-archive',free_bytes:1e9,room:1e9,paused:true}}
 case 'apple_auto_pause':{window.__mock.wifiPauseArgs=args;const d=window.__mock.autoStatus.devices.find(x=>x.id===args.id);d.queue_control='paused';d.pause_pending=true;d.active=true;return structuredClone(window.__mock.autoStatus)}

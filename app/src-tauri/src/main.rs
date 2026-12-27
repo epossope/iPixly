@@ -1,6 +1,6 @@
-//! iFoto-app — Tauri 2 + Svelte backend (ТЗ §6, §9).
+//! iPixly — Tauri 2 + Svelte backend (ТЗ §6, §9).
 //! Thin shell: state and commands live in `state`/`commands`, all logic in
-//! ifoto-core. No data is invented here; the UI reads the real catalog.
+//! ipixly-core. No data is invented here; the UI reads the real catalog.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -29,9 +29,11 @@ mod state;
 #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app"))] mod cloud_sync_runtime;
 #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app"))] mod cloud_sync_scheduler;
 #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app"))] mod cloud_sync_commands;
+#[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-rendition-gallery"))] mod cloud_rendition_gallery;
 mod usb; mod usb_session; mod live_identity; mod apple_photo_acquisition;
 #[cfg(windows)] mod wifi_apple_probe;
 #[cfg(windows)] mod wifi_apple_daemon_guard;
+#[cfg(windows)] mod apple_components;
 #[cfg(windows)] mod apple_auto;
 #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-owner-handoff"))] mod cloud_owner_commands;
 
@@ -39,6 +41,12 @@ use std::sync::Mutex;
 use tauri::{Emitter, Manager};
 
 fn main() {
+    #[cfg(windows)]
+    match std::env::args_os().skip(1).collect::<Vec<_>>().as_slice() {
+        [flag] if flag == "--check-apple-components" => std::process::exit(apple_components::run(false)),
+        [flag] if flag == "--setup-apple-components" => std::process::exit(apple_components::run(true)),
+        _ => {}
+    }
     #[cfg(windows)]
     if std::env::args_os().skip(1).collect::<Vec<_>>() == [std::ffi::OsString::from("--ipixly-update-helper")] {
         std::process::exit(app_update::run_update_helper());
@@ -168,6 +176,7 @@ fn main() {
             commands::import_folder,
             commands::usb_devices,
             commands::usb_open_apple_devices,
+            commands::usb_setup_apple_devices,
             commands::usb_folders,
             commands::usb_scan,
             commands::usb_gallery,
@@ -175,6 +184,8 @@ fn main() {
             apple_auto::apple_auto_status,
             #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-owner-handoff",not(feature="experimental-cloud-sync-app")))] cloud_owner_commands::cloud_owner_begin,
             #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app"))] cloud_sync_commands::cloud_sync_status,
+            #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-rendition-gallery"))] cloud_rendition_gallery::list_rendition_gallery,
+            #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-rendition-gallery"))] cloud_rendition_gallery::rendition_gallery_preview,
             #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app"))] cloud_sync_commands::cloud_sync_connect,
             #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app"))] cloud_sync_commands::cloud_sync_action,
             #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-owner-handoff",not(feature="experimental-cloud-sync-app")))] cloud_owner_commands::cloud_owner_status,

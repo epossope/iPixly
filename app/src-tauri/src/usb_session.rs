@@ -73,7 +73,7 @@ struct Scan {
     token:String,device:String,worker:Arc<ImporterHandle>,cancel:Arc<AtomicBool>,wifi_replaced:Arc<AtomicBool>,
     phase:&'static str,metadata_available:Option<bool>,error:Option<String>,
     files:Vec<UsbFile>,media:HashMap<String,GalleryMeta>,paths:HashSet<String>,
-    db_counts:Option<ifoto_core::apple_metadata::PhotoCounts>,collection_capabilities:Option<CollectionCapabilities>,scanned_candidates:usize,excluded_or_unknown:usize,observed_primary_rows:HashSet<i64>,
+    db_counts:Option<ipixly_core::apple_metadata::PhotoCounts>,collection_capabilities:Option<CollectionCapabilities>,scanned_candidates:usize,excluded_or_unknown:usize,observed_primary_rows:HashSet<i64>,
 }
 struct Preview {request:String,cancel:Arc<AtomicBool>,file:Option<Arc<tempfile::NamedTempFile>>,allowed_path:Option<std::path::PathBuf>,pending:bool,
     source_path:String,source_size:u64,source_modified:i64,fallback:Option<tempfile::NamedTempFile>,allowed_fallback:Option<std::path::PathBuf>,fallback_busy:bool}
@@ -87,7 +87,7 @@ pub struct ScanPage {
 #[derive(Clone,Copy,Serialize)]
 struct CollectionCapabilities {user_albums:bool,persons:bool,coordinates:bool,memories:bool,media_subtypes:bool,album_order:bool}
 impl CollectionCapabilities{
-    fn from_index(i:&ifoto_core::apple_metadata::PhotoIndex)->Self{
+    fn from_index(i:&ipixly_core::apple_metadata::PhotoIndex)->Self{
         let c=i.collection_capabilities();let m=i.media_subtype_capabilities();Self{user_albums:i.has_user_album_metadata(),persons:c.persons,coordinates:c.coordinates,memories:c.memories,media_subtypes:m.kind_subtype||m.front_camera||m.portrait_depth||m.raw,album_order:false}
     }
 }
@@ -114,7 +114,7 @@ fn reciprocal_candidate(media:&HashMap<String,GalleryMeta>,paths:&HashSet<String
     if mate.primary||!mate.live_photo||mate.companion.as_deref()!=Some(still){return None}
     Some(motion.clone())
 }
-fn counts_for(files:&[UsbFile],media:&HashMap<String,GalleryMeta>,paths:&HashSet<String>,db:Option<ifoto_core::apple_metadata::PhotoCounts>,done:bool,scanned_candidates:usize,excluded_or_unknown:usize,observed_primary_rows:usize)->ScanCounts{
+fn counts_for(files:&[UsbFile],media:&HashMap<String,GalleryMeta>,paths:&HashSet<String>,db:Option<ipixly_core::apple_metadata::PhotoCounts>,done:bool,scanned_candidates:usize,excluded_or_unknown:usize,observed_primary_rows:usize)->ScanCounts{
     let videos=files.iter().filter(|f|is_movie(f)).count();
     let primary=media.values().filter(|m|m.primary).map(|m|m.db_row_id).collect::<HashSet<_>>().len();
     let pairs=media.keys().filter(|p|reciprocal_candidate(media,paths,p).is_some()).count();
@@ -165,7 +165,7 @@ async fn cancelled(flag:&AtomicBool){
     }
     if let (Some(index),Ok(_gate))=(acquired.as_ref(),worker.gate.try_lock()){
         if !cancel.load(Ordering::Acquire)&&!worker.stop.load(Ordering::Acquire){
-            if let (Some(keys),Some(crops),Ok(catalog))=(index.person_key_observations(),index.face_crop_observations(),ifoto_core::catalog::Catalog::open(&meta.join("catalog.db"))){
+            if let (Some(keys),Some(crops),Ok(catalog))=(index.person_key_observations(),index.face_crop_observations(),ipixly_core::catalog::Catalog::open(&meta.join("catalog.db"))){
                 let _=catalog.reconcile_apple_person_representatives(&device,&keys,&crops);
             }
         }
@@ -221,7 +221,7 @@ pub fn usb_scan_start(app:AppHandle,state:State<'_,Mutex<AppState>>,sessions:Sta
         r.scan=Some(Scan{token:token.clone(),device:device.clone(),worker:worker.clone(),cancel:cancel.clone(),wifi_replaced:Arc::new(AtomicBool::new(false)),phase:if raw{"scanning"}else{"metadata"},metadata_available:None,error:None,files:Vec::new(),media:HashMap::new(),paths:HashSet::new(),db_counts:None,collection_capabilities:None,scanned_candidates:0,excluded_or_unknown:0,observed_primary_rows:HashSet::new()});
     }
     let reg=sessions.0.clone();let id=token.clone();let io_gate=sessions.io_gate();
-    if std::thread::Builder::new().name("ifoto-usb-scan".into()).spawn(move||{
+    if std::thread::Builder::new().name("ipixly-usb-scan".into()).spawn(move||{
         if let Err(e)=scan_loop(reg.clone(),id.clone(),device,worker,cancel,raw,io_gate,meta){finish(&reg,&id,"error",Some(e))}
     }).is_err(){finish(&sessions.0,&token,"error",Some("Could not start USB scan".into()))}
     Ok(ScanStarted{token})
@@ -442,7 +442,7 @@ mod tests{
         let paths=files.iter().map(|f|f.path.clone()).collect();
         let mk=|primary,db_row_id,live,companion:Option<&str>|GalleryMeta{primary,db_row_id,favorite:None,live_photo:live,companion:companion.map(str::to_owned),captured:None,timezone:None,local_iso:None};
         let media=HashMap::from([(files[0].path.clone(),mk(true,1,true,Some(&files[1].path))),(files[1].path.clone(),mk(false,1,true,Some(&files[0].path))),(files[2].path.clone(),mk(true,2,false,None))]);
-        let db=Some(ifoto_core::apple_metadata::PhotoCounts{dcim_db_rows:5,excluded_db_rows:2,visible_db_rows:3,visible_live_rows:1,non_dcim_db_rows:4,non_dcim_visible_rows:3});
+        let db=Some(ipixly_core::apple_metadata::PhotoCounts{dcim_db_rows:5,excluded_db_rows:2,visible_db_rows:3,visible_live_rows:1,non_dcim_db_rows:4,non_dcim_visible_rows:3});
         let c=counts_for(&files,&media,&paths,db,true,6,3,3);
         assert_eq!((c.loaded_resources,c.loaded_items,c.loaded_live_candidates,c.visible_db_missing),(3,2,1,Some(1)));
         assert_eq!((c.loaded_photos,c.loaded_videos),(2,1));

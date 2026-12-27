@@ -31,8 +31,8 @@ fn valid(original: &RecoveredOriginal) -> bool {
                 && *p != ".."
                 && !p.contains(['\\', ':'])
                 && !p.ends_with(['.', ' '])
-                && !p.eq_ignore_ascii_case(".ifoto")
-                && !p.eq_ignore_ascii_case(".ifoto-staging")
+                && !crate::service_paths::reserved(p)
+
                 && !p.chars().any(char::is_control)
         })
         && original.size > 0

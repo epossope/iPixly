@@ -74,7 +74,7 @@ def main():
     if len(payload) > 16384:
         print("status=bounded_input_exceeded")
         return
-    probe = Path(__file__).resolve().parents[1] / "target" / "release" / "ifoto-probe.exe"
+    probe = Path(__file__).resolve().parents[1] / "target" / "release" / "ipixly-probe.exe"
     mode = "wifi-direct-detach-test" if args.detach else ("wifi-direct-service-test" if args.services else "wifi-direct-test")
     subprocess.run([str(probe), mode, str(lan)], input=payload, stderr=subprocess.DEVNULL, timeout=230 if args.detach else 35)
     # Rust emits status flags only; never the device or service identifiers.

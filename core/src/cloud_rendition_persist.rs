@@ -133,6 +133,34 @@ pub(crate) fn persist_sealed(root:&ArchiveGuard,install:&Path,registry:&Registry
     let store=Store::new(meta.clone()).map_err(|_|Failure::Storage)?;
     persist(&c,&store,stage,&mut current).map(|_|())
 }
+/// Reconcile a previously saved copy only when its exact observation exists.
+pub(crate) fn promote_retained_copy(
+    catalog: &Catalog, store: &Store, jobs: &JobManager, record: &Record,
+    master: &str, mut current: impl FnMut() -> bool,
+) -> R<Option<i64>> {
+    if !current() {
+        return Err(Failure::Authority);
+    }
+    let table: bool = catalog.db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='cloud_rendition_receipt')",
+        [], |row| row.get(0),
+    )?;
+    if !table {
+        return Ok(None);
+    }
+    let pending: bool = catalog.db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM cloud_rendition_object o
+         JOIN cloud_rendition_receipt r ON r.object_id=o.id AND r.scope=o.scope
+         JOIN cloud_rendition_blob b ON b.scope=r.scope AND b.sha=r.sha AND b.size=r.size AND b.state='published'
+         WHERE o.scope=?1 AND o.role=?2 AND o.master=?3 AND o.original_asset IS NULL)",
+        params![record.scope_key, record.role_key, master], |row| row.get(0),
+    )?;
+    if !pending {
+        return Ok(None);
+    }
+    link_original(catalog, store, jobs, record, master, current).map(Some)
+}
+
 // Attach after existing native original has actually settled, never by hash
 // alone. Published-original catalog + queue receipt + held original bytes
 // are mandatory. A content alias or a mapped phone asset is NOT a proven
@@ -210,7 +238,9 @@ mod tests{
         assert!(link_original(&c,&roots,&jobs,&r,&e.master,||true).is_err());jobs.cloud_settle(&r).unwrap();
         assert!(matches!(link_original(&c,&roots,&jobs,&r,&"9".repeat(64),||true),Err(Failure::Conflict)));
         assert!(matches!(persist(&c,&store,stage("2",Tier::Thumb,"7"),||true),Err(Failure::Conflict)));
-        assert_eq!(link_original(&c,&roots,&jobs,&r,&e.master,||true).unwrap(),id);
+        assert_eq!(promote_retained_copy(&c,&roots,&jobs,&r,&"9".repeat(64),||true).unwrap(),None);
+        assert_eq!(promote_retained_copy(&c,&roots,&jobs,&r,&e.master,||true).unwrap(),Some(id));
+        assert_eq!(promote_retained_copy(&c,&roots,&jobs,&r,&e.master,||true).unwrap(),None);
         assert_eq!(link_original(&c,&roots,&jobs,&r,&e.master,||true).unwrap(),id);
         assert_eq!(c.library().unwrap().len(),1);let actual=c.cloud_still_asset(&r.scope_key,&r.role_key).unwrap().unwrap();
         assert!(c.db.query_row("SELECT favorite FROM assets WHERE id=?1",[actual],|r|r.get::<_,bool>(0)).unwrap());
@@ -218,3 +248,135 @@ mod tests{
         assert_eq!(c.db.query_row("SELECT count(*) FROM cloud_rendition_object WHERE original_asset IS NULL",[],|r|r.get::<_,i64>(0)).unwrap(),0);
     }
 }
+#[cfg(feature="experimental-cloud-rendition-gallery")]
+mod gallery{
+    use super::*;
+    pub struct RenditionTile{
+        pub id:i64,pub token:String,pub tier:&'static str,pub size:u64,pub favorite:bool,pub original_pending:bool,
+    }
+    pub struct RenditionPage{pub tiles:Vec<RenditionTile>,pub next:Option<i64>}
+    struct Row{id:i64,generation:String,sha:String,size:u64,tier:i64,favorite:bool}
+    struct Reader<'a>{c:&'a Catalog,reg:&'a Registry,archive:&'a ArchiveGuard,install:&'a Path,meta:std::path::PathBuf,scope:String,epoch:u64}
+    impl<'a> Reader<'a>{
+        fn new(c:&'a Catalog,reg:&'a Registry,archive:&'a ArchiveGuard,install:&'a Path)->R<Self>{
+            let meta=metadata::existing_install_metadata(archive.root(),install).map_err(|_|Failure::Authority)?;
+            if !c.cloud_metadata_matches(&meta.join("catalog.db")){return Err(Failure::Authority)}
+            let (scope,epoch)=reg.cloud_rendition_read_owner(archive).map_err(|_|Failure::Authority)?;
+            if !hex(&scope)||epoch==0{return Err(Failure::Authority)}
+            Ok(Self{c,reg,archive,install,meta,scope,epoch})
+        }
+        fn current(&self)->bool{
+            metadata::existing_install_metadata(self.archive.root(),self.install).ok().as_ref()==Some(&self.meta)
+                &&self.c.cloud_metadata_matches(&self.meta.join("catalog.db"))
+                &&self.reg.cloud_rendition_read_owner(self.archive).ok().as_ref()==Some(&(self.scope.clone(),self.epoch))
+        }
+        fn rows(&self,before:Option<i64>,one:Option<i64>,limit:u32)->R<Vec<Row>>{
+            if !self.current()||!(1..=64).contains(&limit)||before.is_some_and(|v|v<=0)||one.is_some_and(|v|v<=0){return Err(Failure::Authority)}
+            let has=|name:&str|self.c.db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",[name],|r|r.get::<_,bool>(0));
+            if !has("cloud_rendition_object")?{return Ok(Vec::new())}
+            // Original receipt of any status (even hidden or alias) suppresses
+            // overlay immediately; linked rows never enter this separate list.
+            let original=if has("cloud_ingested_role")?{"AND NOT EXISTS(SELECT 1 FROM cloud_ingested_role x WHERE x.scope_key=o.scope AND x.role_key=o.role)"}else{""};
+            let sql=format!("SELECT o.id,r.generation,r.sha,r.size,r.tier,o.favorite,b.rel FROM cloud_rendition_object o
+                JOIN cloud_rendition_receipt r ON r.object_id=o.id AND r.scope=o.scope
+                JOIN cloud_rendition_blob b ON b.scope=r.scope AND b.sha=r.sha AND b.size=r.size AND b.state='published'
+                WHERE o.scope=?1 AND o.hidden=0 AND o.original_asset IS NULL
+                AND (?2 IS NULL OR o.id<?2) AND (?3 IS NULL OR o.id=?3)
+                AND r.tier=(SELECT max(r2.tier) FROM cloud_rendition_receipt r2 JOIN cloud_rendition_blob b2 ON b2.scope=r2.scope AND b2.sha=r2.sha AND b2.size=r2.size AND b2.state='published' WHERE r2.object_id=o.id AND r2.scope=o.scope)
+                {original} ORDER BY o.id DESC LIMIT ?4");
+            let mut q=self.c.db.prepare(&sql)?;let mut iter=q.query(params![self.scope,before,one,limit])?;let mut out=Vec::new();
+            while let Some(r)=iter.next()?{
+                let id:i64=r.get(0)?;let generation:String=r.get(1)?;let sha:String=r.get(2)?;let size:i64=r.get(3)?;let tier:i64=r.get(4)?;let favorite:bool=r.get(5)?;let rel:String=r.get(6)?;
+                if id<=0||!hex(&generation)||!hex(&sha)||size<=0||size as u64>MAX_SIZE||!matches!(tier,1|2)||rel!=format!("cloud-renditions/{}/{}.blob",self.scope,sha){return Err(Failure::Integrity)}
+                out.push(Row{id,generation,sha,size:size as u64,tier,favorite});
+            }
+            if !self.current(){return Err(Failure::Authority)}Ok(out)
+        }
+        fn token(&self,r:&Row)->String{
+            // Opaque exact row/version discriminator; not authority by itself.
+            // Authorization always re-resolves selected archive+owner+row.
+            let raw=format!("ipixly-rendition-view-v1\0{}\0{}\0{}\0{}\0{}\0{}\0{}",self.scope,self.epoch,r.id,r.generation,r.sha,r.size,r.tier);
+            digest(raw.as_bytes())
+        }
+        fn page(&self,before:Option<i64>,limit:u32)->R<RenditionPage>{
+            let rows=self.rows(before,None,limit)?;
+            let next=if rows.len()==limit as usize{rows.last().map(|r|r.id)}else{None};
+            Ok(RenditionPage{next,tiles:rows.iter().map(|r|RenditionTile{id:r.id,token:self.token(r),tier:if r.tier==2{"medium"}else{"thumb"},size:r.size,favorite:r.favorite,original_pending:true}).collect()})
+        }
+        fn preview(&self,id:i64,token:&str,mut current:impl FnMut()->bool)->R<Vec<u8>>{
+            if !hex(token)||!current(){return Err(Failure::Authority)}
+            let r=self.rows(None,Some(id),1)?.pop().ok_or(Failure::Authority)?;
+            if self.token(&r)!=token{return Err(Failure::Authority)}
+            let rel=format!("cloud-renditions/{}/{}.blob",self.scope,r.sha);
+            let bytes=Store::read_cloud_rendition(&self.meta,&rel,r.size,&r.sha,||current()&&self.current()).map_err(|_|Failure::Integrity)?;
+            // Re-resolve exact row after held-file proof; a concurrent original
+            // or visibility change must revoke response, not show stale bytes.
+            let latest=self.rows(None,Some(id),1)?.pop().ok_or(Failure::Authority)?;
+            if !current()||self.token(&latest)!=token{return Err(Failure::Authority)}
+            Ok(bytes)
+        }
+    }
+    #[cfg(test)]
+    mod tests{
+        use super::*;
+        use std::io::Write;
+        const PNG:&[u8]=&[137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,2,0,0,0,2,8,2,0,0,0,253,212,154,115,0,0,0,18,73,68,65,84,120,156,99,248,207,192,0,194,12,255,129,0,0,31,238,5,251,11,217,104,139,0,0,0,0,73,69,78,68,174,66,96,130];
+        struct Lab{_d:tempfile::TempDir,install:std::path::PathBuf,archive:ArchiveGuard,meta:std::path::PathBuf,c:Catalog,jobs:JobManager,reg:Registry}
+        impl Lab{
+            fn new()->Self{
+                let d=tempfile::tempdir().unwrap();let root=d.path().join("archive");let install=d.path().join("install");
+                std::fs::create_dir(&root).unwrap();std::fs::create_dir(&install).unwrap();
+                let meta=metadata::prepare_local_metadata(&root,&install).unwrap();
+                let c=Catalog::open(&meta.join("catalog.db")).unwrap();let jobs=JobManager::open(&meta.join("queue.db")).unwrap();
+                let archive=ArchiveGuard::open(&root).unwrap();let reg=Registry::open(&install.join("apple-archive-bindings.db")).unwrap();
+                reg.claim_cloud_owner(&archive,&"1".repeat(64),None,&c,&jobs,&install).unwrap();
+                Self{_d:d,install,archive,meta,c,jobs,reg}
+            }
+            fn save(&self,role:&str,tier:Tier,generation:&str)->i64{
+                let mut f=tempfile::tempfile().unwrap();f.write_all(PNG).unwrap();f.sync_all().unwrap();
+                let stage=SealedRendition{e:Evidence{scope:"1".repeat(64),role:role.repeat(64),master:"3".repeat(64),generation:generation.repeat(64),tier,size:PNG.len() as u64,sha:digest(PNG)},file:f,epoch:1};
+                persist(&self.c,&Store::new(self.meta.clone()).unwrap(),stage,||true).unwrap().0
+            }
+            fn page(&self)->RenditionPage{self.c.cloud_rendition_page(&self.reg,&self.archive,&self.install,None,64).unwrap()}
+        }
+        #[test]
+        fn actual_owner_catalog_gallery_pending_single_tile_and_stale_version(){
+            let l=Lab::new();assert!(l.page().tiles.is_empty());assert!(!l.meta.join("cloud-renditions").exists());
+            let id=l.save("2",Tier::Thumb,"4");let tile=l.page().tiles.pop().unwrap();assert_eq!(tile.id,id);assert!(tile.original_pending);
+            assert_eq!(l.c.cloud_rendition_preview(&l.reg,&l.archive,&l.install,id,&tile.token,||true).unwrap(),PNG);
+            assert!(l.c.cloud_rendition_preview(&l.reg,&l.archive,&l.install,id,&tile.token,||false).is_err());
+            assert_eq!(l.save("2",Tier::Medium,"5"),id);
+            let tile2=l.page().tiles.pop().unwrap();assert_eq!(tile2.tier,"medium");assert_ne!(tile.token,tile2.token);
+            assert!(l.c.cloud_rendition_preview(&l.reg,&l.archive,&l.install,id,&tile.token,||true).is_err());
+            l.reg.set_cloud_paused(&l.archive,1,true).unwrap();assert_eq!(l.page().tiles.len(),1);
+            l.c.db.execute("UPDATE cloud_rendition_object SET hidden=1 WHERE id=?1",[id]).unwrap();
+            assert!(l.page().tiles.is_empty());assert!(l.c.cloud_rendition_preview(&l.reg,&l.archive,&l.install,id,&tile2.token,||true).is_err());
+        }
+        #[test]
+        fn suppressed_original_corrupt_bytes_and_wrong_archive_never_expose(){
+            let l=Lab::new();let id=l.save("2",Tier::Medium,"4");let tile=l.page().tiles.pop().unwrap();
+            let another=Lab::new();
+            assert!(another.c.cloud_rendition_preview(&l.reg,&l.archive,&l.install,id,&tile.token,||true).is_err());
+            let rel=format!("cloud-renditions/{}/{}.blob","1".repeat(64),digest(PNG));
+            std::fs::write(l.meta.join(rel),vec![0;PNG.len()]).unwrap();
+            assert!(l.c.cloud_rendition_preview(&l.reg,&l.archive,&l.install,id,&tile.token,||true).is_err());
+            l.c.cloud_init().unwrap();
+            l.c.db.execute("INSERT INTO cloud_ingested_role VALUES(?1,?2,?3,?4,'authenticated_transport','content_alias',NULL,'imported/missing.png',?5,?6)",
+                params!["2".repeat(64),"1".repeat(64),"5".repeat(64),"6".repeat(64),PNG.len() as i64,digest(PNG)]).unwrap();
+            assert!(l.page().tiles.is_empty());
+            assert!(l.c.cloud_rendition_preview(&l.reg,&l.archive,&l.install,id,&tile.token,||true).is_err());
+        }
+    }
+    impl Catalog{
+        /// Separate read-only overlay; no normal media ID/path or mutation
+        /// grant. The caller supplies native ArchiveGuard and trusted install.
+        pub fn cloud_rendition_page(&self,reg:&Registry,archive:&ArchiveGuard,install:&Path,before:Option<i64>,limit:u32)->Result<RenditionPage,String>{
+            Reader::new(self,reg,archive,install).and_then(|r|r.page(before,limit)).map_err(|_|"РљРѕРїРёРё iCloud РЅРµРґРѕСЃС‚СѓРїРЅС‹ РґР»СЏ РІС‹Р±СЂР°РЅРЅРѕРіРѕ Р°СЂС…РёРІР°".into())
+        }
+        pub fn cloud_rendition_preview(&self,reg:&Registry,archive:&ArchiveGuard,install:&Path,id:i64,token:&str,current:impl FnMut()->bool)->Result<Vec<u8>,String>{
+            Reader::new(self,reg,archive,install).and_then(|r|r.preview(id,token,current)).map_err(|_|"РљРѕРїРёСЏ iCloud РЅРµРґРѕСЃС‚СѓРїРЅР° РёР»Рё РёР·РјРµРЅРёР»Р°СЃСЊ".into())
+        }
+    }
+}
+#[cfg(feature="experimental-cloud-rendition-gallery")]
+pub use gallery::{RenditionTile,RenditionPage};

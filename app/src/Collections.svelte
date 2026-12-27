@@ -1,4 +1,5 @@
 <script lang="ts">
+    import {readPreference} from "./preferences";
     import FriendlyError from './FriendlyError.svelte';
     import { onMount, onDestroy, createEventDispatcher } from 'svelte';
     import { invoke } from '@tauri-apps/api/core';
@@ -12,10 +13,16 @@
         asset_id: number; asset_uuid: string; kind: string; favorite: boolean; hidden: boolean;
         taken_at_utc: string | null; date_source?:'apple_capture'|'file_modified'|'icloud_asset_date'|null;tz_offset_minutes?:number|null;embedded_original_local?:string|null;embedded_original_offset_minutes?:number|null;embedded_original_source?:'exif_original'|'quicktime_creation'|null;imported_at?:string|null; live_companion_asset_id?:number|null;live_companion_rel_path?:string|null;live_is_motion?:boolean; resource_kind: string; rel_path: string; abs_path: string; size: number; sha256: string; verified_import?:boolean;available?:boolean;browse_session?:number|null;
     };
-    type Album = { id: number; uuid: string; name: string; visible_members: number; unverified_person?:boolean; apple_key_photo_asset_id?:number|null; apple_face_crop_revision?:string|null };
+    type Album = { id: number; uuid: string; name: string; visible_members: number; unverified_person?:boolean; apple_key_photo_asset_id?:number|null; apple_key_photo_known?:boolean|null; apple_face_crop_revision?:string|null };
     const appleKinds=[{id:'person',title:'Люди'},{id:'place',title:'Места'},{id:'memory',title:'Воспоминания'}] as const;
     function appleKind(album:Album){
         return appleKinds.find(k=>album.uuid.startsWith('apple-collection:'+k.id+':'))?.id??null;
+    }
+    function missingPersonCover(album:Album){
+        if(album.apple_face_crop_revision||album.apple_key_photo_asset_id)return 'Обложка пока недоступна. Проверим при обновлении медиатеки.';
+        if(album.apple_key_photo_known===true)return 'Ключевое фото Apple ещё не связано с доступным оригиналом.';
+        if(album.apple_key_photo_known===false)return 'Ключевое фото Apple пока не подтверждено.';
+        return 'Обложка лица недоступна';
     }
     function appleCollection(album:Album|undefined){return !!album?.uuid.startsWith('apple-collection:')}
     function normalAlbum(album:Album){return !appleCollection(album)}
@@ -33,10 +40,10 @@
     let pinOrder=['favorite','video','live','photo','recent','raw'];
     function pinKey(){
         let hash=2166136261;for(const ch of archivePath.toLowerCase()){hash^=ch.charCodeAt(0);hash=Math.imul(hash,16777619)}
-        return 'ifoto-pins-v1-'+(hash>>>0).toString(16);
+        return 'ipixly-pins-v1-'+(hash>>>0).toString(16);
     }
     function loadPins(){
-        try{const raw=JSON.parse(localStorage.getItem(pinKey())??'[]');if(Array.isArray(raw))pinOrder=[...new Set([...raw.filter(x=>pinOrder.includes(x)),...pinOrder])]}catch{}
+        try{const raw=JSON.parse(readPreference(pinKey())??'[]');if(Array.isArray(raw))pinOrder=[...new Set([...raw.filter(x=>pinOrder.includes(x)),...pinOrder])]}catch{}
     }
 
     let albumCovers:Record<number,string|null>={},pinCovers:Record<string,string|null>={};
@@ -241,7 +248,7 @@
     function safe(item: Item): boolean {
         const parts=item.rel_path.replace(/\\/g,'/').split('/');
         return !item.hidden && parts.length>0 && parts.every(p=>!!p && p!=='.' && p!=='..' && !p.includes(':')) &&
-          !['.ifoto','.ifoto-staging'].includes(parts[0].toLowerCase());
+          !['.ifoto','.ipixly','.ifoto-staging','.ipixly-staging','.ifoto-trash','.ipixly-trash'].includes(parts[0].toLowerCase());
     }
     function distinct(items: Item[]): Item[] {
         const map = new Map<number,Item>();
@@ -554,7 +561,7 @@
             {#each importedGroups as group (group.id)}
                 <h3 class="section-heading source-group-heading">{group.title}<small>С iPhone</small></h3>
                 <div class="album-grid source-group">{#each group.albums as album(album.uuid)}
-                    <button class="album-card" class:person-card={group.id==='person'} aria-label={group.id==='person'?"Люди · "+album.visible_members:album.name+" · "+album.visible_members} title={group.id==='person'?(faceCovers[album.id]?"Лицо, выбранное на iPhone":personKeyCovers[album.id]?"Ключевое фото iPhone (лицо не выделено)":"Обложка лица недоступна"):album.visible_members+" объектов, получено с iPhone"} on:click={()=>choose(album.id)}>
+                    <button class="album-card" class:person-card={group.id==='person'} aria-label={group.id==='person'?"Люди · "+album.visible_members:album.name+" · "+album.visible_members} title={group.id==='person'?(faceCovers[album.id]?"Лицо, выбранное на iPhone":personKeyCovers[album.id]?"Ключевое фото iPhone (лицо не выделено)":missingPersonCover(album)):album.visible_members+" объектов, получено с iPhone"} on:click={()=>choose(album.id)}>
                         <div class="album-art" class:person-art={group.id==='person'} aria-hidden="true">{#if group.id==='person'&&faceCovers[album.id]}<img src={faceCovers[album.id].data} alt="" loading="lazy" on:error={(event)=>failedFaceCover(album,event)}/>{:else if group.id==='person'&&personKeyCovers[album.id]}<img class="person-key-photo" src={personKeyCovers[album.id].data} loading="lazy" alt="" on:error={(event)=>failedKeyCover(album,event)}/>{:else if group.id!=='person'&&albumCovers[album.id]}<img src={albumCovers[album.id]??''} alt="" loading="lazy" on:error={()=>albumCovers={...albumCovers,[album.id]:null}}/>{:else}
                             {#if group.id==='person'}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="8" r="3"/><path d="M5 20v-2c0-3 3-5 7-5s7 2 7 5v2"/></svg>
                             {:else if group.id==='place'}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M19 10c0 5-7 10-7 10S5 15 5 10a7 7 0 1 1 14 0Z"/><circle cx="12" cy="10" r="2.2"/></svg>

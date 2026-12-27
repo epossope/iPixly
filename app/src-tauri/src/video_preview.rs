@@ -36,7 +36,7 @@ fn verified_ffmpeg(path:&Path,cancel:&AtomicBool)->Option<PathBuf>{
     version.starts_with("ffmpeg version ").then_some(p)
 }
 fn find_ffmpeg(cancel:&AtomicBool)->Option<PathBuf>{
-    let configured=std::env::var_os("IFOTO_FFMPEG_EXE").map(PathBuf::from);
+    let configured=std::env::var_os("IPIXLY_FFMPEG_EXE").or_else(||std::env::var_os("IFOTO_FFMPEG_EXE")).map(PathBuf::from);
     configured.and_then(|p|verified_ffmpeg(&p,cancel))
 }
 /// Force recognized local-only demuxers; do not let an untrusted playlist or
@@ -91,7 +91,7 @@ fn probe_visual(exe:&Path,source:&Path,cancel:&AtomicBool)->Option<VisualProbe>{
     if !input.is_file()||input.len()==0||input.len()>INPUT_MAX{return None}
     let modified=input.modified().ok()?;
     let demuxer=video_format(source)?;
-    let output=tempfile::Builder::new().prefix("ifoto-play-").suffix(".mp4").tempfile().ok()?;
+    let output=tempfile::Builder::new().prefix("ipixly-play-").suffix(".mp4").tempfile().ok()?;
     let free=fs4::available_space(output.path().parent()?).ok()?;
     if free<OUTPUT_MAX+512*1024*1024{return None}
     let mut cmd=command(exe);
@@ -135,7 +135,7 @@ fn thumbnail_using(exe:&Path,source:&Path,size:u32,cancel:&AtomicBool,deadline:I
     if !before.is_file()||before.len()==0{return None}
     let modified=before.modified().ok()?;
     let (demuxer,still)=thumbnail_demux(source)?;
-    let output=tempfile::Builder::new().prefix("ifoto-thumb-").suffix(".png").tempfile().ok()?;
+    let output=tempfile::Builder::new().prefix("ipixly-thumb-").suffix(".png").tempfile().ok()?;
     let mut cmd=command(exe);
     cmd.args(["-hide_banner","-loglevel","error","-nostdin","-y","-max_alloc","134217728",
         "-protocol_whitelist","file,pipe","-threads","1","-probesize","8388608","-analyzeduration","3000000","-f",demuxer]);
@@ -168,7 +168,7 @@ fn remux_using(exe:&Path,source:&Path,cancel:&AtomicBool)->Option<tempfile::Name
     if !before.is_file()||before.len()==0||before.len()>OUTPUT_MAX{return None}
     let modified=before.modified().ok()?;
     let demuxer=video_format(source)?;
-    let output=tempfile::Builder::new().prefix("ifoto-play-").suffix(".mp4").tempfile().ok()?;
+    let output=tempfile::Builder::new().prefix("ipixly-play-").suffix(".mp4").tempfile().ok()?;
     if fs4::available_space(output.path().parent()?).ok()?<OUTPUT_MAX+512*1024*1024{return None}
     let mut cmd=command(exe);
     cmd.args(["-hide_banner","-loglevel","error","-nostdin","-y","-protocol_whitelist","file,pipe","-f",demuxer]);
@@ -278,7 +278,7 @@ static EXTERNAL_ACTIVE:AtomicBool=AtomicBool::new(false);
 struct ExternalSlot;
 impl Drop for ExternalSlot{fn drop(&mut self){EXTERNAL_ACTIVE.store(false,Ordering::Release);}}
 fn known_ffplay(cancel:&AtomicBool)->Option<PathBuf>{
-    let configured=std::env::var_os("IFOTO_FFPLAY_EXE").map(PathBuf::from);
+    let configured=std::env::var_os("IPIXLY_FFPLAY_EXE").or_else(||std::env::var_os("IFOTO_FFPLAY_EXE")).map(PathBuf::from);
     for p in configured{
         if !p.is_absolute()||!p.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.eq_ignore_ascii_case("ffplay.exe")){continue}
         let Ok(p)=p.canonicalize()else{continue};if !p.is_file(){continue}
@@ -303,7 +303,7 @@ pub async fn archive_video_external_open(state:State<'_,Mutex<AppState>>,archive
     if EXTERNAL_ACTIVE.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).is_err(){return Err("Внешний плеер уже открыт. Закройте его перед следующим видео.".into())}
     let guard=ExternalSlot;let cancel=Arc::new(AtomicBool::new(false));let monitor_cancel=cancel.clone();
     let (tx,rx)=std::sync::mpsc::sync_channel::<Result<(),String>>(1);
-    std::thread::Builder::new().name("ifoto-external-video".into()).spawn(move||{
+    std::thread::Builder::new().name("ipixly-external-video".into()).spawn(move||{
         let _slot=guard;
         let prepared=(||{
             if worker.stop.load(Ordering::Acquire)||monitor_cancel.load(Ordering::Acquire){return Err("Архив закрыт".to_string())}

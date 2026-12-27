@@ -1,9 +1,9 @@
 <script lang="ts">
     import FriendlyError from './FriendlyError.svelte';
-    import {createEventDispatcher,onDestroy} from 'svelte';
+    import {createEventDispatcher,onMount,onDestroy} from 'svelte';
     import {invoke} from '@tauri-apps/api/core';
     import QueueToggle from './QueueToggle.svelte';
-    import {bytesLabel,stateLabel,sourceLabel,friendlyError,queueProgress,statusLabel,type QueueSummary,type RuntimeProgress,type QueueJob,type QueueRate,type Preparation,type QueueAction} from './queueStatus';
+    import {bytesLabel,stateLabel,sourceLabel,friendlyError,queueProgress,queueMediaProgress,statusLabel,type QueueSummary,type RuntimeProgress,type QueueJob,type QueueRate,type Preparation,type QueueAction} from './queueStatus';
     export let summary:QueueSummary|null=null;
     export let runtime:RuntimeProgress|null=null;
     export let preparation:Preparation|null=null;
@@ -11,6 +11,17 @@
     export let jobs:QueueJob[]=[];
     export let compact=false;
     export let manual=false;
+    export let unified=false;
+    export let activityLabel='';
+    export let source:'all'|'usb'|'wifi'|'icloud'='all';
+    const sources = [
+        {key:'all', label:'Все'}, {key:'usb', label:'USB'},
+        {key:'wifi', label:'Wi-Fi'}, {key:'icloud', label:'iCloud'}
+    ] as const;
+    let scopedSummary:QueueSummary|null=null;
+    let paged=false, loadingMore=false;
+    $: presentedSummary=unified&&source!=='all'?scopedSummary:summary;
+    $: presentedRuntime=unified&&source!=='all'?null:runtime;
     export let toggleAction:QueueAction='none';
     export let toggleBusy=false;
     export let toggleDisabled=false;
@@ -26,32 +37,65 @@
     const basename=(p:string)=>p.split(/[\\/]/).pop()??p;
     const fmtDate=(d:string|undefined)=>{if(!d)return '';const parsed=new Date(d.replace(' ','T')+(d.includes('Z')?'':'Z'));return Number.isNaN(parsed.getTime())?'':parsed.toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})};
 
-    $: state=summary?statusLabel(summary,runtime,preparation):preparation?.active?'Подготовка очереди':runtime?.paused?'На паузе':runtime?.running?'Выполняется импорт':'Очередь';
-    $: progress=queueProgress(summary,runtime);
-    $: progressValue=progress.done;
-    $: progressMax=Math.max(progress.total,1);
-    $: percent=progress.percent;
+    $: state=activityLabel||(presentedSummary?statusLabel(presentedSummary,presentedRuntime,preparation):preparation?.active?'Подготовка очереди':runtime?.paused?'На паузе':runtime?.running?'Выполняется импорт':'Очередь');
+    $: progress=queueProgress(presentedSummary,presentedRuntime);
+    $: media=queueMediaProgress(presentedSummary);
+    $: displayed=media?.exact?{done:media.done,total:media.objects,percent:media.percent}:progress;
+    $: progressValue=displayed.done;
+    $: progressMax=Math.max(displayed.total,1);
+    $: percent=displayed.percent;
     $: miniVisible=!!preparation?.active||!!(summary?.total??runtime?.total)||!!runtime?.running||toggleBusy||!!controlError;
-    $: counts=summary?[
-        {label:'Ожидают',value:summary.discovered+summary.queued,kind:'queued'},
-        {label:'Копируются',value:summary.copying,kind:'copying'},
-        {label:'Проверяются',value:summary.verifying,kind:'verifying'},
-        {label:'Готово',value:summary.done,kind:'done'},
-        {label:'На паузе',value:summary.paused,kind:'paused'},
-        {label:'Ошибки',value:summary.error,kind:'error'},
-        {label:'Недоступны',value:summary.source_unavailable,kind:'source_unavailable'}
+    $: counts=presentedSummary?[
+        {label:'Ожидают',value:presentedSummary.discovered+presentedSummary.queued,kind:'queued'},
+        {label:'Копируются',value:presentedSummary.copying,kind:'copying'},
+        {label:'Проверяются',value:presentedSummary.verifying,kind:'verifying'},
+        {label:'Готово',value:presentedSummary.done,kind:'done'},
+        {label:'На паузе',value:presentedSummary.paused,kind:'paused'},
+        {label:'Ошибки',value:presentedSummary.error,kind:'error'},
+        {label:'Недоступны',value:presentedSummary.source_unavailable,kind:'source_unavailable'}
     ]:[];
     let filter:'all'|'active'|'problems'|'done'|'history'|'all_imports'='all';
     const filterOptions:{key:typeof filter;label:string}[]=[{key:'all',label:'Все'},{key:'active',label:'В работе'},{key:'problems',label:'Проблемы'},{key:'done',label:'Готово'},{key:'history',label:'История'},{key:'all_imports',label:'Все импорты'}];
     let expandedId:number|null=null;
     let pageJobs:QueueJob[]|null=null,pageNext:number|null=null,pageBusy=false,pageError='',archiveBusy=false,localRetrying:number[]=[],archiveNote='',confirmArchive=false,generation=0;
     let seenRefresh=refreshKey;
-    $: if(refreshKey!==seenRefresh){seenRefresh=refreshKey;if(!compact){pageJobs=null;pageNext=null;expandedId=null;void loadPage(filter)}}
+    $: if(refreshKey!==seenRefresh){seenRefresh=refreshKey;if(!compact){paged=false;void loadPage(filter)}}
+    onMount(()=>{
+        if(!unified||compact)return;
+        void loadPage(filter);
+        const timer=setInterval(()=>{
+            if(!pageBusy&&!paged)void loadPage(filter,null,true);
+        },2500);
+        return ()=>clearInterval(timer);
+    });
     onDestroy(()=>generation++);
-    async function loadPage(next:typeof filter,before:number|null=null){
-        const token=++generation;pageBusy=true;pageError='';
-        try{const page=await invoke<{jobs:QueueJob[];next:number|null}>(manual&&next!=='history'&&next!=='all_imports'?'get_manual_jobs_page':'get_jobs_page',{filter:next==='all_imports'?'all':next,before});if(token!==generation)return;pageJobs=before===null?page.jobs:[...(pageJobs??[]),...page.jobs];pageNext=page.next;}
-        catch(e){if(token===generation)pageError=String(e)}finally{if(token===generation)pageBusy=false}
+    async function loadPage(next:typeof filter,before:number|null=null,background=false){
+        const token=++generation,selectedSource=source;
+        pageBusy=true;loadingMore=before!==null;
+        if(!background)pageError='';
+        try{
+            const combined=unified||!manual||next==='history'||next==='all_imports';
+            const args={filter:next==='all_imports'?'all':next,before,source:unified?selectedSource:undefined};
+            const [page,filteredSummary]=await Promise.all([
+                invoke<{jobs:QueueJob[];next:number|null}>(combined?'get_jobs_page':'get_manual_jobs_page',args),
+                unified&&selectedSource!=='all'?invoke<QueueSummary>('get_queue_summary',{source:selectedSource}):null,
+            ]);
+            if(token!==generation||selectedSource!==source)return;
+            const previous=pageJobs??[];
+            const existing=new Set(previous.map(j=>j.id));
+            pageJobs=before===null?page.jobs:[...previous,...page.jobs.filter(j=>!existing.has(j.id))];
+            if(before!==null)paged=true;
+            pageNext=page.next;scopedSummary=filteredSummary;pageError='';
+        }catch(e){
+            if(token===generation&&(!background||!pageJobs))pageError=String(e);
+        }finally{
+            if(token===generation){pageBusy=false;loadingMore=false;}
+        }
+    }
+    function chooseSource(next:typeof source){
+        if(source===next)return;
+        source=next;scopedSummary=null;
+        chooseFilter('all');
     }
     async function archiveDone(){
         if(archiveBusy||!summary?.done||!confirmArchive)return;
@@ -59,9 +103,9 @@
         try{const n=await invoke<number>(manual?'archive_completed_manual_jobs':'archive_completed_jobs');archiveNote='Перенесено в историю: '+n.toLocaleString('ru-RU')+'. Остальные записи сохранены.';dispatch('changed');chooseFilter(summary.error||summary.source_unavailable?'problems':'all')}
         catch(e){pageError=String(e)}finally{archiveBusy=false}
     }
-    $: visibleJobs=pageJobs??jobs.filter(j=>filter==='all'||filter==='all_imports'||filter==='active'&&['discovered','queued','copying','verifying','paused'].includes(j.state)||filter==='problems'&&['error','source_unavailable'].includes(j.state)||filter==='done'&&j.state==='done');
+    $: visibleJobs=pageJobs??(unified&&source!=='all'?[]:jobs).filter(j=>filter==='all'||filter==='all_imports'||filter==='active'&&['discovered','queued','copying','verifying','paused'].includes(j.state)||filter==='problems'&&['error','source_unavailable'].includes(j.state)||filter==='done'&&j.state==='done');
     $: if(expandedId!==null&&!visibleJobs.some(j=>j.id===expandedId))expandedId=null;
-    function chooseFilter(next:typeof filter){filter=next;expandedId=null;pageJobs=null;pageNext=null;void loadPage(next)}
+    function chooseFilter(next:typeof filter){filter=next;expandedId=null;pageJobs=null;pageNext=null;paged=false;void loadPage(next)}
     async function retry(id:number){
         if(id<=0||filter==="history"||filter==='all_imports'||localRetrying.includes(id)||retryingIds.includes(id))return;
         localRetrying=[...localRetrying,id];pageError='';
@@ -75,15 +119,16 @@
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14M5 11h14M5 16h8"/><path d="m16 16 2 2 4-4"/></svg><strong>{manual?'USB / ПК':'Очередь'}</strong>
             </button>
             <div class="mini-progress" role="status">
-                <span class="mini-state" title={state}><i class:problem={!!(summary?.error||summary?.source_unavailable)} class:complete={state==="Готово"} class:paused={state==='На паузе'||runtime?.paused} class:working={!!runtime?.running&&!runtime?.paused}></i><span>{state==="Очередь пуста"?"Пусто":state==="Очередь"?"Нет данных":state}</span></span>
-                <QueueToggle action={toggleAction} busy={toggleBusy} disabled={toggleDisabled} alwaysVisible on:toggle={e=>dispatch("toggle",e.detail)}/>{#if cancelAvailable||cancelBusy}<button type="button" class="queue-cancel" aria-label="Отменить очередь" title={cancelReason} disabled={cancelDisabled||cancelBusy} on:click={()=>dispatch("cancel")}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg></button>{/if}
-                {#if miniVisible}
+                <span class="mini-state" title={state}><i class:problem={!!(summary?.error||summary?.source_unavailable)} class:complete={state==="Готово"} class:paused={state==='На паузе'||runtime?.paused} class:working={!!activityLabel||!!runtime?.running&&!runtime?.paused}></i><span>{state==="Очередь пуста"?"Пусто":state==="Очередь"?"Нет данных":state}</span></span>
+                {#if !unified}<QueueToggle action={toggleAction} busy={toggleBusy} disabled={toggleDisabled} alwaysVisible on:toggle={e=>dispatch("toggle",e.detail)}/>{#if cancelAvailable||cancelBusy}<button type="button" class="queue-cancel" aria-label="Отменить очередь" title={cancelReason} disabled={cancelDisabled||cancelBusy} on:click={()=>dispatch("cancel")}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg></button>{/if}
+                {/if}
+                {#if miniVisible&&(!activityLabel||media?.exact)}
                 {#if preparation?.active}
                     <progress aria-label="Подготовка очереди" max={Math.max(preparation.total,1)} value={preparation.prepared}></progress>
-                    <span class="mini-count">{n(preparation.prepared)} / {n(preparation.total)}</span>
+                    <span class="mini-count">{n(preparation.prepared)} / {n(preparation.total)} файлов</span>
                 {:else}
-                    <progress aria-label={summary?'Готовые записи очереди':'Обработанные записи сессии'} max={progressMax} value={progressValue}></progress>
-                    <span class="mini-count">{n(progressValue)} / {n(progress.total)}</span>
+                    <progress aria-label={media?.exact?'Объекты с готовыми заданиями':summary?'Готовые записи очереди':'Обработанные записи сессии'} max={progressMax} value={progressValue}></progress>
+                    <span class="mini-count" title={media?.exact?`${n(progress.done)} из ${n(progress.total)} файлов · только текущие задания`:undefined}>{n(progressValue)} / {n(displayed.total)} {media?.exact?'объектов':'файлов'}</span>
                     {#if summary}<small>{percent}%</small>{/if}
                 {/if}
                 {/if}
@@ -93,37 +138,48 @@
 {:else}
 <div class="queue-panel">
     <header class="queue-heading"><h1>{manual?'Ручная очередь':'Очередь импорта'}</h1><div class="queue-heading-actions"><span class="queue-status" class:paused={state==='На паузе'}>{state}</span>{#if cancelAvailable||cancelBusy}<button type="button" class="queue-cancel" aria-label="Отменить очередь" title={cancelReason} disabled={cancelDisabled||cancelBusy} on:click={()=>dispatch("cancel")}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg></button>{/if}</div></header>
+    {#if unified}
+        <nav class="source-tabs filters" aria-label="Источник импорта">
+            {#each sources as option}
+                <button type="button" class:active={source===option.key} aria-pressed={source===option.key} on:click={()=>chooseSource(option.key)}>{option.label}</button>
+            {/each}
+        </nav>
+        <slot name="controls" {source}/>
+    {/if}
     {#if controlError}<FriendlyError message={controlError} fallback="Не удалось изменить очередь."/>{/if}
     {#if preparation?.active}
-        <section class="queue-card preparation" role="status"><div class="card-title"><strong>Подготовка файлов</strong><span>{n(preparation.prepared)} / {n(preparation.total)}</span></div><progress aria-label="Подготовка" max={Math.max(preparation.total,1)} value={preparation.prepared}></progress><p>{preparation.committed?'Записи сохранены.':'Файлы ещё не копируются.'}</p></section>
+        <section class="queue-card preparation" role="status"><div class="card-title"><strong>Подготовка файлов</strong><span>{n(preparation.prepared)} / {n(preparation.total)} файлов</span></div><progress aria-label="Подготовка" max={Math.max(preparation.total,1)} value={preparation.prepared}></progress><p>{preparation.committed?'Записи сохранены.':'Файлы ещё не копируются.'}</p></section>
     {/if}
-    {#if summary}
+    {#if presentedSummary}
+        {@const summary=presentedSummary}
         <section class="queue-card total-card">
-            <div class="card-title"><div class="total-count" title="Счётчик оригинальных файлов: Live Photo обычно состоит из фото и видео"><span class="caption">Файлов готово</span><strong class="big">{n(summary.done)} <span>из {n(summary.total)}</span></strong></div><span class="big-percent">{percent}%</span></div>
-            <progress aria-label={summary?'Готовые записи очереди':'Обработанные записи сессии'} max={progressMax} value={progressValue}></progress>
-            <div class="bytes-line"><span>Проверено {bytesLabel(summary.verified_bytes)} из {bytesLabel(summary.known_total_bytes)}{summary.unknown_sizes?' известного объёма':''}</span>{#if summary.unknown_sizes}<span>Без размера: {n(summary.unknown_sizes)}</span>{/if}</div>
+            {#if media&&!media.exact&&media.objects>0}<p class="object-count-note"><b>Подтверждено объектов: {n(media.objects)}</b> · заданий по ним готово: {n(media.done)}. Ещё {n(media.unknownFiles)} файлов без подтверждённой связи; общий счётчик объектов неизвестен.</p>{/if}
+            <div class="card-title"><div class="total-count" title={media?.exact?'Завершены все текущие задания по объекту. Это не доказательство, что все возможные ресурсы источника уже в очереди.':'Счётчик оригинальных файлов: Live Photo обычно состоит из фото и видео'}><span class="caption">{media?.exact?'Объекты с готовыми заданиями':'Файлов готово'}</span><strong class="big">{n(displayed.done)} <span>из {n(displayed.total)}</span></strong></div><span class="big-percent">{percent}%</span></div>
+            <progress aria-label={media?.exact?'Объекты с готовыми заданиями':summary?'Готовые записи очереди':'Обработанные записи сессии'} max={progressMax} value={progressValue}></progress>
+            {#if media?.exact}<p class="object-count-note">Файлов готово: {n(summary.done)} из {n(summary.total)}. Учтены только текущие задания, Live Photo с подтверждённой связью — один объект.</p>
+            {:else if !media?.objects}<p class="object-count-note">Объекты в очереди: неизвестно. Live Photo может состоять из двух файлов. Прогресс показан по отдельным файлам.</p>{/if}<div class="bytes-line"><span>Проверено {bytesLabel(summary.verified_bytes)} из {bytesLabel(summary.known_total_bytes)}{summary.unknown_sizes?' известного объёма':''}</span>{#if summary.unknown_sizes}<span>Без размера: {n(summary.unknown_sizes)}</span>{/if}</div>
             <div class="queue-states" aria-label="Состояния файлов">
                 {#each counts as entry}
                     <div class="state-card" class:empty={entry.value===0}><span class={'state-dot '+entry.kind}></span><span>{entry.label}</span><strong>{n(entry.value)}</strong></div>
                 {/each}
             </div>
-            {#if rate}<p class="rate">{Math.round(rate.filesPerMinute).toLocaleString('ru-RU')} файлов/мин · {bytesLabel(rate.verifiedBytesPerSecond)}/с в среднем</p>{/if}
-            {#if summary.done>0}<div class="finish-actions"><button class="retry-button" type="button" disabled={archiveBusy||!!preparation?.active||summary.copying+summary.verifying>0||(!runtime?.paused&&summary.queued+summary.discovered>0)} on:click={()=>confirmArchive=!confirmArchive}>В историю ({n(summary.done)})</button>{#if confirmArchive}<p>Убрать готовые файлы из очереди? Оригиналы останутся в архиве.</p><button class="retry-button" type="button" disabled={archiveBusy||!!preparation?.active||summary.copying+summary.verifying>0||(!runtime?.paused&&summary.queued+summary.discovered>0)} on:click={archiveDone}>Подтвердить</button><button class="retry-button" type="button" on:click={()=>confirmArchive=false}>Отмена</button>{/if}</div>{/if}
+            {#if rate&&(!unified||source==='all')}<p class="rate">{Math.round(rate.filesPerMinute).toLocaleString('ru-RU')} файлов/мин · {bytesLabel(rate.verifiedBytesPerSecond)}/с в среднем</p>{/if}
+            {#if summary.done>0&&(!unified||source==='all')}<div class="finish-actions"><button class="retry-button" type="button" disabled={archiveBusy||!!preparation?.active||summary.copying+summary.verifying>0||(!runtime?.paused&&summary.queued+summary.discovered>0)} on:click={()=>confirmArchive=!confirmArchive}>В историю ({n(summary.done)})</button>{#if confirmArchive}<p>Убрать готовые файлы из очереди? Оригиналы останутся в архиве.</p><button class="retry-button" type="button" disabled={archiveBusy||!!preparation?.active||summary.copying+summary.verifying>0||(!runtime?.paused&&summary.queued+summary.discovered>0)} on:click={archiveDone}>Подтвердить</button><button class="retry-button" type="button" on:click={()=>confirmArchive=false}>Отмена</button>{/if}</div>{/if}
             {#if summary.error||summary.source_unavailable}<button class="retry-button" type="button" on:click={()=>chooseFilter('problems')}>Файлы с ошибками ({n(summary.error+summary.source_unavailable)})</button>{/if}
             {#if archiveNote}<p role="status">{archiveNote}</p>{/if}
-            {#if summary.archived_done||summary.archived_cancelled||summary.archived_errors}<p>В истории: {n(summary.archived_done??0)} готово{#if summary.archived_cancelled} · {n(summary.archived_cancelled)} отменено{/if}{#if summary.archived_errors} · {n(summary.archived_errors)} с ошибками/недоступно{/if}</p>{/if}
-            {#if summary.paused||summary.source_unavailable}<p class="resume-note">Подключите устройство и продолжите импорт.</p>{/if}
+            {#if summary.archived_done||summary.archived_cancelled||summary.archived_errors}<p>Записи файлов в истории: {n(summary.archived_done??0)} готово{#if summary.archived_cancelled} · {n(summary.archived_cancelled)} отменено{/if}{#if summary.archived_errors} · {n(summary.archived_errors)} с ошибками/недоступно{/if}</p>{/if}
+            {#if !unified&&(summary.paused||summary.source_unavailable)}<p class="resume-note">Подключите устройство и продолжите импорт.</p>{/if}
         </section>
-    {:else if runtime}
-        <section class="queue-card"><div class="card-title"><strong>Обработано за сессию</strong><span>{n(runtime.done)} / {n(runtime.total)}</span></div><progress aria-label="Обработанные записи сессии" max={Math.max(runtime.total,1)} value={runtime.done}></progress><p></p></section>
+    {:else if presentedRuntime}
+        <section class="queue-card"><div class="card-title"><strong>Обработано файлов за сеанс</strong><span>{n(presentedRuntime.done)} / {n(presentedRuntime.total)}</span></div><progress aria-label="Обработанные записи сессии" max={Math.max(presentedRuntime.total,1)} value={presentedRuntime.done}></progress></section>
     {/if}
-    {#if runtime&&(!summary||summary.total>0)&&(runtime.imported||runtime.duplicates||runtime.failed)}
-        <div class="session-line">За сеанс: {n(runtime.imported)} новых · {n(runtime.duplicates)} уже были · {n(runtime.failed)} ошибок/недоступных</div>
+    {#if presentedRuntime&&runtime&&(!summary||summary.total>0)&&(runtime.imported||runtime.duplicates||runtime.failed)}
+        <div class="session-line">Файлы за сеанс: {n(runtime.imported)} новых · {n(runtime.duplicates)} уже были · {n(runtime.failed)} ошибок/недоступных</div>
     {/if}
     <section class="journal">
         <div class="journal-head"><div><h2>Файлы</h2></div>
             <div class="filters" aria-label="Фильтр списка">
-                {#each filterOptions as option}
+                {#each filterOptions.filter(option=>!unified||option.key!=='all_imports') as option}
                     <button type="button" class:active={filter===option.key} aria-pressed={filter===option.key} on:click={()=>chooseFilter(option.key)}>{option.label}</button>
                 {/each}
             </div>
@@ -152,10 +208,10 @@
                     {/if}
                 {/each}
             </div>
-        {:else}
+        {:else if !pageError}
             <div class="queue-empty">{#if jobs.length}<strong>Нет файлов в этой группе</strong><p>Выберите другой фильтр.</p>{:else}<strong>Пока нет файлов</strong><p>Выберите фото на iPhone или папку на ПК.</p>{/if}</div>
         {/if}
-        {#if pageBusy}<p role="status">Загрузка записей…</p>{:else if pageNext!==null}<button class="retry-button" type="button" on:click={()=>loadPage(filter,pageNext)}>Загрузить ещё</button>{:else if pageJobs===null&&jobs.length>=50}<button class="retry-button" type="button" on:click={()=>loadPage(filter)}>Показать все страницы</button>{/if}
+        {#if loadingMore||pageBusy&&pageJobs===null}<p role="status">Загрузка записей…</p>{:else if pageNext!==null}<button class="retry-button" type="button" disabled={pageBusy} on:click={()=>loadPage(filter,pageNext)}>Загрузить ещё</button>{:else if pageJobs===null&&jobs.length>=50}<button class="retry-button" type="button" on:click={()=>loadPage(filter)}>Показать все страницы</button>{/if}
     </section>
 </div>
 {/if}
@@ -179,6 +235,9 @@ progress{appearance:none;border:0;border-radius:5px;background:var(--control-tra
 .queue-empty{text-align:center;padding:25px;color:var(--text-secondary);font-size:12px}.queue-empty strong{color:var(--text-primary)}.queue-empty p{margin:5px 0}
 @media(max-width:900px){.queue-mini{gap:5px;padding:0 6px}.mini-title strong{display:none}.mini-state{max-width:120px}.mini-progress progress{min-width:26px}.mini-state{font-size:11px}.mini-progress{gap:6px}.mini-progress small{display:none}.mini-progress progress{max-width:150px}.queue-panel{padding:11px}.job-row{gap:5px;padding:5px 7px;grid-template-columns:minmax(90px,1.5fr) minmax(62px,.75fr) minmax(78px,1fr) minmax(52px,.5fr) 23px}.filters button{padding:5px 6px}}
 .queue-heading-actions{display:flex;align-items:center;gap:5px}
+.source-tabs{width:max-content;max-width:100%;margin:0 auto 12px}
+.source-tabs button{min-width:54px}
+@media(max-width:620px){.source-tabs button{min-width:44px}.filters{flex-wrap:wrap}}
 .queue-cancel{width:25px;height:25px;display:grid;place-items:center;flex:none;border:1px solid var(--border);border-radius:7px;background:transparent;color:var(--text-secondary);padding:3px;cursor:pointer}
 .queue-cancel svg{width:17px;height:17px}.queue-cancel:hover:not(:disabled){color:var(--danger);background:var(--danger-bg);border-color:var(--danger-border)}.queue-cancel:disabled{opacity:.45;cursor:default}
 .job-pill.cancelled i{background:var(--status-neutral)}

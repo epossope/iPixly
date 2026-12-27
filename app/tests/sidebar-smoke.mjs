@@ -109,7 +109,7 @@ try{
  assert.equal(await ev("window.__mock.calls.set_archive"),1);
  const settingsScreenshot=await screenshot('minimal-settings');
  await call('Page.reload');await wait("document.querySelector('.sidebar.rail')");
- assert(await ev("localStorage.getItem('ifoto-sidebar-collapsed-v1')==='1'"));
+ assert(await ev("localStorage.getItem('ipixly-sidebar-collapsed-v1')==='1'"));
  await ev("document.querySelector('[aria-label=\"Развернуть панель\"]').click()");
  await wait("!document.querySelector('.sidebar.rail')");
  assert.equal(errors.length,0);console.log('SCREENSHOTS',expandedScreenshot,railScreenshot,settingsScreenshot);

@@ -1,10 +1,10 @@
-//! Tauri command handlers (ТЗ §6): thin wrappers over ifoto-core.
+//! Tauri command handlers (ТЗ §6): thin wrappers over ipixly-core.
 //! Every command works on the real archive the user opened; no stubs.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 use sha2::{Digest,Sha256};
 use tauri_plugin_dialog::DialogExt;
@@ -79,7 +79,7 @@ fn config_of(archive: Option<&Archive>) -> ConfigDto {
     }
 }
 
-pub(crate) fn to_dto(a:&Archive,items:Vec<ifoto_core::catalog::LibraryItem>)->Vec<ItemDto>{
+pub(crate) fn to_dto(a:&Archive,items:Vec<ipixly_core::catalog::LibraryItem>)->Vec<ItemDto>{
     let links:std::collections::HashMap<_,_>=a.catalog.live_links().unwrap_or_default().into_iter().map(|l|(l.sha256.clone(),l)).collect();
     items.into_iter().map(|i|{
         let link=links.get(&i.sha256);
@@ -202,7 +202,7 @@ pub async fn import_folder(
         let _gate=worker.gate.lock().map_err(|_|"Очередь недоступна".to_string())?;
         if worker.stop.load(std::sync::atomic::Ordering::Acquire) {return Err("Архив закрыт".into());}
         if worker.resetting.load(std::sync::atomic::Ordering::Acquire)||worker.queue_epoch.load(std::sync::atomic::Ordering::Acquire)!=epoch{return Err("Выбор отменён при завершении очереди; выберите файлы снова".into())}
-        let jobs=ifoto_core::jobs::JobManager::open(&meta.join("queue.db")).map_err(|e|e.to_string())?;
+        let jobs=ipixly_core::jobs::JobManager::open(&meta.join("queue.db")).map_err(|e|e.to_string())?;
         if worker.paused.load(std::sync::atomic::Ordering::Acquire) {jobs.pause();}
         let queued=crate::importer::enqueue_folder(&jobs,&selected)?;
         worker.begin_batch(jobs.folder_pending().map_err(|e|e.to_string())?);
@@ -247,6 +247,18 @@ pub fn retry_job(state: State<'_,Mutex<AppState>>,sessions:State<'_,crate::usb_s
 pub async fn usb_devices()->Result<Vec<String>,String>{
     tauri::async_runtime::spawn_blocking(|| crate::usb::runtime()?.block_on(crate::usb::devices()))
         .await.map_err(|e|e.to_string())?
+}
+
+#[tauri::command]
+pub async fn usb_setup_apple_devices(window:tauri::WebviewWindow)->Result<bool,String>{
+    if window.label()!="main"{return Err("Недоступно".into())}
+    let outcome=tauri::async_runtime::spawn_blocking(||crate::apple_components::run(true))
+        .await.map_err(|_|"Не удалось проверить компоненты Apple".to_owned())?;
+    match outcome {
+        0 => Ok(true),
+        21 => Ok(false),
+        _ => Err("Откройте Microsoft Store, чтобы установить Apple Devices".into()),
+    }
 }
 
 /// Explicit fixed official Store page, never downloads or installs drivers.
@@ -340,7 +352,7 @@ pub async fn usb_enqueue(app:AppHandle,state:State<'_,Mutex<AppState>>,device:St
         let _gate=worker.gate.lock().map_err(|_|"Очередь недоступна")?;
         if worker.stop.load(std::sync::atomic::Ordering::Acquire){return Err("Архив закрыт".into())}
         if worker.resetting.load(std::sync::atomic::Ordering::Acquire)||worker.queue_epoch.load(std::sync::atomic::Ordering::Acquire)!=epoch{return Err("Выбор отменён при завершении очереди; выберите файлы снова".into())}
-        let jobs=ifoto_core::jobs::JobManager::open(&meta.join("queue.db")).map_err(|e|e.to_string())?;
+        let jobs=ipixly_core::jobs::JobManager::open(&meta.join("queue.db")).map_err(|e|e.to_string())?;
         if worker.paused.load(std::sync::atomic::Ordering::Acquire){jobs.pause()}
         let total=paths.len().min(u32::MAX as usize) as u32;
         let commit=worker.enqueue_usb_progress(&jobs,&device,&paths,|prepared|{
@@ -392,7 +404,7 @@ pub async fn reindex_live_page(state:State<'_,Mutex<AppState>>,archive_path:Stri
     };
     tauri::async_runtime::spawn_blocking(move||{
         use std::sync::atomic::Ordering;
-        let catalog=ifoto_core::catalog::Catalog::open(&meta.join("catalog.db")).map_err(|e|e.to_string())?;
+        let catalog=ipixly_core::catalog::Catalog::open(&meta.join("catalog.db")).map_err(|e|e.to_string())?;
         let batch=catalog.unindexed_live_resources(after_id,limit).map_err(|e|e.to_string())?;
         let n=batch.len();let mut examined=0;let mut matched=0;let mut unavailable=0;let mut cursor=after_id;let mut bytes=0u64;
         let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
@@ -487,7 +499,7 @@ mod recent_browse_tests{
         for n in 0..137{
             let rel=format!("imported/new-{n}.jpg");let bytes=n.to_string().into_bytes();let sha=Sha256::digest(&bytes).iter().map(|b|format!("{b:02x}")).collect::<String>();
             std::fs::write(root.join(&rel),&bytes).unwrap();let id=a.catalog.upsert_asset(dev,&format!("new-{n}"),"photo",None,None,false,false,false).unwrap();
-            a.catalog.record_resource(id,ifoto_core::catalog::ResourceKind::Original,&rel,bytes.len() as u64,&sha).unwrap();
+            a.catalog.record_resource(id,ipixly_core::catalog::ResourceKind::Original,&rel,bytes.len() as u64,&sha).unwrap();
         }
         let first=merge_browse(&a,to_dto(&a,a.catalog.library().unwrap()),None);assert_eq!(first.len(),129);assert_eq!(a.browse.status().found,129);
         let second=merge_browse(&a,to_dto(&a,a.catalog.library().unwrap()),None);assert_eq!(second.len(),138);assert_eq!(a.browse.status().found,138);
@@ -502,7 +514,7 @@ mod recent_browse_tests{
         let bytes=b"\xff\xd8\xffsynthetic";let sha=Sha256::digest(bytes).iter().map(|b|format!("{b:02x}")).collect::<String>();
         let rel=format!("imported/localsend/{sha}.jpg");std::fs::create_dir_all(root.join("imported/localsend")).unwrap();std::fs::write(root.join(&rel),bytes).unwrap();
         let device=a.catalog.device("localsend","synthetic",None).unwrap();let id=a.catalog.upsert_asset(device,&sha,"photo",None,None,true,false,false).unwrap();
-        a.catalog.record_resource(id,ifoto_core::catalog::ResourceKind::Original,&rel,bytes.len() as u64,&sha).unwrap();
+        a.catalog.record_resource(id,ipixly_core::catalog::ResourceKind::Original,&rel,bytes.len() as u64,&sha).unwrap();
         let rows=merge_browse(&a,to_dto(&a,a.catalog.library().unwrap()),None);assert_eq!(rows.len(),1);assert_eq!(rows[0].asset_id,id);assert!(rows[0].favorite&&rows[0].verified_import&&rows[0].available);
         let orphan=format!("imported/localsend/{}.jpg","a".repeat(64));std::fs::write(root.join(&orphan),bytes).unwrap();std::fs::write(root.join("ordinary.jpg"),bytes).unwrap();
         a.browse=crate::folder_browse::FolderBrowse::start(root);
@@ -611,10 +623,30 @@ pub fn get_jobs(state: State<'_, Mutex<AppState>>) -> Result<Vec<JobDto>, String
 
 #[derive(Serialize)]
 pub struct JobPageDto{jobs:Vec<JobDto>,next:Option<i64>}
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QueueViewSource {
+    All,
+    Usb,
+    Wifi,
+    Icloud,
+}
+
+impl From<QueueViewSource> for ipixly_core::jobs::QueueSource {
+    fn from(source: QueueViewSource) -> Self {
+        match source {
+            QueueViewSource::All => Self::All,
+            QueueViewSource::Usb => Self::Usb,
+            QueueViewSource::Wifi => Self::Wifi,
+            QueueViewSource::Icloud => Self::ICloud,
+        }
+    }
+}
+
 #[tauri::command]
-pub fn get_jobs_page(state:State<'_,Mutex<AppState>>,filter:String,before:Option<i64>)->Result<JobPageDto,String>{
+pub fn get_jobs_page(state:State<'_,Mutex<AppState>>,filter:String,before:Option<i64>,source:Option<QueueViewSource>)->Result<JobPageDto,String>{
     let guard=need_archive(&state)?;let jobs=&guard.archive.as_ref().unwrap().jobs;
-    let mut rows=jobs.journal_page(&filter,before,51).map_err(|e|e.to_string())?;
+    let mut rows=jobs.source_journal_page(source.unwrap_or(QueueViewSource::All).into(),&filter,before,51).map_err(|e|e.to_string())?;
     let more=rows.len()>50;rows.truncate(50);let next=if more{rows.last().map(|j|j.id)}else{None};
     Ok(JobPageDto{jobs:rows.into_iter().map(|j|JobDto{id:j.id,state:j.state,source:j.source,expected_size:j.expected_size,bytes_done:j.bytes_done,rel_path:j.rel_path,attempts:j.attempts,transport:j.transport,last_error:j.last_error,updated_at:j.updated_at}).collect(),next})
 }
@@ -661,7 +693,7 @@ pub async fn cancel_queue(app:AppHandle,state:State<'_,Mutex<AppState>>)->Result
         (guard.archive.as_ref().unwrap().meta.clone(),worker.clone(),QueueResetGuard(worker))
     };
     let owner=worker.clone();let result=tauri::async_runtime::spawn_blocking(move||{
-        let _reset=reset;let jobs=ifoto_core::jobs::JobManager::open(&meta.join("queue.db")).map_err(|e|e.to_string())?;
+        let _reset=reset;let jobs=ipixly_core::jobs::JobManager::open(&meta.join("queue.db")).map_err(|e|e.to_string())?;
         jobs.request_cancel().map_err(|e|e.to_string())?;
         let _gate=owner.gate.lock().map_err(|_|"Очередь недоступна")?;
         // Current lease was synchronous under writer gate.
@@ -678,14 +710,16 @@ pub async fn cancel_queue(app:AppHandle,state:State<'_,Mutex<AppState>>)->Result
 pub struct QueueSummaryDto {
     total:u64,archived_done:u64,archived_errors:u64,archived_cancelled:u64,discovered:u64,queued:u64,copying:u64,verifying:u64,done:u64,paused:u64,error:u64,source_unavailable:u64,
     verified_bytes:u64,known_total_bytes:u64,unknown_sizes:u64,
+    known_media_objects:u64,known_media_done:u64,known_media_files:u64,
 }
 #[tauri::command]
-pub fn get_queue_summary(state:State<'_,Mutex<AppState>>)->Result<QueueSummaryDto,String>{
+pub fn get_queue_summary(state:State<'_,Mutex<AppState>>,source:Option<QueueViewSource>)->Result<QueueSummaryDto,String>{
     let guard=need_archive(&state)?;
-    let s=guard.archive.as_ref().unwrap().jobs.queue_summary().map_err(|e|e.to_string())?;
+    let s=guard.archive.as_ref().unwrap().jobs.source_summary(source.unwrap_or(QueueViewSource::All).into()).map_err(|e|e.to_string())?;
     Ok(QueueSummaryDto{total:s.total,archived_done:s.archived_done,archived_errors:s.archived_errors,archived_cancelled:s.archived_cancelled,discovered:s.discovered,queued:s.queued,copying:s.copying,verifying:s.verifying,
         done:s.done,paused:s.paused,error:s.error,source_unavailable:s.source_unavailable,
-        verified_bytes:s.verified_bytes,known_total_bytes:s.known_total_bytes,unknown_sizes:s.unknown_sizes})
+        verified_bytes:s.verified_bytes,known_total_bytes:s.known_total_bytes,unknown_sizes:s.unknown_sizes,
+        known_media_objects:s.known_media_objects,known_media_done:s.known_media_done,known_media_files:s.known_media_files})
 }
 #[tauri::command]
 pub fn get_manual_queue_summary(state:State<'_,Mutex<AppState>>)->Result<QueueSummaryDto,String>{
@@ -693,7 +727,8 @@ pub fn get_manual_queue_summary(state:State<'_,Mutex<AppState>>)->Result<QueueSu
     let s=guard.archive.as_ref().unwrap().jobs.manual_queue_summary().map_err(|e|e.to_string())?;
     Ok(QueueSummaryDto{total:s.total,archived_done:s.archived_done,archived_errors:s.archived_errors,archived_cancelled:s.archived_cancelled,discovered:s.discovered,queued:s.queued,copying:s.copying,verifying:s.verifying,
         done:s.done,paused:s.paused,error:s.error,source_unavailable:s.source_unavailable,
-        verified_bytes:s.verified_bytes,known_total_bytes:s.known_total_bytes,unknown_sizes:s.unknown_sizes})
+        verified_bytes:s.verified_bytes,known_total_bytes:s.known_total_bytes,unknown_sizes:s.unknown_sizes,
+        known_media_objects:s.known_media_objects,known_media_done:s.known_media_done,known_media_files:s.known_media_files})
 }
 #[tauri::command]
 pub fn pause_queue(state: State<'_, Mutex<AppState>>) -> Result<ConfigDto, String> {
@@ -777,7 +812,7 @@ fn known_partial_name(name:&str)->bool{
     stem.strip_prefix("usb-").is_some_and(|v|(6..=16).contains(&v.len())&&v.bytes().all(|b|b.is_ascii_alphanumeric()))
 }
 fn cleanup_partial_root(root:&Path)->Result<u32,String>{
-    let staging=root.join(".ifoto-staging");
+    let staging=ipixly_core::service_paths::staging(root).map_err(|e|e.to_string())?;
     let meta=match std::fs::symlink_metadata(&staging){Ok(m)=>m,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(0),Err(e)=>return Err(e.to_string())};
     if !meta.is_dir()||!ordinary_entry(&meta)||staging.canonicalize().ok().as_ref()!=Some(&staging){return Err("Недопустимая папка временных файлов".into())}
     let _dir=crate::recovery_commands::checked_handle(&staging,true).map_err(|_|"Недоступная папка временных файлов")?;
@@ -846,7 +881,7 @@ pub(crate) fn installation_data(app:&AppHandle)->Result<PathBuf,String>{
 fn normalize_install_archive(app:&AppHandle,root:&Path)->Result<PathBuf,String>{
     let data=installation_data(app)?;
     let previous=app.path().app_local_data_dir().map_err(|_|"Не удалось определить прежний каталог данных")?;
-    ifoto_core::metadata::normalize_archive_selection(root,&data,&previous)
+    ipixly_core::metadata::normalize_archive_selection(root,&data,&previous)
 }
 pub fn open_install_archive(app:&AppHandle,root:PathBuf)->Result<Archive,String>{
     let canonical=normalize_install_archive(app,&root)?;
@@ -909,7 +944,7 @@ pub fn prepare_config_layout(app:&AppHandle)->Result<ConfigLayout,String>{
     let data=installation_data(app)?;
     let dest=data.join("config");
     if ordinary_layout(&dest,true)?{
-        if config_read(&dest.join(CONFIG_MARKER))?.as_deref()!=Some(b"ifoto-install-config-v1"){
+        if !config_read(&dest.join(CONFIG_MARKER))?.as_deref().is_some_and(ipixly_core::service_paths::valid_config_marker){
             return Err("Неопознанный каталог настроек установки. Не перезаписываем существующие данные.".into())
         }
         return Ok(ConfigLayout{path:dest.clone(),stage:None,dest})
@@ -935,12 +970,12 @@ pub fn prepare_config_layout(app:&AppHandle)->Result<ConfigLayout,String>{
         Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
         Err(e)=>return Err(e.to_string()),
     }
-    sync_new(&path.join(CONFIG_MARKER),b"ifoto-install-config-v1")?;
+    sync_new(&path.join(CONFIG_MARKER),ipixly_core::service_paths::CONFIG_MARKER)?;
     Ok(ConfigLayout{path,stage:Some(stage),dest})
 }
 fn settings_file(app:&AppHandle)->Result<PathBuf,String>{
     let dir=installation_data(app)?.join("config");
-    if !ordinary_layout(&dir,true)?||config_read(&dir.join(CONFIG_MARKER))?.as_deref()!=Some(b"ifoto-install-config-v1"){
+    if !ordinary_layout(&dir,true)?||!config_read(&dir.join(CONFIG_MARKER))?.as_deref().is_some_and(ipixly_core::service_paths::valid_config_marker){
         return Err("Каталог настроек установки не готов".into())
     }
     Ok(dir.join("settings.json"))
@@ -1035,9 +1070,9 @@ mod cooperative_resume_tests{
     use super::*;
     use std::sync::atomic::Ordering;
     use std::time::{Duration,Instant};
-    fn setup()->(tempfile::TempDir,Arc<crate::importer::ImporterHandle>,ifoto_core::jobs::JobManager){
+    fn setup()->(tempfile::TempDir,Arc<crate::importer::ImporterHandle>,ipixly_core::jobs::JobManager){
         let d=tempfile::tempdir().unwrap();let meta=d.path().join(".ifoto");
-        let jobs=ifoto_core::jobs::JobManager::open(&meta.join("queue.db")).unwrap();
+        let jobs=ipixly_core::jobs::JobManager::open(&meta.join("queue.db")).unwrap();
         let worker=crate::importer::spawn_parked_importer_at(|_|{},d.path().to_path_buf(),meta,vec![]).unwrap();
         worker.pause();
         (d,worker,jobs)
@@ -1061,7 +1096,7 @@ mod cooperative_resume_tests{
         let (tx,rx)=std::sync::mpsc::channel();
         let thread=std::thread::spawn(move||{
             let r=wait_resume_gate(&auto_copy,&request,||{
-                let j=ifoto_core::jobs::JobManager::open(&meta).map_err(|e|e.to_string())?;
+                let j=ipixly_core::jobs::JobManager::open(&meta).map_err(|e|e.to_string())?;
                 let checked=w.resume_validated_usb(&j,None)?;
                 assert_eq!(checked.matched,0);
                 w.begin_or_extend_batch(checked.pending);w.resume();Ok(())

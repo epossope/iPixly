@@ -2,7 +2,7 @@
 //! initiate an account connection, build a grant, or write a file. Only a
 //! trusted native owner driver can begin/finish an operation. The renderer
 //! receives aggregate counters and a validated opaque selected scope.
-use ifoto_core::cloud_owner_wire::v4::{FailureClass,Progress,RememberSaveOutcome};
+use ipixly_core::cloud_owner_wire::v4::{FailureClass,Progress,RememberSaveOutcome};
 use serde::Serialize;
 use std::{collections::HashMap,sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}}};
 
@@ -147,6 +147,14 @@ pub(crate) struct Inhibit<'a>(&'a AtomicBool);
 impl Drop for Inhibit<'_>{fn drop(&mut self){self.0.store(false,Ordering::Release)}}
 impl CloudSyncRuntime{
     pub(crate) fn busy(&self)->bool{OWNER_MODAL.load(Ordering::Acquire)||self.entries.lock().map_or(true,|m|m.values().any(|e|e.running.is_some()))}
+    /// Non-blocking observation for the tray. Credentials, account details,
+    /// file paths and transient worker failures stay out of the tooltip.
+    pub(crate) fn tray_active(&self) -> Option<bool> {
+        let entries = self.entries.try_lock().ok()?;
+        Some(entries.values().any(|entry| entry.running.is_some() && matches!(entry.phase,
+            Phase::Checking | Phase::Syncing | Phase::Saving | Phase::Pausing)))
+    }
+
     pub(crate) fn inhibit(&self,cancel:bool)->Result<Inhibit<'_>,String>{
         let m=self.entries.lock().map_err(|_|"iCloud state unavailable")?;
         if self.inhibited.load(Ordering::Acquire)||(!cancel&&(OWNER_MODAL.load(Ordering::Acquire)||m.values().any(|e|e.running.is_some()))){return Err("Дождитесь завершения синхронизации iCloud".into())}

@@ -30,7 +30,7 @@
     let selectionNetworks:LanInterface[]=[],selectedIp='',selectionArchive:string|null=null;
     let generation=0,timer:ReturnType<typeof setInterval>|undefined;
     type SetupFlow='usb';
-    let flow:SetupFlow|null=null,flowArchive:string|null=null,flowError='',setupModal:HTMLDialogElement;
+    let flow:SetupFlow|null=null,flowArchive:string|null=null,flowRepairId:string|null=null,flowError='',setupModal:HTMLDialogElement;
     $: flowBusy=action?.kind==='enroll';
     $: canUsb=!!archive&&!action&&!unreachable&&!!status?.available&&!!status.can_enroll&&(selectionNetworks.length<=1||!!selectedIp);
     $: if(setupModal)syncSetupModal(setupModal,flow);
@@ -39,8 +39,13 @@
         if(value&&!dialog.open){dialog.showModal();void tick().then(()=>{if(dialog.open)dialog.querySelector<HTMLElement>('.setup-first')?.focus()})}
         else if(!value&&dialog.open)dialog.close();
     }
-    function openFlow(value:SetupFlow){if(action||flow)return;flowArchive=archive;flowError='';clearNetworks();flow=value}
-    function closeFlow(){if(flowBusy)return;flow=null;flowArchive=null;flowError='';clearNetworks()}
+    function openFlow(value:SetupFlow,repairId:string|null=null){if(action||flow)return;flowArchive=archive;flowRepairId=repairId;flowError='';clearNetworks();flow=value}
+    function repair(d:Device){
+        if(action||flow)return;
+        if(!archive||pathLabel(archive).toLowerCase()!==pathLabel(d.archive).toLowerCase()){issueId=d.id;issue='Выберите прежний архив из этой карточки в настройках, подключите устройство по USB и повторите.';return}
+        openFlow('usb',d.id);
+    }
+    function closeFlow(){if(flowBusy)return;flow=null;flowArchive=null;flowRepairId=null;flowError='';clearNetworks()}
     const phases:Record<string,string>={
         waiting:'Проверка ожидается',checking:'Подключаем iPhone',archive_check:'Сверяем медиатеку',
         queue_check:'Проверка ожидается',queue_busy:'Очередь занята',queue_paused:'Очередь на паузе',
@@ -150,14 +155,14 @@
         try{
             let ip:string|null=selectedIp||null;
             if(!ip){
-                const networks=await invoke<LanInterface[]>('apple_auto_interfaces');
+                const networks=await invoke<LanInterface[]>('apple_auto_interfaces',flowRepairId?{repairId:flowRepairId}:{});
                 if(disposed||ticket!==generation||archive!==root)return;
                 if(networks.length>1){selectionNetworks=networks;selectionArchive=root;return}
                 ip=networks.length===1?networks[0].ip:null;
             }
             if(disposed||ticket!==generation||archive!==root)return;
-            const result=await invoke<Status>('apple_auto_enroll',{lanIp:ip});
-            if(!disposed&&ticket===generation&&archive===root){apply(result);clearNetworks();flow=null;flowArchive=null}
+            const result=await invoke<Status>('apple_auto_enroll',{lanIp:ip,...(flowRepairId?{repairId:flowRepairId}:{})});
+            if(!disposed&&ticket===generation&&archive===root){apply(result);clearNetworks();flow=null;flowArchive=null;flowRepairId=null}
         }catch(e){if(!disposed&&ticket===generation){flowError=failure(e,'Не удалось подключить iPhone. Проверьте USB, доверие и домашнюю сеть.')}}
         finally{if(ticket===generation){action=null;void refresh()}}
     }
@@ -197,6 +202,7 @@
                             {#key d.archive}<WifiReconciliation device={d} {unreachable}/>{/key}
                         {/if}
                         {#if d.enabled&&!busy(d)&&['phone_wait','network_wait','trust_wait','usb_wait','metadata_wait','listing_wait','transfer_wait','archive_error','error','not_ready','partial'].includes(d.phase)&&!(d.phase==='partial'&&summary)&&userText(d.detail)}<small>{userText(d.detail)}</small>{/if}
+                        {#if !busy(d)&&['phone_wait','network_wait','trust_wait','not_ready','error'].includes(d.phase)}<button type="button" class="repair-button" disabled={!!action||unreachable} on:click={()=>repair(d)}>Восстановить подключение</button>{/if}
                         {#if issue&&issueId===d.id}<small class="auto-error" role="alert">{issue}</small>{/if}
                     </div>
                     <div class="phone-actions">
@@ -226,7 +232,7 @@
 <CloudSyncHost {archive} {visible}/>
 <dialog bind:this={setupModal} class="connection-dialog" aria-labelledby="connection-title" on:cancel|preventDefault={closeFlow}>
   {#if flow==='usb'}
-    <div class="dialog-top"><h2 id="connection-title">Подключить iPhone</h2><button type="button" class="dialog-close setup-first" aria-label="Закрыть" disabled={flowBusy} on:click={closeFlow}><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8m0-8-8 8"/></svg></button></div>
+    <div class="dialog-top"><h2 id="connection-title">{flowRepairId?'Восстановить подключение':'Подключить iPhone'}</h2><button type="button" class="dialog-close setup-first" aria-label="Закрыть" disabled={flowBusy} on:click={closeFlow}><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8m0-8-8 8"/></svg></button></div>
     <p class="dialog-subtitle">Разблокируйте iPhone или iPad, подключите по USB и подтвердите доверие к компьютеру.</p>
     <div class="connection-destination"><small>Архив</small><strong title={archive??undefined}>{archive?pathLabel(archive):'Сначала выберите папку архива в настройках'}</strong></div>
     {#if unreachable}<p class="dialog-note">Статус подключения пока недоступен. Дождитесь повторной проверки.</p>
@@ -250,6 +256,7 @@
 .phone-row{display:grid;grid-template-columns:34px minmax(0,1fr) auto;align-items:start;gap:9px;padding:10px 12px;min-width:0;border-bottom:1px solid var(--border-subtle)}
 .wifi-confirm{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12px;padding:4px 0;color:var(--text-secondary)}.wifi-confirm span{flex:1 1 210px}.wifi-stop{color:var(--danger)}.phone-row:last-child{border-bottom:0}.phone-icon{width:32px;height:38px;display:grid;place-items:center;color:var(--text-secondary)}.phone-icon svg{width:27px;height:34px}
 .phone-main{display:grid;gap:3px;min-width:0}.phone-main strong{font-size:14px;font-weight:630;line-height:1.3;overflow-wrap:anywhere}.phone-archive{font-size:11px;color:var(--text-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.phone-status{font-size:11px;color:var(--text-secondary);display:flex;align-items:center;gap:5px;flex-wrap:wrap}.phone-status i{width:7px;height:7px;border-radius:50%;background:var(--status-neutral);flex:none}.phone-status i.ready{background:var(--success)}.phone-status i.working{background:var(--status-working)}.phone-status i.error{background:var(--danger)}.phone-status i.partial{background:var(--status-warning)}.phone-main small{font-size:11px;color:var(--text-secondary);line-height:1.35;overflow-wrap:anywhere}
+.repair-button{justify-self:start;border:0;background:transparent;color:var(--accent);font:inherit;font-size:11px;padding:2px 0;text-align:left;cursor:pointer}.repair-button:disabled{opacity:.5;cursor:default}
 .phone-actions{display:flex;align-items:center;gap:8px;flex:none;padding-top:1px}.sync-button{display:grid;place-items:center;width:30px;height:30px;border:0;background:transparent;color:var(--text-secondary);padding:5px;border-radius:7px;cursor:pointer}.sync-button svg{width:19px;height:19px}.sync-button:hover:not(:disabled){background:var(--hover);color:var(--text-primary)}
 :global(#app) .apple-auto .phone-actions button.auto-switch{box-sizing:border-box;width:37px;height:21px;min-height:21px;min-width:37px;margin:0;padding:2px;border:0;border-radius:20px;display:flex;align-items:center;justify-content:flex-start;background:var(--border-strong);cursor:pointer;flex:none}:global(#app) .apple-auto .phone-actions button.auto-switch.on{background:var(--accent-fill)}.auto-switch span{width:17px;height:17px;background:white;border-radius:50%;box-shadow:0 1px 3px #0003;transition:transform .15s}.auto-switch.on span{transform:translateX(16px)}
 .auto-error,.phone-main .auto-error{color:var(--danger);font-size:12px;overflow-wrap:anywhere}.network-choice{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;font-size:12px;color:var(--text-secondary)}.network-choice select{flex:1;min-width:100px;max-width:280px;height:30px;border:1px solid var(--border);border-radius:7px;color:var(--text-primary);background:var(--bg-secondary);padding:4px 7px}

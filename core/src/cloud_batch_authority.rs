@@ -735,6 +735,30 @@ mod tests{
         assert_eq!(lab.catalog.all_resources().unwrap().len(),1);
     }
     #[test]
+    fn cloud_queue_identity_v4_publish_live_pair_and_standalone(){
+        let lab=Lab::new();let mut b=lab.standalone(1);
+        b.intent=Some(OwnerInput::fixture_archive_intent([1;32],1));let s=source(1,1,2);
+        b.authorize_source(&s).unwrap();
+        let still=ticket(s.clone(),12,wire::Role::Still,wire::Uti::Heic);
+        assert!(matches!(b.decide(&still,due(),&mut||true).unwrap(),V4Decision::Fetch));
+        b.publish_verified(&still,&mut held(MEDIA),Sha256::digest(MEDIA).into(),due(),&mut||true).unwrap();
+        let motion=wire::fixture_ticket(s.clone(),[10;32],[12;32],[6;32],[11;32],[13;32],
+            MEDIA.len() as u64,wire::Role::LiveMotion,wire::Uti::QuickTime);
+        let data=vec![2;MEDIA.len()];
+        assert!(matches!(b.decide(&motion,due(),&mut||true).unwrap(),V4Decision::Fetch));
+        b.publish_verified(&motion,&mut held(&data),Sha256::digest(&data).into(),due(),&mut||true).unwrap();
+        let q=lab.jobs.queue_summary().unwrap();
+        assert_eq!((q.total,q.done,q.known_media_objects,q.known_media_done,q.known_media_files),(2,2,1,1,2));
+        let video=ticket(s,14,wire::Role::Video,wire::Uti::QuickTime);
+        let data=vec![3;MEDIA.len()];
+        assert!(matches!(b.decide(&video,due(),&mut||true).unwrap(),V4Decision::Fetch));
+        b.publish_verified(&video,&mut held(&data),Sha256::digest(&data).into(),due(),&mut||true).unwrap();
+        let q=lab.jobs.queue_summary().unwrap();
+        assert_eq!((q.total,q.done,q.known_media_objects,q.known_media_done,q.known_media_files),(3,3,2,2,3));
+        let resources=lab.catalog.all_resources().unwrap();assert_eq!(resources.len(),3);
+        assert_eq!(resources.iter().map(|r|r.asset_id).collect::<std::collections::BTreeSet<_>>().len(),2);
+    }
+    #[test]
     fn cloud_batch_authority_linked_defers_without_complete_roster_and_mapped_receipt(){
         let mut lab=Lab::new();
         let d=Enrollment::from_verified_usb("aabbcc",[8;32],"fixture._apple-mobdev2._tcp.local").unwrap();

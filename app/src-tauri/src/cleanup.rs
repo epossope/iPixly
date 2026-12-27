@@ -451,7 +451,7 @@ pub fn cleanup_start(window:WebviewWindow,app:AppHandle,state:State<'_,Mutex<App
     }).take(MAX_ROWS).collect::<Vec<_>>();
     let root=a.root.clone();let browse=a.browse.cancel_flag();let token=NEXT.fetch_add(1,Ordering::Relaxed);let stop=Arc::new(AtomicBool::new(false));let snapshot=Arc::new(Mutex::new(Snapshot{progress:Progress{total:inputs.len(),photos_total:inputs.iter().filter(|i|!i.is_video).count(),not_examined:inputs.len(),limited,..Default::default()},results:Vec::new(),proofs:HashMap::new()}));
     let (worker_root,worker_stop,worker_snapshot)=(root.clone(),stop.clone(),snapshot.clone());let bundle=app.path().resource_dir().ok().map(|p|p.join("native-decoder"));
-    std::thread::Builder::new().name("ifoto-cleanup".into()).spawn(move||run(worker_root,inputs,bundle,worker_stop,browse,worker_snapshot,limited)).map_err(|_|"Не удалось начать анализ")?;
+    std::thread::Builder::new().name("ipixly-cleanup".into()).spawn(move||run(worker_root,inputs,bundle,worker_stop,browse,worker_snapshot,limited)).map_err(|_|"Не удалось начать анализ")?;
     *registry=Some(Scan{token,session,root,stop,snapshot});Ok(Start{token})
 }
 #[tauri::command]

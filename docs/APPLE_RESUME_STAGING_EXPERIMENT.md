@@ -1,6 +1,6 @@
 # Докачка оригинала: экспериментальный проверяемый staging (26.12.2026)
 
-Исходник — локальный 3d03cd2. **Не включено в приложение.** Добавлен только `ifoto-core` с feature `experimental-resume-staging` (default off); production adapter, SQLite migration, управление файлом в очереди и интерфейс не менялись. Тесты создают файлы исключительно во временном каталоге. На реальном iPhone/архиве не проверялось.
+Исходник — локальный 3d03cd2. **Не включено в приложение.** Добавлен только `ipixly-core` с feature `experimental-resume-staging` (default off); production adapter, SQLite migration, управление файлом в очереди и интерфейс не менялись. Тесты создают файлы исключительно во временном каталоге. На реальном iPhone/архиве не проверялось.
 
 ## Аудит текущего контура
 
@@ -26,4 +26,4 @@
 
 ## Синтетическая проверка
 
-Команда `cargo test --release --offline --locked -p ifoto-core --features experimental-resume-staging resume_staging --jobs 1 -- --test-threads=1`: 7 passed, 0 failed, 101 filtered; 0,15 с на тесты (36,14 с compile). Проверены сбой после записи хвоста до фиксации offset, replay/сохранение, измененный префикс с прежними метаданными и измененный локальный префикс, неверные device scope/generation/size/архив/файл, возраст/quota, отмена/короткое чтение, exact EOF/post-stat, collision без перезаписи, версия/offset/parser и hardlink. Только синтетические временные файлы.
+Команда `cargo test --release --offline --locked -p ipixly-core --features experimental-resume-staging resume_staging --jobs 1 -- --test-threads=1`: 7 passed, 0 failed, 101 filtered; 0,15 с на тесты (36,14 с compile). Проверены сбой после записи хвоста до фиксации offset, replay/сохранение, измененный префикс с прежними метаданными и измененный локальный префикс, неверные device scope/generation/size/архив/файл, возраст/quota, отмена/короткое чтение, exact EOF/post-stat, collision без перезаписи, версия/offset/parser и hardlink. Только синтетические временные файлы.

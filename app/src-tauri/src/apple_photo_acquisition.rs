@@ -8,7 +8,7 @@ use idevice::afc::{
     opcode::{AfcFopenMode, AfcOpcode},
     packet::AfcPacketHeader,
 };
-use ifoto_core::apple_metadata::{PhotoIndex, read_photo_db};
+use ipixly_core::apple_metadata::{PhotoIndex, read_photo_db};
 use std::{fmt, future::Future, path::Path, time::Duration};
 use tokio::{
     io::AsyncWriteExt,
@@ -316,7 +316,7 @@ async fn snapshot_with_revision(
         // Tempfile uses an unguessable per-process directory under OS temp.
         // No archive path, no device ID, no logs. Drop cleans every failed try.
         let scratch = tempfile::Builder::new()
-            .prefix("ifoto-photos-")
+            .prefix("ipixly-photos-")
             .tempdir()
             .map_err(|_| AcquisitionError::LocalIo)?;
         let local_db = scratch.path().join("Photos.sqlite");
@@ -478,7 +478,7 @@ fn parse(scratch: tempfile::TempDir) -> Result<PhotoIndex> {
     let result=check_wal(&db,&wal).and_then(|_| {
         report=people_probe_output();
         if report.is_some(){
-            ifoto_core::apple_metadata::read_photo_db_with_people_diagnostics(&db)
+            ipixly_core::apple_metadata::read_photo_db_with_people_diagnostics(&db)
         }else{read_photo_db(&db).map(|index|(index,None))}.map_err(|_|AcquisitionError::UnsupportedMetadata)
     });
     // Close removes DB/WAL and the SQLite-generated local -shm, if any.
@@ -528,12 +528,12 @@ pub(crate) async fn read_index_with_fingerprint(
 /// Native-only coherent snapshot path. No raw database retained and no renderer
 /// command; caller owns exact current enrolled connection/binding guard.
 #[cfg(feature="experimental-cloud-phone-roster")]
-pub(crate) async fn read_cloud_roster_with_fingerprint(mut afc:impl SnapshotSource,ctx:ifoto_core::apple_metadata::CloudCommitmentContext)->Result<(PhotoIndex,ifoto_core::apple_metadata::CloudIdentityRoster,[u8;32])>{
+pub(crate) async fn read_cloud_roster_with_fingerprint(mut afc:impl SnapshotSource,ctx:ipixly_core::apple_metadata::CloudCommitmentContext)->Result<(PhotoIndex,ipixly_core::apple_metadata::CloudIdentityRoster,[u8;32])>{
     let scratch=snapshot(&mut afc,Instant::now()+BUDGET).await?;drop(afc);
     tokio::task::spawn_blocking(move||{
         let db=scratch.path().join("Photos.sqlite");let wal=scratch.path().join("Photos.sqlite-wal");
         check_wal(&db,&wal)?;let digest=snapshot_fingerprint(&db,&wal)?;
-        let (index,roster)=ifoto_core::apple_metadata::read_photo_db_with_cloud_roster(&db,&ctx).map_err(|_|AcquisitionError::UnsupportedMetadata)?;
+        let (index,roster)=ipixly_core::apple_metadata::read_photo_db_with_cloud_roster(&db,&ctx).map_err(|_|AcquisitionError::UnsupportedMetadata)?;
         if snapshot_fingerprint(&db,&wal)?!=digest{return Err(AcquisitionError::UnsupportedMetadata)}
         Ok((index,roster,digest))
     }).await.map_err(|_|AcquisitionError::UnsupportedMetadata)?

@@ -1,6 +1,7 @@
 export type QueueSummary = {
     total:number;archived_done?:number;archived_cancelled?:number;archived_errors?:number;discovered:number;queued:number;copying:number;verifying:number;done:number;
     paused:number;error:number;source_unavailable:number;verified_bytes:number;known_total_bytes:number;unknown_sizes:number;
+    known_media_objects?:number;known_media_done?:number;known_media_files?:number;
 };
 export type Preparation={active:boolean;total:number;prepared:number;committed:number};
 export type QueueRate={filesPerMinute:number;verifiedBytesPerSecond:number};
@@ -42,6 +43,17 @@ export function queueProgress(summary:QueueSummary|null,runtime:RuntimeProgress|
     const total=summary?.total??runtime?.total??0;
     const done=summary?.done??runtime?.done??0;
     return {total,done,percent:total>0?Math.min(100,Math.floor(done*100/total)):0};
+}
+/** Logical progress covers current queue records only, not all source
+ * resources (e.g. a Live motion not yet queued). Never infer legacy links. */
+export function queueMediaProgress(s:QueueSummary|null){
+    if(!s)return null;
+    const {known_media_objects:objects,known_media_done:done,known_media_files:files,total}=s;
+    const count=(n:unknown):n is number=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0;
+    if(!count(objects)||!count(done)||!count(files)||!count(total)||!count(s.done)||
+        objects>files||files>total||done>objects||done>s.done||(files>0&&objects===0))return null;
+    return {objects,done,files,unknownFiles:total-files,exact:total>0&&files===total,
+        percent:objects?Math.floor(100*done/objects):0};
 }
 export function pendingCount(s:QueueSummary):number{return s.discovered+s.queued+s.copying+s.verifying+s.paused}
 /** Completed/history-only journals do not occupy the global titlebar. */

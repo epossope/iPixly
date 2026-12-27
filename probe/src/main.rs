@@ -1,8 +1,8 @@
 //! Read-only P0-A probe (ТЗ §2.2, спайк 0-A). Never writes to the phone,
 //! never pairs on its own, never reads anything outside the media areas.
 //!
-//! `ifoto-probe list` — what usbmuxd sees right now (USB and Wi-Fi).
-//! `ifoto-probe scan <udid>` — a short read-only inventory of the test set.
+//! `ipixly-probe list` — what usbmuxd sees right now (USB and Wi-Fi).
+//! `ipixly-probe scan <udid>` — a short read-only inventory of the test set.
 
 mod wifi_direct;
 
@@ -28,7 +28,7 @@ async fn main() {
         },
         Some("scan") => match args.get(2) {
             Some(udid) => scan(udid).await,
-            None => eprintln!("usage: ifoto-probe scan <udid>"),
+            None => eprintln!("usage: ipixly-probe scan <udid>"),
         },
         Some(other) => eprintln!("unknown command {other:?}: use 'list', 'wifi-status' or 'scan <udid>'"),
     }
@@ -106,7 +106,7 @@ async fn scan(udid: &str) {
         return;
     };
 
-    let provider = device.to_provider(addr, "ifoto-probe");
+    let provider = device.to_provider(addr, "ipixly-probe");
     let mut afc = match AfcClient::connect(&provider).await {
         Ok(afc) => afc,
         Err(e) => {

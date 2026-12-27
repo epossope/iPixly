@@ -121,9 +121,9 @@ pub fn select_interface(ip: Ipv4Addr) -> Result<LanInterface, String> {
 #[derive(serde::Serialize)]
 pub struct LanInterfaceDto { ip:String, label:String, kind:String }
 #[tauri::command]
-pub async fn apple_auto_interfaces(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<Vec<LanInterfaceDto>,String>{
+pub async fn apple_auto_interfaces(app:tauri::AppHandle,window:tauri::WebviewWindow,repair_id:Option<String>)->Result<Vec<LanInterfaceDto>,String>{
     if window.label()!="main"{return Err("Недоступно в этом окне".into())}
-    tauri::async_runtime::spawn_blocking(move||crate::apple_auto::enrollment_interfaces(&app).map(|rows|rows.into_iter().map(|v|LanInterfaceDto{ip:v.ip.to_string(),label:v.label,kind:v.kind.into()}).collect()))
+    tauri::async_runtime::spawn_blocking(move||crate::apple_auto::enrollment_interfaces(&app,repair_id.as_deref()).map(|rows|rows.into_iter().map(|v|LanInterfaceDto{ip:v.ip.to_string(),label:v.label,kind:v.kind.into()}).collect()))
         .await.map_err(|_|"Сетевые адаптеры недоступны".to_string())?
 }
 #[cfg(test)]

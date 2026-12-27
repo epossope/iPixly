@@ -36,6 +36,14 @@ These instructions apply to the iPixly repository and its subdirectories. Keep t
 - Never request another sign-in to diagnose an unresolved SAVE. Inspect numeric save and page reasons first. A fresh refusal stops before media. Independently recheck retained sessions and exact archive authority. Do not reset checkpoints, installations or queues to make an acceptance test pass.
 - Test the exact Windows package separately from simulated Apple responses. Confirm the released local executable hash against the extracted payload, including the active provider pin. Keep the public release and untracked design assets untouched.
 
+## Development after public 0.3.6
+
+- Base the new local branch on 2504358. Follow [the integration plan](docs/IMPORT_AFTER_036.md). Preserve the released provider pin, working DPAPI sessions, archive IDs and NSIS resource guards during queue and UI changes.
+- Keep the queue view read-only across source projections. Route controls only to the matching archive and the existing action for the exact source or trusted device. Verify cancellation preserves committed files. Keep legacy import receipts readable.
+- Keep direct iCloud rendition features disabled until exact provider grants, native receipts, generation checks and promotion into a single library item are integrated. Never use preview availability as original availability.
+- Use [the Apple-components and cloud-cover notes](docs/APPLE_COMPONENT_SETUP_AND_CLOUD_COVERS.md) for the current candidate. The setup helper must keep official Store consent and must leave working Apple components alone.
+- Verify an extracted, freshly generated NSIS and run the actual previous-to-candidate upgrade in a disposable Windows environment before release. Test Apple prerequisites separately. Use the official Store workflow with owner consent. Do not redistribute proprietary drivers or force installation.
+
 ## Follow-up priorities (separate changes)
 
 1. Compare actual People & Pets visibility/order/cover against supported Apple schema using consented, non-sensitive acceptance fixtures; keep unknown states explicit.

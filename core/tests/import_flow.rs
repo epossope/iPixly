@@ -3,9 +3,9 @@
 //! same file must not do (ТЗ §9, критерии приёмки: «повторный импорт без
 //! дублей точного содержимого», «ни одного "готово" для неполного файла»).
 
-use ifoto_core::catalog::{Catalog, ResourceKind};
-use ifoto_core::jobs::JobManager;
-use ifoto_core::store::Store;
+use ipixly_core::catalog::{Catalog, ResourceKind};
+use ipixly_core::jobs::JobManager;
+use ipixly_core::store::Store;
 
 fn setup() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();

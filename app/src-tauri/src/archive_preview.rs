@@ -184,8 +184,8 @@ pub(crate) fn safe_media_path(root: &Path, rel: &str) -> Option<(PathBuf, Vec<Fi
             || *p == ".."
             || p.contains(['\\', ':'])
             || p.ends_with(['.', ' '])
-            || p.eq_ignore_ascii_case(".ifoto")
-            || p.eq_ignore_ascii_case(".ifoto-staging")
+            || ipixly_core::service_paths::reserved(p)
+
             || p.chars().any(char::is_control)
         {
             return None;
@@ -200,7 +200,7 @@ pub(crate) fn safe_media_path(root: &Path, rel: &str) -> Option<(PathBuf, Vec<Fi
 }
 /// Inspect a catalog resource under held non-reparse, non-writable handles.
 /// Verify its existing SHA before recording either an identity or no-ID marker.
-pub(crate) fn index_live_resource(root:&Path,catalog:&ifoto_core::catalog::Catalog,r:&ifoto_core::catalog::Resource,stop:&std::sync::atomic::AtomicBool)->Result<bool,String>{
+pub(crate) fn index_live_resource(root:&Path,catalog:&ipixly_core::catalog::Catalog,r:&ipixly_core::catalog::Resource,stop:&std::sync::atomic::AtomicBool)->Result<bool,String>{
     use sha2::{Digest,Sha256};
     use std::{io::Read,sync::atomic::Ordering};
     if stop.load(Ordering::Acquire){return Err("Archive closed".into())}
@@ -272,7 +272,7 @@ pub(crate) fn software_still_safe(mut file:File,rel:&str)->bool{
     heif_untransformed(&prefix)&&direct_still_primary(&prefix)
 }
 /// Held file only, bounded bytes and pixel dimensions; no gallery-wide reads.
-fn browser_photo(mut file:File,rel:&str)->Option<String>{
+pub(crate) fn browser_photo(mut file:File,rel:&str)->Option<String>{
     use std::io::{Read,Seek,SeekFrom};
     const MAX:u64=12*1024*1024;
     let length=file.metadata().ok()?.len();
@@ -323,7 +323,7 @@ fn held_dng_thumbnail(mut file:File,rel:&str)->Option<String>{
     if p.quality!=dng_preview::PreviewQuality::EmbeddedJpeg||p.jpeg.len()>2*1024*1024||p.display_width>2048||p.display_height>2048||p.encoded_width==0||p.encoded_height==0||!(1..=8).contains(&p.orientation){return None}
     Some(format!("data:image/jpeg;base64,{}",STANDARD.encode(p.jpeg)))
 }
-fn held_png_thumbnail(mut file:File,rel:&str)->Option<String>{
+pub(crate) fn held_png_thumbnail(mut file:File,rel:&str)->Option<String>{
     use std::io::{Read,Seek,SeekFrom};
     if !Path::new(rel).extension()?.to_str()?.eq_ignore_ascii_case("png"){return None}
     const MAX_BYTES:u64=12*1024*1024;const MAX_PIXELS:u64=16_000_000;

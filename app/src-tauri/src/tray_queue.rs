@@ -4,7 +4,7 @@ use std::{sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}},time::{Duration,Instan
 use tauri::{AppHandle,Manager,menu::{Menu,MenuItem},window::{ProgressBarState,ProgressBarStatus}};
 use tauri_plugin_dialog::DialogExt;
 use crate::state::AppState;
-use ifoto_core::jobs::QueueSummary;
+use ipixly_core::jobs::QueueSummary;
 const OPEN:&str="ipixly.tray.open";
 const TOGGLE:&str="ipixly.tray.toggle";
 const CLOSE:&str="ipixly.tray.close";
@@ -37,15 +37,31 @@ fn display(s:Option<&QueueSummary>,paused:bool,resetting:bool,wifi:bool)->Displa
     let bar=if resetting{Bar::Indeterminate}else if pending>0&&paused{Bar::Paused}else if pending>0{Bar::Normal}else{Bar::Error};
     Display{tooltip,label:if paused{"Продолжить ручной импорт"}else{"Пауза ручного импорта"},enabled:pending>0&&!resetting,bar,percent}
 }
+fn with_cloud_activity(mut display: Display, cloud: bool) -> Display {
+    if cloud {
+        display.tooltip = if display.bar == Bar::None {
+            "iPixly — синхронизация iCloud".into()
+        } else {
+            format!("{} · iCloud", display.tooltip)
+        };
+        display.bar = Bar::Indeterminate;
+    }
+    display
+}
 fn snapshot(app:&AppHandle)->Option<Display>{
     let st=app.try_state::<Mutex<AppState>>()?;
     let g=st.try_lock().ok()?;
     let wifi=app.try_state::<crate::apple_auto::AutoState>().is_some_and(|a|a.busy());
-    if let (Some(a),Some(w))=(&g.archive,&g.importer){
+    #[cfg(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app"))]
+    let cloud=app.state::<crate::cloud_sync_runtime::CloudSyncRuntime>().tray_active()?;
+    #[cfg(not(all(windows,target_pointer_width="64",feature="experimental-cloud-sync-app")))]
+    let cloud=false;
+    let observed = if let (Some(a),Some(w))=(&g.archive,&g.importer){
         let summary=a.jobs.manual_queue_summary().ok()?;
         let paused=w.paused.load(Ordering::Acquire);
-        Some(display(Some(&summary),paused,w.resetting.load(Ordering::Acquire),wifi))
-    }else{Some(display(None,false,false,wifi))}
+        display(Some(&summary),paused,w.resetting.load(Ordering::Acquire),wifi)
+    }else{display(None,false,false,wifi)};
+    Some(with_cloud_activity(observed, cloud))
 }
 pub(crate) fn open(app:&AppHandle){if let Some(w)=app.get_webview_window("main"){let _=w.unminimize();let _=w.show();let _=w.set_focus();}}
 fn inform(app:&AppHandle,message:impl Into<String>){open(app);app.dialog().message(message.into()).title("iPixly").show(|_|{});}
@@ -189,6 +205,16 @@ mod tests{
         let p=display(Some(&s),true,false,false);assert_eq!(p.bar,Bar::Paused);assert_eq!(p.label,"Продолжить ручной импорт");
         assert!(!display(Some(&s),false,true,false).enabled);
     }
+    #[test]
+    fn active_cloud_does_not_add_a_manual_queue_action() {
+        let cloud = with_cloud_activity(display(None,false,false,false),true);
+        assert_eq!(cloud.bar,Bar::Indeterminate);
+        assert!(cloud.tooltip.contains("iCloud"));
+        assert!(!cloud.enabled);
+        let combined = with_cloud_activity(display(None,false,false,true),true);
+        assert!(combined.tooltip.contains("Wi-Fi")&&combined.tooltip.contains("iCloud"));
+    }
+
     #[test]fn idle_wifi_no_fake_progress(){
         let s=QueueSummary{total:2,done:2,..Default::default()};
         assert_eq!(display(Some(&s),false,false,false).bar,Bar::None);

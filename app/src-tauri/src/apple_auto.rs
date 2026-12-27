@@ -9,7 +9,7 @@ use crate::{
     usb_session::UsbSessionState,
     wifi_apple_probe::{self, ApprovedDevice, lan},
 };
-use ifoto_core::{
+use ipixly_core::{
     apple_archive_bindings::{ArchiveGuard, BindingRecord, Enrollment, Registry},
     apple_metadata::PhotoIndex,
     catalog::Catalog,
@@ -49,6 +49,8 @@ const LATE_RETRY_ROUNDS:u8=2;
 const LATE_RECENT_SECONDS:i64=24*60*60;
 const LATE_FUTURE_SKEW:i64=5*60;
 const BATCH_TIME: Duration = Duration::from_secs(180);
+// A due second device may get a turn sooner, but only between settled files.
+const COMPETITOR_CHECK:Duration=Duration::from_secs(30);
 
 #[derive(Clone, Serialize)]
 pub(crate) struct CardDto {
@@ -146,7 +148,7 @@ struct UnobservedSource{
 }
 #[derive(Default)]
 struct SourceCoverage{
-    hints:HashMap<i64,(crate::usb::DirectPathPolicy,Option<String>,ifoto_core::apple_metadata::CloudHint)>,
+    hints:HashMap<i64,(crate::usb::DirectPathPolicy,Option<String>,ipixly_core::apple_metadata::CloudHint)>,
     root_entries:Option<std::collections::BTreeSet<String>>,
 }
 impl SourceCoverage{
@@ -612,10 +614,10 @@ async fn drive_cloud_phone_roster<T>(sender:&watch::Sender<bool>,operation:impl 
 pub(crate) fn acquire_cloud_phone_roster(
     app:&AppHandle,binding:&str,expected_scope:[u8;32],expected_epoch:u64,
     registry:&Registry,archive:&ArchiveGuard,catalog:&Catalog,jobs:&JobManager,
-    ctx:ifoto_core::apple_metadata::CloudCommitmentContext,mut cancelled:impl FnMut()->bool,
+    ctx:ipixly_core::apple_metadata::CloudCommitmentContext,mut cancelled:impl FnMut()->bool,
 )->Result<lan::BoundCloudRoster,String>{
     let data=commands::installation_data(app)?;
-    let meta=ifoto_core::metadata::existing_install_metadata(archive.root(),&data).map_err(|_|"Каталог архива недоступен")?;
+    let meta=ipixly_core::metadata::existing_install_metadata(archive.root(),&data).map_err(|_|"Каталог архива недоступен")?;
     if cancelled()||!active_cloud_roster_archive(app,archive,&meta){return Err("Операция iCloud остановлена".into())}
     let record=cloud_phone_record(registry.records().map_err(binding_error)?,binding,archive.root())?;
     if registry.cloud_linked_scope(&record.device,archive,catalog,jobs).ok()!=Some((expected_scope,expected_epoch)){
@@ -642,19 +644,54 @@ pub(crate) fn acquire_cloud_phone_roster(
     }
     Ok(result)
 }
-fn existing_network(app:&AppHandle,root:&Path)->Result<Option<[u8;32]>,String>{
-    let rows=read_records(app)?;
-    let mut found=rows.iter().filter(|r|r.archive==root);
-    let Some(one)=found.next() else{return Ok(None)};
-    if found.next().is_some(){return Err("Не удалось однозначно определить прежнюю сеть".into())}
-    one.network_key.map(Some).ok_or("Прежняя доверенная сеть недоступна".into())
+// Resolve identity before offering a network or asking to change a setting.
+fn enrollment_binding<'a>(records:&'a [BindingRecord], root:&Path, udid:&str, repair_id:Option<&str>)->Result<Option<&'a BindingRecord>,String>{
+    let mut by_device=records.iter().filter(|r|r.device.device_id()==udid);
+    let device=by_device.next();
+    let mut by_archive=records.iter().filter(|r|r.archive==root);
+    let archive=by_archive.next();
+    if by_device.next().is_some()||by_archive.next().is_some(){return Err("Не удалось однозначно определить привязку устройства.".into())}
+    if repair_id.is_some_and(|id|device.is_none_or(|d|d.token!=id)){return Err("Подключён другой iPhone или iPad. Для восстановления подключите устройство из выбранной карточки.".into())}
+    if device.is_some_and(|d|d.archive!=root){return Err(binding_error("device_already_bound_to_other_archive"))}
+    if archive.is_some_and(|a|a.device.device_id()!=udid){return Err(binding_error("archive_reserved_for_other_device"))}
+    Ok(device)
 }
-pub(crate) fn enrollment_interfaces(app:&AppHandle)->Result<Vec<LanInterface>,String>{
+fn same_enrollment_binding(a:Option<&BindingRecord>,b:Option<&BindingRecord>)->bool{
+    match (a,b){
+        (None,None)=>true,
+        (Some(a),Some(b))=>a.token==b.token&&a.archive==b.archive&&a.network_key==b.network_key&&a.device.device_id()==b.device.device_id()
+            &&a.device.certificate_pin()==b.device.certificate_pin()&&a.device.bonjour_service()==b.device.bonjour_service(),
+        _=>false,
+    }
+}
+fn enrollment_network(existing:Option<&BindingRecord>, requested:Option<&str>)->Result<LanInterface,String>{
+    if let Some(old)=existing{
+        let key=old.network_key.ok_or("Прежняя доверенная сеть для устройства не сохранена.")?;
+        let previous=bound_lan(key)?;
+        if requested.is_some_and(|ip|ip!=previous.ip.to_string()){return Err("Для восстановления нужна прежняя доверенная сеть этого устройства.".into())}
+        Ok(previous)
+    }else{select_lan(requested)}
+}
+async fn approved_enrollment_usb(selection:Option<&crate::usb_session::WifiSelection>)->Result<ApprovedDevice,String>{
+    if let Some(s)=selection{
+        let approved=ApprovedDevice::from_existing_trusted_usb_selection(&s.device,true).map_err(enroll_error)?;
+        wifi_apple_probe::confirm_selected_usb(&approved).await.map_err(enroll_error)?;
+        Ok(approved)
+    }else{
+        wifi_apple_probe::unique_approved_usb().await.map_err(enroll_error)
+    }
+}
+pub(crate) fn enrollment_interfaces(app:&AppHandle,repair_id:Option<&str>)->Result<Vec<LanInterface>,String>{
     let state=app.state::<Mutex<AppState>>();
-    let root={let s=state.lock().map_err(|_|"Медиатека недоступна")?;
-        s.archive.as_ref().map(|a|a.root.clone()).ok_or("Сначала выберите архив")?};
-    if let Some(key)=existing_network(app,&root)?{
-        return bound_lan(key).map(|v|vec![v]);
+    let sessions=app.state::<UsbSessionState>();
+    let (root,selection)={let s=state.lock().map_err(|_|"Медиатека недоступна")?;
+        let root=s.archive.as_ref().map(|a|a.root.clone()).ok_or("Сначала выберите архив")?;
+        let worker=s.importer.as_ref().ok_or("Архив недоступен")?;
+        (root,sessions.wifi_selection(worker).ok())};
+    let approved=crate::usb::runtime()?.block_on(approved_enrollment_usb(selection.as_ref()))?;
+    let rows=read_records(app)?;
+    if let Some(old)=enrollment_binding(&rows,&root,approved.udid(),repair_id)?{
+        return enrollment_network(Some(old),None).map(|v|vec![v]);
     }
     Ok(discovery::local_interfaces()?.into_iter().filter(|v|network_key(v).is_some()).collect())
 }
@@ -756,16 +793,13 @@ pub(crate) async fn apple_auto_enroll(
     sessions: State<'_, UsbSessionState>,
     auto: State<'_, AutoState>,
     lan_ip: Option<String>,
+    repair_id: Option<String>,
 ) -> Result<StatusDto, String> {
     main_only(&window)?;
     if auto.suspended.load(Ordering::Acquire) || auto.enrolling.swap(true, Ordering::AcqRel) {
         return Err("Подключение уже настраивается".into());
     }
     let _enrolling = EnrollGuard(auto.enrolling.clone());
-    // Close the scheduler race: flag is set before taking its runtime lock.
-    // A previously admitted pass must settle; never repair underneath it.
-    if auto.inner.lock().map(|g|g.entries.values().any(|e|e.cancel.is_some())).unwrap_or(true)
-        || auto.suspended.load(Ordering::Acquire) {return Err("Дождитесь завершения текущей синхронизации".into())}
     let (root, meta, worker, selection) = {
         let s = state.lock().map_err(|_| "Медиатека недоступна")?;
         let a = s.archive.as_ref().ok_or("Сначала выберите архив")?;
@@ -777,14 +811,19 @@ pub(crate) async fn apple_auto_enroll(
             sessions.wifi_selection(&w).ok(),
         )
     };
+    let pre_selection=selection.clone();
+    let pre_approved=tauri::async_runtime::spawn_blocking(move||{
+        crate::usb::runtime()?.block_on(approved_enrollment_usb(pre_selection.as_ref()))
+    }).await.map_err(|_|"Не удалось проверить USB-подключение")??;
+    let records=read_records(&app)?;
+    let existing=enrollment_binding(&records,&root,pre_approved.udid(),repair_id.as_deref())?;
     let requested=lan_ip.as_deref().filter(|s|!s.is_empty());
-    let actual=if let Some(key)=existing_network(&app,&root)? {
-        let previous=bound_lan(key)?;
-        if requested.is_some_and(|ip|ip!=previous.ip.to_string()){
-            return Err("Для восстановления нужна прежняя доверенная сеть".into());
-        }
-        previous
-    }else{select_lan(requested)?};
+    let actual=enrollment_network(existing,requested)?;
+    let previous_binding=existing.cloned();
+    // Existing passes are not interrupted. By setting enrolling earlier, no
+    // new scheduler pass can start before this check and native confirmation.
+    if auto.inner.lock().map(|g|g.entries.values().any(|e|e.cancel.is_some())).unwrap_or(true)
+        || auto.suspended.load(Ordering::Acquire) {return Err("Сейчас другое устройство синхронизируется. Дождитесь завершения текущей операции и повторите подключение.".into())}
     let key = network_key(&actual).ok_or("Домашняя сеть недоступна")?;
     let (tx, rx) = tokio::sync::oneshot::channel();
     let msg = format!(
@@ -837,7 +876,7 @@ pub(crate) async fn apple_auto_enroll(
             return Err("Архив или iPhone изменился".to_string());
         }
         let guard = ArchiveGuard::open(&root).map_err(binding_error)?;
-        let checked = ifoto_core::metadata::existing_install_metadata(guard.root(), &data)
+        let checked = ipixly_core::metadata::existing_install_metadata(guard.root(), &data)
             .map_err(|_| "Каталог архива недоступен")?;
         if checked != meta {
             return Err("Архив изменился".into());
@@ -857,15 +896,10 @@ pub(crate) async fn apple_auto_enroll(
         let rt = crate::usb::runtime()?;
         let (enrollment, previous) = rt.block_on(async {
             let (_sender, cancel) = lan::Cancel::channel();
-            let approved = if let Some(s) = &selection {
-                ApprovedDevice::from_existing_trusted_usb_selection(&s.device, true)
-            } else {
-                wifi_apple_probe::unique_approved_usb().await
-            }
-            .map_err(|e| enroll_error(e))?;
-            let mut candidates=records.iter().filter(|r|r.device.device_id()==approved.udid() || r.archive==guard.root());
-            let existing=candidates.next();
-            if candidates.next().is_some(){return Err(binding_error("device_trust_changed_reenrollment_required"));}
+            let approved=approved_enrollment_usb(selection.as_ref()).await?;
+            if approved.udid()!=pre_approved.udid(){return Err("Подключённое USB-устройство изменилось. Повторите настройку.".into())}
+            let existing=enrollment_binding(&records,guard.root(),approved.udid(),repair_id.as_deref())?;
+            if !same_enrollment_binding(previous_binding.as_ref(),existing){return Err("Привязка изменилась. Повторите настройку.".into())}
             let enrollment=if let Some(old)=existing {
                 if old.archive!=guard.root() || old.network_key!=Some(key) || old.device.device_id()!=approved.udid(){
                     return Err(binding_error("device_trust_changed_reenrollment_required"));
@@ -932,9 +966,9 @@ pub(crate) async fn apple_auto_enroll(
 fn binding_error(e: &str) -> String {
     match e {
         "archive_reserved_for_other_device" | "archive_contains_another_apple_device" => {
-            "Этот архив относится к другому iPhone. Выберите отдельную папку."
+            "Выбранный архив уже привязан к другому устройству. Выберите отдельный архив."
         }
-        "device_already_bound_to_other_archive" => "Этот iPhone уже привязан к другой папке.",
+        "device_already_bound_to_other_archive" => "Это устройство уже привязано к другому архиву. Выберите прежний архив, указанный в его карточке.",
         "device_trust_changed_reenrollment_required" => {
             "Доверие к iPhone изменилось. Подключите телефон кабелем."
         }
@@ -944,8 +978,19 @@ fn binding_error(e: &str) -> String {
     .into()
 }
 fn enroll_error(e: &str) -> String {
+    if e == "Selected iPhone is not connected by cable" {
+        return "Выбранное ранее устройство отключено. На вкладке USB выберите подключённый iPhone или iPad и повторите.".into();
+    }
+    if e == "Connect iPhone using USB" {
+        return "Устройство не найдено по USB. Подключите разблокированный iPhone или iPad.".into();
+    }
+    if e.contains("No existing Apple trust record") {
+        return "Нет сохранённого доверия к этому устройству. Разблокируйте его и подтвердите доверие к компьютеру через USB.".into();
+    }
+    if e == "Apple pair identity changed" {
+        return "Доверие к этому устройству изменилось. Прежняя привязка сохранена; подтвердите доверие по USB.".into();
+    }
     if e.contains("daemon")
-        || e.contains("No existing Apple trust record")
         || e.contains("usbmux")
         || e.contains("Apple Devices")
     {
@@ -1163,11 +1208,18 @@ fn transport_backoff(failures:u8)->Duration{
 fn checkpoint_due(start:Instant,files:usize,groups:usize,pages:usize)->bool{
     start.elapsed()>=BATCH_TIME||files>=BATCH_FILES||groups>=BATCH_FILES||pages>=4
 }
+fn eligible_binding(r:&BindingRecord,entry:Option<&Entry>,now:Instant)->bool{
+    r.enabled&&r.queue_control=="running"&&r.network_key.is_some()&&
+        entry.is_none_or(|e|e.cancel.is_none()&&e.queue_control=="running"&&e.due<=now)
+}
 fn another_binding_due(app:&AppHandle,auto:&AutoState,id:&str)->Result<bool,String>{
     let records=read_records(app)?;
     let g=auto.inner.lock().map_err(|_|"Состояние недоступно")?;
-    Ok(records.iter().any(|r|r.token!=id&&r.enabled&&r.queue_control=="running"&&r.network_key.is_some()&&
-        g.entries.get(&r.token).is_none_or(|e|e.cancel.is_none()&&e.queue_control=="running"&&e.due<=Instant::now())))
+    let now=Instant::now();
+    Ok(records.iter().any(|r|r.token!=id&&eligible_binding(r,g.entries.get(&r.token),now)))
+}
+fn competitor_checkpoint_due(since:Instant,regular_checkpoint:bool,now:Instant)->bool{
+    regular_checkpoint||now.saturating_duration_since(since)>=COMPETITOR_CHECK
 }
 fn idle(worker: Option<&ImporterHandle>, jobs: &JobManager) -> bool {
     if worker.is_some_and(|w| {
@@ -1341,10 +1393,10 @@ fn followup_mode(cache:&ScanCache,force:bool,now:Instant)->Followup{
 }
 /// A priority hint is only "not in this device's local history", never proof
 /// of new content. All actual candidates go through the ordinary SHA/Store path.
-fn priority_plan<'a>(assets:impl Iterator<Item=&'a ifoto_core::apple_metadata::AppleAsset>,history:&AppleHistoryHints)->VecDeque<String>{
+fn priority_plan<'a>(assets:impl Iterator<Item=&'a ipixly_core::apple_metadata::AppleAsset>,history:&AppleHistoryHints)->VecDeque<String>{
     let mut eligible=Vec::new();let mut examined=0;
     for a in assets{
-        examined+=1;if examined>ifoto_core::jobs::USB_QUEUE_MAX{return VecDeque::new()}
+        examined+=1;if examined>ipixly_core::jobs::USB_QUEUE_MAX{return VecDeque::new()}
         if a.excluded||!crate::usb::valid_file(&a.path)||history.paths.contains(&a.path)||
             a.source_uuid.as_ref().is_some_and(|id|history.uuids.contains(id)){continue}
         eligible.push(a);
@@ -1375,10 +1427,10 @@ fn exact_late_history(jobs:&JobManager,device:&str)->ExactHistory{
     }
     known
 }
-fn known_late_primary(a:&ifoto_core::apple_metadata::AppleAsset,known:&ExactHistory)->bool{
+fn known_late_primary(a:&ipixly_core::apple_metadata::AppleAsset,known:&ExactHistory)->bool{
     a.source_uuid.as_ref().is_some_and(|uuid|known.get(&a.path).is_some_and(|ids|ids.contains(uuid)))
 }
-fn recent_primary(a:&ifoto_core::apple_metadata::AppleAsset,now:i64)->bool{
+fn recent_primary(a:&ipixly_core::apple_metadata::AppleAsset,now:i64)->bool{
     a.captured_unix_seconds.is_some_and(|v|v>=now.saturating_sub(LATE_RECENT_SECONDS)&&v<=now.saturating_add(LATE_FUTURE_SKEW))
 }
 /// Recreate a small priority cohort from the snapshot after restart. Exact
@@ -1426,7 +1478,7 @@ fn note_priority_unseen(cache:&mut ScanCache,primary:&str,found:bool,now:i64){
         cache.late_unseen.insert(primary.to_owned());
     }
 }
-fn bounded_late_paths(mut rows:Vec<&ifoto_core::apple_metadata::AppleAsset>,round:u8)->Vec<String>{
+fn bounded_late_paths(mut rows:Vec<&ipixly_core::apple_metadata::AppleAsset>,round:u8)->Vec<String>{
     rows.sort_by(|a,b|b.captured_unix_seconds.cmp(&a.captured_unix_seconds).then_with(||b.path.cmp(&a.path)));
     // If more than one cohort awaits, give the next candidates their turn
     // on the second round. Normally (<16) both rounds re-list the same set.
@@ -1558,7 +1610,7 @@ async fn finish_preview_check(
     auto:&AutoState,record:&BindingRecord,guard:&ArchiveGuard,catalog:&Catalog,jobs:&JobManager,
     registry:&Registry,cache:&ScanCache,connection:&mut lan::LanConnection,sender:&watch::Sender<bool>,
 ){
-    use ifoto_core::apple_metadata::apple_preview_only::{Scope,CoverageGate,plan_availability};
+    use ipixly_core::apple_metadata::apple_preview_only::{Scope,CoverageGate,plan_availability};
     let intent=auto.inner.lock().ok().and_then(|mut g|g.entries.get_mut(&record.token)?.preview_intent.take());
     let Some(intent)=intent else{return};
     // Consume before any request: one bounded sample, never automatic retry.
@@ -1736,6 +1788,7 @@ async fn with_lan_connection(
         if force&&cache.coverage.summary.history_dcim.is_none(){cache.coverage.history_count(&cache.index,jobs,catalog,store,device.device_id());}
         report_progress(auto,&record.token,cache);
         let mut start=Instant::now();
+        let mut last_competitor_check=start;
         let mut transferred=0;
         let mut paused=false;
         let mut pages=0;
@@ -1753,8 +1806,13 @@ async fn with_lan_connection(
             }
             // Batch limits are internal checkpoints, not disconnect triggers.
             // Rotate only for an actual waiting phone or explicit local writer.
-            if checkpoint_due(start,transferred,priority_groups,pages){
+            let regular_checkpoint=checkpoint_due(start,transferred,priority_groups,pages);
+            let now=Instant::now();
+            if competitor_checkpoint_due(last_competitor_check,regular_checkpoint,now){
+                last_competitor_check=now;
                 if another_binding_due(app,auto,&record.token)?{break}
+            }
+            if regular_checkpoint{
                 registry.authorize(device,guard,catalog,jobs).map_err(binding_error)?;
                 lan::confirm_detached(&enrolled,cancel).await.map_err(str::to_owned)?;
                 start=Instant::now();transferred=0;priority_groups=0;pages=0;
@@ -2112,7 +2170,7 @@ fn run_one(
     report(&auto,&record.token,"archive_check",Some("Проверяем привязанный архив"));
     let data = commands::installation_data(&app)?;
     let guard = ArchiveGuard::open(&record.archive).map_err(binding_error)?;
-    let meta = ifoto_core::metadata::existing_install_metadata(guard.root(), &data)
+    let meta = ipixly_core::metadata::existing_install_metadata(guard.root(), &data)
         .map_err(|_| "Каталог архива недоступен")?;
     let worker = {
         let state = app.state::<Mutex<AppState>>();
@@ -2281,12 +2339,7 @@ pub(crate) fn start(app: AppHandle) {
                     .filter(|r| {
                         !auto.suspended.load(Ordering::Acquire)
                             && !auto.enrolling.load(Ordering::Acquire)
-                            && r.enabled
-                            && r.queue_control=="running"
-                            && r.network_key.is_some()
-                            && g.entries
-                                .get(&r.token)
-                                .is_some_and(|e| e.cancel.is_none() && e.queue_control=="running" && e.due <= Instant::now())
+                            && g.entries.get(&r.token).is_some_and(|e|eligible_binding(r,Some(e),Instant::now()))
                     })
                     .min_by_key(|r| g.entries.get(&r.token).map(|e| e.due))
                     .and_then(|r| {
@@ -2400,11 +2453,61 @@ mod tests {
         let db=dir.path().join("Photos.sqlite");
         std::fs::write(&db,include_bytes!("test_fixtures/apple_metadata_db.bin")).unwrap();
         std::fs::write(dir.path().join("Photos.sqlite-wal"),include_bytes!("test_fixtures/apple_metadata_wal.bin")).unwrap();
-        let index=ifoto_core::apple_metadata::read_photo_db(&db).unwrap();
+        let index=ipixly_core::apple_metadata::read_photo_db(&db).unwrap();
         let coverage=CoverageTracker::new(&index);
         ScanCache{index,coverage,revision:lan::CatalogRevision{db:(100,1),wal:None},durable_revision:AppleScanRevision{db:(100,1),wal:None,snapshot_sha256:[7;32]},snapshot_obtained:Instant::now(),scope:[1;32],generation:0,page_dirty:true,checkpoint_blocked:false,refresh_required:false,resumed_from_disk:false,cursor:Some(UsbCursor{folder:"100APPLE".into(),name:"IMG_1.JPG".into()}),priority_paths:VecDeque::new(),priority_active:false,priority_attempts:0,priority_done:HashMap::new(),late_novel:Default::default(),late_unseen:Default::default(),late_retry_round:0,
             pending:VecDeque::from([candidate()]),page_last:false,complete:false,last_full:None,last_audit:None,recent_pending:VecDeque::new(),recent_only:false,
             counts:SyncCounts{new_files:2,known:414,listed:417,remaining_page:1,more_pages:true,..Default::default()},refresh_metadata:false}
+    }
+    #[test]
+    fn independent_due_entries_and_safe_competitor_boundary(){
+        fn record(id:&str,label:&str,path:&str)->BindingRecord{
+            BindingRecord{queue_control:"running".into(),token:label.into(),
+                device:Enrollment::from_verified_usb(id,[1;32],&format!("{label}._apple-mobdev2._tcp.local")).unwrap(),
+                archive:PathBuf::from(path),enabled:true,label:label.into(),network_key:Some([3;32]),last_sync:None}
+        }
+        let a=record("aabb","one",r"J:\A");
+        let mut b=record("ccdd","two",r"J:\B");
+        let now=Instant::now();
+        let mut ea=Entry::new();ea.due=now;ea.phase="connecting";
+        let mut eb=Entry::new();eb.due=now;
+        assert!(eligible_binding(&a,Some(&ea),now)&&eligible_binding(&b,Some(&eb),now));
+        assert!(!settle_entry(&mut ea,Err("Apple Bonjour service absent".into()),None));
+        assert!(!eligible_binding(&a,Some(&ea),now));
+        assert!(eligible_binding(&b,Some(&eb),now));
+        assert!(eligible_binding(&a,Some(&ea),now+Duration::from_secs(6)));
+        b.queue_control="paused".into();
+        assert!(!eligible_binding(&b,Some(&eb),now));
+        b.queue_control="running".into();eb.due=now+Duration::from_secs(60);
+        assert!(!eligible_binding(&b,Some(&eb),now));
+        assert_ne!(a.archive,b.archive);assert_ne!(a.device.device_id(),b.device.device_id());
+        assert!(!competitor_checkpoint_due(now,false,now+Duration::from_secs(29)));
+        assert!(competitor_checkpoint_due(now,false,now+Duration::from_secs(30)));
+        assert!(competitor_checkpoint_due(now,true,now));
+    }
+    #[test]
+    fn enrollment_resolves_device_before_network_and_never_rebinds(){
+        fn record(id:&str,name:&str,path:&str,pin:u8,net:u8)->BindingRecord{
+            BindingRecord{queue_control:"paused".into(),token:name.into(),
+                device:Enrollment::from_verified_usb(id,[pin;32],&format!("{name}._apple-mobdev2._tcp.local")).unwrap(),
+                archive:PathBuf::from(path),enabled:true,label:name.into(),network_key:Some([net;32]),last_sync:Some("synthetic".into())}
+        }
+        let rows=vec![record("aabb","one",r"J:\A",1,3),record("ccdd","two",r"J:\B",2,4)];
+        let a=&rows[0].archive;let b=&rows[1].archive;let fresh=Path::new(r"J:\C");
+        assert_eq!(enrollment_binding(&rows,b,"ccdd",Some("two")).unwrap().unwrap().network_key,Some([4;32]));
+        assert!(enrollment_binding(&rows,fresh,"ccdd",None).err().unwrap().contains("другому архиву"));
+        assert!(enrollment_binding(&rows,a,"ccdd",None).err().unwrap().contains("другому архиву"));
+        assert!(enrollment_binding(&rows,a,"eeff",None).err().unwrap().contains("другому устройству"));
+        assert!(enrollment_binding(&rows,b,"aabb",Some("two")).err().unwrap().contains("другой iPhone"));
+        assert!(enrollment_binding(&rows,fresh,"eeff",None).unwrap().is_none());
+        let mut changed=rows[1].clone();changed.network_key=Some([9;32]);
+        assert!(!same_enrollment_binding(Some(&rows[1]),Some(&changed)));
+        assert!(same_enrollment_binding(Some(&rows[1]),Some(&rows[1])));
+        assert!(!same_enrollment_binding(None,Some(&rows[1])));
+        assert_eq!(rows[1].queue_control,"paused");assert!(rows[1].last_sync.is_some());
+        assert!(enroll_error("Connect iPhone using USB").contains("не найдено"));
+        assert!(enroll_error("Selected iPhone is not connected by cable").contains("ранее"));
+        assert!(enroll_error("No existing Apple trust record").contains("Нет сохранённого доверия"));
     }
     #[test]
     fn unchanged_revision_probe_never_becomes_new_full_sync_and_due_is_ten_minutes(){
@@ -2451,7 +2554,7 @@ mod tests {
         assert_eq!(followup_mode(&c,true,now+NORMAL),Followup::FullAudit);
         let tmp=tempfile::tempdir().unwrap();let path=tmp.path().join("Photos.sqlite");
         std::fs::write(&path,include_bytes!("test_fixtures/late_retry_synthetic.bin")).unwrap();
-        c.index=ifoto_core::apple_metadata::read_photo_db(&path).unwrap();c.coverage=CoverageTracker::new(&c.index);
+        c.index=ipixly_core::apple_metadata::read_photo_db(&path).unwrap();c.coverage=CoverageTracker::new(&c.index);
         c.coverage.mark(1,OBSERVED|ELIGIBLE|SETTLED);
         c.recent_pending=unresolved_recent_paths(&c,1_800_000_000,&ExactHistory::new());
         assert_eq!(c.recent_pending.iter().cloned().collect::<Vec<_>>(),vec!["/DCIM/100APPLE/LATE_A.JPG","/DCIM/100APPLE/LATE_B.HEIC"]);
@@ -2482,7 +2585,7 @@ mod tests {
     fn late_retry_only_exact_recent_or_novel_unobserved_and_bounded_rounds(){
         let tmp=tempfile::tempdir().unwrap();let path=tmp.path().join("Photos.sqlite");
         std::fs::write(&path,include_bytes!("test_fixtures/late_retry_synthetic.bin")).unwrap();
-        let index=ifoto_core::apple_metadata::read_photo_db(&path).unwrap();
+        let index=ipixly_core::apple_metadata::read_photo_db(&path).unwrap();
         let mut cache=cache_fixture();
         let novel=novel_primary_paths(Some(&cache.index),&index);
         assert!(novel.contains("/DCIM/100APPLE/OLDER.JPG"));
@@ -2532,7 +2635,7 @@ mod tests {
     #[test]
     fn unobserved_partition_is_disjoint_with_cloud_metadata_overlap_and_no_identifiers(){
         use crate::usb::DirectPathPolicy::*;
-        use ifoto_core::apple_metadata::CloudHint;
+        use ipixly_core::apple_metadata::CloudHint;
         let mut source=SourceCoverage{root_entries:Some(Default::default()),..Default::default()};
         let cases=[("/DCIM/100APPLE/a.jpg",Supported,Some("100APPLE")),("/DCIM/101APPLE/b.jpg",Supported,Some("101APPLE")),("/DCIM/100APPLE/sub/c.jpg",Nested,None),("/DCIM/100APPLE/d x.jpg",Unsafe,None),("/DCIM/100APPLE/e.bin",UnsupportedType,Some("100APPLE")),("/DCIM/100APPLE/f.jpg",Supported,Some("100APPLE"))];
         let mut rows=HashMap::new();
@@ -2600,7 +2703,7 @@ mod tests {
         let c=candidate();let original=store.root().join(&c.f.rel);std::fs::create_dir_all(original.parent().unwrap()).unwrap();std::fs::write(&original,b"photo").unwrap();
         let sha:String=Sha256::digest(b"photo").iter().map(|b|format!("{b:02x}")).collect();
         let device=cat.device("apple_usb","synthetic",None).unwrap();let id=cat.upsert_asset(device,"synthetic","photo",None,None,false,false,false).unwrap();
-        cat.record_resource(id,ifoto_core::catalog::ResourceKind::Original,&c.f.rel,5,&sha).unwrap();
+        cat.record_resource(id,ipixly_core::catalog::ResourceKind::Original,&c.f.rel,5,&sha).unwrap();
         let job=jobs.claim_independent_wifi("aa",&c.f.path,&c.f.rel,5).unwrap().unwrap();jobs.done_apple(job.id,"apple_wifi",5,&sha,c.f.modified,c.uuid.as_deref()).unwrap();
         assert_eq!(verified_old_with_removals(&cat,&store,&jobs,"aa",&c,false,Some(&mut RemovalEvidence::default())).unwrap(),Previous::Present);
         let opid="op-synthetic-proof-001";let op=store.root().join(".ifoto-trash").join(opid);std::fs::create_dir_all(&op).unwrap();
@@ -2616,7 +2719,7 @@ mod tests {
     }
     #[test]
     fn history_exact_current_primary_is_not_current_pass_coverage(){
-        let db=tempfile::tempdir().unwrap();let path=db.path().join("Photos.sqlite");std::fs::write(&path,include_bytes!("test_fixtures/source_uuid_synthetic.bin")).unwrap();let index=ifoto_core::apple_metadata::read_photo_db(&path).unwrap();let mut tracker=CoverageTracker::new(&index);
+        let db=tempfile::tempdir().unwrap();let path=db.path().join("Photos.sqlite");std::fs::write(&path,include_bytes!("test_fixtures/source_uuid_synthetic.bin")).unwrap();let index=ipixly_core::apple_metadata::read_photo_db(&path).unwrap();let mut tracker=CoverageTracker::new(&index);
         let asset=index.assets().find(|a|!a.excluded&&a.source_uuid.is_some()).expect("synthetic current UUID");
         let uuid=asset.source_uuid.as_deref().unwrap();
         let t=tempfile::tempdir().unwrap();let store=Store::new(t.path()).unwrap();let cat=Catalog::open(&t.path().join("catalog.db")).unwrap();let jobs=JobManager::open(&t.path().join("q.db")).unwrap();
@@ -2624,7 +2727,7 @@ mod tests {
         let rel="imported/synthetic.jpg";let sha="a".repeat(64);
         std::fs::write(t.path().join(rel),b"abc").unwrap();
         let device=cat.device("apple_usb","synthetic",None).unwrap();let id=cat.upsert_asset(device,"synthetic","photo",None,None,false,false,false).unwrap();
-        cat.record_resource(id,ifoto_core::catalog::ResourceKind::Original,rel,3,&sha).unwrap();
+        cat.record_resource(id,ipixly_core::catalog::ResourceKind::Original,rel,3,&sha).unwrap();
         let job=jobs.claim_independent_wifi("aa",&asset.path,rel,3).unwrap().unwrap();jobs.done_apple(job.id,"apple_wifi",3,&sha,123,Some(uuid)).unwrap();
         tracker.history_count(&index,&jobs,&cat,&store,"aa");
         assert_eq!(tracker.summary.history_dcim,Some(1));assert_eq!(tracker.summary.history_unconfirmed_dcim,Some(1));assert_eq!(tracker.summary.settled_dcim,0);
@@ -2650,7 +2753,7 @@ mod tests {
     }
     #[test]
     fn priority_finds_unseen_behind_thousand_old_and_preserves_same_name_distinction(){
-        use ifoto_core::apple_metadata::AppleAsset;
+        use ipixly_core::apple_metadata::AppleAsset;
         let mk=|n:i64,path:String|AppleAsset{row_id:n,source_uuid:None,path,captured_unix_seconds:Some(n),timezone_offset_seconds:None,favorite:None,live_photo:false,excluded:false};
         let mut assets=Vec::new();let mut history=AppleHistoryHints::default();
         for n in 1..=1000{let path=format!("/DCIM/100APPLE/IMG_{n:04}.JPG");history.paths.insert(path.clone());assets.push(mk(n,path));}
@@ -2670,7 +2773,7 @@ mod tests {
     }
     #[test]
     fn priority_cancelled_job_is_not_a_completed_history_hint(){
-        use ifoto_core::apple_metadata::AppleAsset;
+        use ipixly_core::apple_metadata::AppleAsset;
         let d=tempfile::tempdir().unwrap();let jobs=JobManager::open(&d.path().join("queue.db")).unwrap();
         let path="/DCIM/100APPLE/CANCELLED.JPG";
         jobs.enqueue_usb("aa",path,"imported/c.jpg",5).unwrap();jobs.request_cancel().unwrap();jobs.settle_cancel().unwrap();
@@ -2924,9 +3027,9 @@ mod tests {
             &c.f.rel,
             5,
             &sha,
-            ifoto_core::catalog::ImportMetadata {
+            ipixly_core::catalog::ImportMetadata {
                 taken_at_utc: Some(&c.f.iso),
-                date_source: Some(ifoto_core::catalog::DateSource::AppleCapture),
+                date_source: Some(ipixly_core::catalog::DateSource::AppleCapture),
                 tz_offset_minutes: Some(0),
                 favorite: None,
             },

@@ -7,7 +7,7 @@ use tauri::State;
 use crate::{commands::ItemDto,state::{AppState,Archive}};
 
 #[derive(Serialize)]
-pub struct AlbumDto { id:i64, uuid:String, name:String, visible_members:u64, unverified_person:bool, apple_key_photo_asset_id:Option<i64>, apple_face_crop_revision:Option<String> }
+pub struct AlbumDto { id:i64, uuid:String, name:String, visible_members:u64, unverified_person:bool, apple_key_photo_asset_id:Option<i64>, apple_key_photo_known:Option<bool>, apple_face_crop_revision:Option<String> }
 
 fn with_archive<T>(state:State<'_,Mutex<AppState>>,archive_path:&str,f:impl FnOnce(&Archive)->Result<T,String>)->Result<T,String>{
     let guard=state.lock().map_err(|_|"Ошибка состояния архива".to_string())?;
@@ -68,7 +68,7 @@ pub fn list_apple_face_crops(window:tauri::WebviewWindow,state:State<'_,Mutex<Ap
         let albums=a.catalog.albums_excluding(&excluded).map_err(|e|e.to_string())?;
         let mut out=Vec::new();
         for entry in entries{
-            if entry.album_id<=0||refs.get(&entry.album_id)!=Some(&entry.revision)||!albums.iter().any(|v|v.id==entry.album_id&&v.visible_members>0&&!v.unverified_apple_person()&&v.apple_collection_kind()==Some(ifoto_core::catalog::AppleCollectionKind::Person)){continue}
+            if entry.album_id<=0||refs.get(&entry.album_id)!=Some(&entry.revision)||!albums.iter().any(|v|v.id==entry.album_id&&v.visible_members>0&&!v.unverified_apple_person()&&v.apple_collection_kind()==Some(ipixly_core::catalog::AppleCollectionKind::Person)){continue}
             if let Some(crop)=a.catalog.apple_face_crop(entry.album_id,&entry.revision).map_err(|e|e.to_string())?{
                 out.push(FaceCropDto{album_id:entry.album_id,revision:entry.revision,data:format!("data:image/jpeg;base64,{}",STANDARD.encode(crop.jpeg()))});
             }
@@ -81,15 +81,18 @@ pub fn list_local_albums(state:State<'_,Mutex<AppState>>,archive_path:String)->R
     with_archive(state,&archive_path,|a|{
         let excluded=crate::cleanup_delete::missing_quarantined_assets(a);
         let key_photos=a.catalog.apple_person_key_photo_ids().map_err(|e|e.to_string())?;
+        let observed_keys=a.catalog.apple_person_observed_keys().map_err(|e|e.to_string())?;
         let crop_refs=visible_crop_refs(a,&excluded)?;
         Ok(a.catalog.albums_excluding(&excluded).map_err(|e|e.to_string())?.into_iter().map(|v|{
-            let apple_key_photo_asset_id=if v.apple_collection_kind()==Some(ifoto_core::catalog::AppleCollectionKind::Person){
+            let apple_key_photo_asset_id=if v.apple_collection_kind()==Some(ipixly_core::catalog::AppleCollectionKind::Person){
                 key_photos.get(&v.id).copied().filter(|id|!excluded.contains(id))
             }else{None};
             let unverified_person=v.unverified_apple_person();
-            let apple_face_crop_revision=if !unverified_person&&v.visible_members>0&&v.apple_collection_kind()==Some(ifoto_core::catalog::AppleCollectionKind::Person){crop_refs.get(&v.id).cloned()}else{None};
+            let apple_key_photo_known=(!unverified_person&&v.apple_collection_kind()==Some(ipixly_core::catalog::AppleCollectionKind::Person))
+                .then(||observed_keys.contains(&v.id));
+            let apple_face_crop_revision=if !unverified_person&&v.visible_members>0&&v.apple_collection_kind()==Some(ipixly_core::catalog::AppleCollectionKind::Person){crop_refs.get(&v.id).cloned()}else{None};
             let name=v.apple_graph_unnamed_display_name().map(str::to_owned).unwrap_or(v.name);
-            AlbumDto{unverified_person,id:v.id,uuid:v.uuid,name,visible_members:v.visible_members,apple_key_photo_asset_id,apple_face_crop_revision}
+            AlbumDto{unverified_person,id:v.id,uuid:v.uuid,name,visible_members:v.visible_members,apple_key_photo_asset_id,apple_key_photo_known,apple_face_crop_revision}
         }).collect())
     })
 }
@@ -113,7 +116,7 @@ pub fn add_local_album_assets(state:State<'_,Mutex<AppState>>,archive_path:Strin
 pub fn remove_local_album_assets(state:State<'_,Mutex<AppState>>,archive_path:String,album_id:i64,asset_ids:Vec<i64>)->Result<usize,String>{
     with_archive(state,&archive_path,|a|{writable_album(a,album_id)?;a.catalog.remove_album_assets(album_id,&asset_ids).map_err(|e|e.to_string())})
 }
-fn safe_items(a:&Archive,items:Vec<ifoto_core::catalog::LibraryItem>)->Vec<ItemDto>{
+fn safe_items(a:&Archive,items:Vec<ipixly_core::catalog::LibraryItem>)->Vec<ItemDto>{
     let links:std::collections::HashMap<_,_>=a.catalog.live_links().unwrap_or_default().into_iter().map(|l|(l.sha256.clone(),l)).collect();
     let removed=crate::cleanup_delete::missing_quarantined_assets(a);
     items.into_iter().filter_map(|i|{
@@ -121,7 +124,7 @@ fn safe_items(a:&Archive,items:Vec<ifoto_core::catalog::LibraryItem>)->Vec<ItemD
         // Scope still limits the asset protocol to the chosen archive.
         let rel=std::path::Path::new(&i.rel_path);
         if !crate::folder_browse::within_archive_scope(&a.root,&i.rel_path.replace('\\',"/")) || i.hidden || removed.contains(&i.asset_id) || rel.components().any(|part|!matches!(part,Component::Normal(v) if !v.to_string_lossy().contains(':'))) ||
-           rel.components().next().is_none_or(|part|matches!(part,Component::Normal(v) if v.to_string_lossy().eq_ignore_ascii_case(".ifoto") || v.to_string_lossy().eq_ignore_ascii_case(".ifoto-staging"))){
+           rel.components().next().is_none_or(|part|matches!(part,Component::Normal(v) if ipixly_core::service_paths::reserved(&v.to_string_lossy()))){
             return None;
         }
         let expected=a.root.join(rel);
@@ -145,7 +148,7 @@ pub fn list_local_album_items(state:State<'_,Mutex<AppState>>,archive_path:Strin
 mod tests{
     use super::*;
     use tauri::Manager;
-    use ifoto_core::catalog::ResourceKind;
+    use ipixly_core::catalog::ResourceKind;
     #[test]
     fn album_ipc_reads_and_changes_only_active_archive() {
         let dir=tempfile::tempdir().unwrap();

@@ -1,4 +1,5 @@
 <script lang="ts">
+    import {readPreference} from "./preferences";
     import FriendlyError from './FriendlyError.svelte';
     import { onMount, tick } from 'svelte';
     import packageInfo from '../package.json';
@@ -14,13 +15,15 @@
     import CleanupPanel from './CleanupPanel.svelte';
     import RecoveryPanel from './RecoveryPanel.svelte';
     import WifiPanel from './WifiPanel.svelte';
-    import WifiTransferStrip from './WifiTransferStrip.svelte';
-    import {sameArchive,wifiWorking,wifiCanPause,wifiControl,type WifiStatus,type WifiAction,type WifiControl} from './wifiTransfer';
+    import WifiReconciliation from './WifiReconciliation.svelte';
+    import CloudSyncHost from './CloudSyncHost.svelte';
+    import QueueToggle from './QueueToggle.svelte';
+    import {sameArchive,wifiWorking,wifiCanPause,wifiCanResume,wifiCanCancel,wifiBrief,wifiControl,type WifiStatus,type WifiAction,type WifiControl} from './wifiTransfer';
     import UsbGallery from './UsbGallery.svelte';
     import ArchiveGallery from './ArchiveGallery.svelte';
     import PhotoViewer from './PhotoViewer.svelte';
     import QueuePanel from './QueuePanel.svelte';
-    import {RateSampler,pendingCount,queueCanCancel,queueChromeVisible,queueActionFor,isManualQueueJob,type QueueAction,type QueueSummary,type Preparation,type QueueRate,type QueueJob} from './queueStatus';
+    import {RateSampler,pendingCount,queueCanCancel,queueChromeVisible,queueActionFor,type QueueAction,type QueueSummary,type Preparation,type QueueRate,type QueueJob} from './queueStatus';
     import { localDate,archiveDay,sortArchiveItems } from './photoLayout';
     import { invoke, convertFileSrc } from '@tauri-apps/api/core';
     import { listen } from '@tauri-apps/api/event';
@@ -72,13 +75,18 @@
     const queueSampler=new RateSampler();
     let lastLibraryRefresh=0;
     let resumeBusy=false,queueSyncPending=false,queueControlError='',queuePollToken=0;
-    let retryingIds:number[]=[];
     let cancelBusy=false,cancelRevision=0,cancelDialog:HTMLDialogElement,cancelKeep:HTMLButtonElement,cancelArchivePath:string|null=null;
     $: cancelAvailable=queueCanCancel(manualSummary,progress);
     $: cancelDisabled=resumeBusy||queueSyncPending||!!preparation?.active||!config?.archive;
     $: cancelReason="Отменить оставшиеся задания ручной очереди";
     $: queueAction=queueActionFor(manualSummary,progress,config?.paused??false,preparation);
-    $: queueVisible=queueChromeVisible(manualSummary,progress,preparation,resumeBusy||queueSyncPending,queueControlError);
+    $: activeQueueSources=[
+        preparation?.active?'Подготовка очереди':progress?.running&&!progress.paused?'USB / ПК':null,
+        !wifiUnreachable&&wifiWriterBusy?'Wi-Fi':null,
+        cloudTransferring?'iCloud':null
+    ].filter((label):label is string=>label!==null);
+    $: queueActivity=activeQueueSources.join(' · ');
+    $: queueVisible=!!queueActivity||queueChromeVisible(queueSummary,progress,preparation,resumeBusy||queueSyncPending,queueControlError);
     let importing = false;
     let polling = false;
 
@@ -105,12 +113,12 @@
     let nextUpdateCheckAt=0,updateTimer:ReturnType<typeof setTimeout>|undefined;
     const currentVersion=packageInfo.version;
     const UPDATE_INTERVAL_MS=84*60*60*1000;
-    const UPDATE_DUE_KEY='ifoto-update-next-84h-v1',UPDATE_BADGE_KEY='ifoto-update-known-version-v1';
+    const UPDATE_DUE_KEY='ipixly-update-next-84h-v1',UPDATE_BADGE_KEY='ipixly-update-known-version-v1';
     let cachedUpdateVersion:string|null=null;
     try{
-        const stored=Number(localStorage.getItem(UPDATE_DUE_KEY));
+        const stored=Number(readPreference(UPDATE_DUE_KEY));
         if(Number.isSafeInteger(stored)&&stored>0){nextUpdateCheckAt=Math.min(stored,Date.now()+UPDATE_INTERVAL_MS);localStorage.setItem(UPDATE_DUE_KEY,String(nextUpdateCheckAt))}
-        const known=localStorage.getItem(UPDATE_BADGE_KEY);
+        const known=readPreference(UPDATE_BADGE_KEY);
         if(known&&newerVersion(known))cachedUpdateVersion=known;
     }catch{}
     $: availableUpdateVersion=updateInfo?.version??cachedUpdateVersion;
@@ -235,12 +243,12 @@
     }
     function toggleTheme(){setTheme(themeChoice==="dark"?"light":"dark")}
     let sidebarCollapsed=false,importExpanded=false;
-    try{sidebarCollapsed=localStorage.getItem('ifoto-sidebar-collapsed-v1')==='1';importExpanded=localStorage.getItem('ifoto-import-expanded-v1')==='1'}catch{}
+    try{sidebarCollapsed=readPreference('ipixly-sidebar-collapsed-v1')==='1';importExpanded=readPreference('ipixly-import-expanded-v1')==='1'}catch{}
     function toggleSidebar(){
-        sidebarCollapsed=!sidebarCollapsed;try{localStorage.setItem('ifoto-sidebar-collapsed-v1',sidebarCollapsed?'1':'0')}catch{}
+        sidebarCollapsed=!sidebarCollapsed;try{localStorage.setItem('ipixly-sidebar-collapsed-v1',sidebarCollapsed?'1':'0')}catch{}
     }
     function toggleImport(){
-        importExpanded=!importExpanded;try{localStorage.setItem('ifoto-import-expanded-v1',importExpanded?'1':'0')}catch{}
+        importExpanded=!importExpanded;try{localStorage.setItem('ipixly-import-expanded-v1',importExpanded?'1':'0')}catch{}
     }
     $: importCurrent=['usb','wifi','queue'].includes(section);
     $: if(importCurrent)importExpanded=true;
@@ -488,13 +496,6 @@
         } finally { importing=false; }
     }
 
-    async function retryJob(id:number):Promise<void>{
-        if(!config?.archive||retryingIds.includes(id))return;
-        retryingIds=[...retryingIds,id];
-        try{await invoke('retry_job',{id});await pollImport();}
-        catch(e){error=String(e);}
-        finally{retryingIds=retryingIds.filter(value=>value!==id)}
-    }
 
     let favoriteBatchBusy=false;
     async function favoriteBatch(list:Item[]){
@@ -817,17 +818,18 @@
 <Titlebar>
 <div slot="brand" class="frame-brand" class:rail={sidebarCollapsed}>
     {#if sidebarCollapsed}
-        <button type="button" class="brand-rail-toggle" aria-label="Развернуть панель" title="Развернуть панель" aria-expanded="false" aria-controls="ifoto-navigation" on:click={toggleSidebar}><span class="sidebar-logo"><HeaderMark active={animateHeader} halted={stopHeader}/></span></button>
+        <button type="button" class="brand-rail-toggle" aria-label="Развернуть панель" title="Развернуть панель" aria-expanded="false" aria-controls="ipixly-navigation" on:click={toggleSidebar}><span class="sidebar-logo"><HeaderMark active={animateHeader} halted={stopHeader}/></span></button>
     {:else}
-        <button type="button" class="sidebar-brand brand-name-toggle" aria-label="Свернуть панель" title="Свернуть панель" aria-expanded="true" aria-controls="ifoto-navigation" on:click={toggleSidebar}><span class="sidebar-logo"><HeaderMark active={animateHeader} halted={stopHeader}/></span><span class="brand-wordmark"><img class="wordmark-light" src={logoLight} alt="iPixly"/><img class="wordmark-dark" src={logoDark} alt="iPixly"/></span></button>
+        <button type="button" class="sidebar-brand brand-name-toggle" aria-label="Свернуть панель" title="Свернуть панель" aria-expanded="true" aria-controls="ipixly-navigation" on:click={toggleSidebar}><span class="sidebar-logo"><HeaderMark active={animateHeader} halted={stopHeader}/></span><span class="brand-wordmark"><img class="wordmark-light" src={logoLight} alt="iPixly"/><img class="wordmark-dark" src={logoDark} alt="iPixly"/></span></button>
     {/if}
 </div>
-{#if queueVisible}<QueuePanel compact manual summary={manualSummary} runtime={progress} {preparation} rate={queueRate} toggleAction={queueAction} toggleBusy={resumeBusy} toggleDisabled={queueSyncPending||!config?.archive||!!preparation?.active} controlError={queueControlError} {cancelAvailable} {cancelDisabled} {cancelBusy} {cancelReason} on:cancel={requestCancelQueue} on:toggle={e=>togglePause(e.detail)} on:open={()=>{section='queue';void pollImport()}}/>{/if}
-<WifiTransferStrip status={wifiStatus} action={wifiAction} unreachable={wifiUnreachable} on:open={()=>section='wifi'} on:control={e=>void handleWifiControl(e.detail)}/>
+{#if queueVisible}
+    <QueuePanel compact unified summary={queueSummary} runtime={progress} {preparation} activityLabel={queueActivity} on:open={()=>{section='queue';void pollImport()}}/>
+{/if}
 </Titlebar>
 <div class="layout" class:sidebar-collapsed={sidebarCollapsed}>
     <aside class="sidebar" class:rail={sidebarCollapsed} aria-label="Навигация">
-        <nav id="ifoto-navigation" class="sidebar-navigation" aria-label="Разделы iPixly">
+        <nav id="ipixly-navigation" class="sidebar-navigation" aria-label="Разделы iPixly">
             <button type="button" class="sidebar-item" class:active={section==='library'} aria-label="Медиатека" aria-current={section==='library'?'page':undefined} title="Медиатека" data-tip="Медиатека" on:click={()=>{closeViewer();section='library';refresh()}}>
                 <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m3 17 6-5 4 4 3-3 5 5"/></svg><span class="nav-label">Медиатека</span>
             </button>
@@ -944,7 +946,37 @@
             {:else if section === 'usb'}
                 <!-- Persistent gallery mounted above. -->
             {:else if section === 'queue'}
-                <QueuePanel manual summary={manualSummary} runtime={progress} {preparation} rate={queueRate} jobs={jobs.filter(isManualQueueJob)} {retryingIds} refreshKey={cancelRevision} {cancelAvailable} {cancelDisabled} {cancelBusy} {cancelReason} controlError={queueControlError} on:cancel={requestCancelQueue} on:retry={e=>retryJob(e.detail)} on:changed={()=>pollImport()}/>
+                {#key config.archive}
+                    <QueuePanel unified summary={queueSummary} runtime={progress} {jobs} refreshKey={cancelRevision} on:changed={()=>pollImport()} rate={queueRate}>
+                        <svelte:fragment slot="controls" let:source>
+                            {#if source==='all'}
+                                {#if queueAction!=='none'||cancelAvailable||queueControlError}
+                                    <div class="queue-lane" aria-label="Ручной импорт">
+                                        <span>Ручной импорт с USB и ПК</span>
+                                        {#if preparation?.active}<small>Подготовка {preparation.prepared} / {preparation.total} файлов</small>{/if}
+                                        <QueueToggle action={queueAction} busy={resumeBusy} disabled={queueSyncPending||!!preparation?.active} on:toggle={e=>togglePause(e.detail)}/>
+                                        {#if cancelAvailable}<button type="button" class="queue-cancel" disabled={cancelDisabled||cancelBusy} title={cancelReason} on:click={requestCancelQueue}>Отменить</button>{/if}
+                                        {#if queueControlError}<span role="alert">{queueControlError}</span>{/if}
+                                    </div>
+                                {/if}
+                            {/if}
+                            {#if source==='wifi'||source==='all'}
+                                {#each wifiArchiveDevices as device (device.id)}
+                                    <div class="queue-lane" aria-label="Очередь iPhone по Wi-Fi">
+                                        <span>{device.label}</span>
+                                        <small>{wifiUnreachable?'Проверяем подключение':wifiBrief(device)}</small>
+                                        <div class="queue-lane-coverage"><WifiReconciliation {device} unreachable={wifiUnreachable}/></div>
+                                        <QueueToggle action={wifiCanResume(device)?'resume':wifiCanPause(device)?'pause':'none'} busy={!!wifiAction} disabled={wifiUnreachable||!wifiStatus?.available} on:toggle={e=>void handleWifiControl({kind:e.detail,id:device.id})}/>
+                                        {#if wifiCanCancel(device)}<button type="button" disabled={!!wifiAction||wifiUnreachable} on:click={()=>void handleWifiControl({kind:'cancel',id:device.id})}>Отменить</button>{/if}
+                                    </div>
+                                {/each}
+                            {/if}
+                            {#if source==='icloud'}
+                                <CloudSyncHost archive={config.archive} visible/>
+                            {/if}
+                        </svelte:fragment>
+                    </QueuePanel>
+                {/key}
             {:else}
                 {#key config.archive+section+":"+galleryEpoch}<ArchiveGallery archivePath={config.archive} section={section} items={visibleItems} {browseStatus} {decoderBootstrap} bind:query on:search={onSearch} on:open={e=>openViewer(e.detail.item,e.detail.siblings)} on:favorite={e=>toggleFav(e.detail)} on:hide={e=>toggleHide(e.detail)} selectionBusy={favoriteBatchBusy} {deleteRevision} {deleteDisabled} on:delete={e=>requestDelete(e.detail)} on:cleanup={openCleanup} on:favoritebatch={e=>favoriteBatch(e.detail)}/>{/key}
             {/if}
@@ -1049,4 +1081,9 @@
 .update-details{font-size:11px;color:var(--text-secondary);margin:5px 0 0;overflow-wrap:anywhere}.update-details summary{cursor:pointer;width:max-content;max-width:100%;padding:5px 0;line-height:1.4;color:var(--accent)}.update-dialog .update-details p{font-size:11px;line-height:1.4;font-weight:400;margin:4px 0 6px;color:var(--text-secondary);max-height:85px;overflow:auto;white-space:pre-wrap}.update-details dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 10px;margin:5px 0 7px}.update-details dt{color:var(--text-secondary)}.update-details dd{margin:0;color:var(--text-primary);overflow-wrap:anywhere}
 .update-actions{display:flex;justify-content:flex-end;gap:7px;margin-top:12px;flex-wrap:wrap}.update-actions .btn{min-height:32px;max-width:100%;white-space:normal}.update-actions .primary{min-width:100px}
 @media(max-width:360px){.update-dialog{padding:14px}.update-actions .btn{flex:1}.update-versions{gap:7px}.update-versions strong{font-size:14px}}
+.queue-lane{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:0 0 10px;padding:8px 10px;border:1px solid var(--border);border-radius:9px;color:var(--text-secondary);font-size:12px}
+.queue-lane-coverage{flex:1 0 100%;min-width:0}
+.queue-lane span:first-child{color:var(--text-primary);font-weight:600;margin-right:auto}
+.queue-lane button{background:var(--bg-grid);color:inherit;border:1px solid var(--border);border-radius:6px;padding:4px 8px;cursor:pointer}
+.queue-lane button:disabled{opacity:.5;cursor:default}
 </style>

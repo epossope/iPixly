@@ -127,7 +127,7 @@ clear separate ownership decision, never surprise duplication.
 
 All tests are synthetic, planned command (shared Cargo slot coordinated):
 
-`cargo test -p ifoto-core --release --offline --locked --jobs 1 --features experimental-cloud-ingestion cloud_ -- --test-threads=1`
+`cargo test -p ipixly-core --release --offline --locked --jobs 1 --features experimental-cloud-ingestion cloud_ -- --test-threads=1`
 
 New saved fixtures exercise no writes before consent, wrong physical
 archive/changed principal/session, exact receipt/replay, stale full roster,

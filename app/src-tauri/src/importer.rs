@@ -13,9 +13,9 @@ use std::time::{Duration, SystemTime};
 use serde::Serialize;
 use walkdir::WalkDir;
 
-use ifoto_core::catalog::{Catalog, ImportMetadata, DateSource};
-use ifoto_core::jobs::{JobManager, UsbQueueEntry, UsbQueueCommit, USB_QUEUE_MAX, CheckedResume};
-use ifoto_core::store::{Store, StoreError};
+use ipixly_core::catalog::{Catalog, ImportMetadata, DateSource};
+use ipixly_core::jobs::{JobManager, UsbQueueEntry, UsbQueueCommit, USB_QUEUE_MAX, CheckedResume};
+use ipixly_core::store::{Store, StoreError};
 
 use crate::state::{date_of, is_media, is_video, sha256_file};
 
@@ -73,7 +73,7 @@ pub struct ImporterHandle {
     pub gate: Mutex<()>,
     approved: Mutex<Vec<PathBuf>>,
     usb_scanned:Mutex<Option<(String,Vec<UsbFile>)>>,
-    pub usb_metadata:Mutex<Option<(String,Option<Arc<ifoto_core::apple_metadata::PhotoIndex>>)>>,
+    pub usb_metadata:Mutex<Option<(String,Option<Arc<ipixly_core::apple_metadata::PhotoIndex>>)>>,
     usb_grants:Mutex<HashMap<(String,String),UsbFile>>,
     archive_lock: Mutex<Option<std::fs::File>>,
 }
@@ -325,7 +325,7 @@ pub(crate) enum Outcome {
 /// hash dedup, restore of missing originals, never overwrite an original,
 /// and a content-unique suffix when two different files share one name.
 fn process_claim(
-    job: &ifoto_core::jobs::Job,
+    job: &ipixly_core::jobs::Job,
     catalog: &Catalog,
     store: &Store,
     approved: &[PathBuf],
@@ -405,7 +405,7 @@ fn process_claim(
     result
 }
 
-fn process_usb_claim(job:&ifoto_core::jobs::Job,catalog:&Catalog,store:&Store,grants:&HashMap<(String,String),UsbFile>,session:&mut usb::TransferSession)->Outcome {
+fn process_usb_claim(job:&ipixly_core::jobs::Job,catalog:&Catalog,store:&Store,grants:&HashMap<(String,String),UsbFile>,session:&mut usb::TransferSession)->Outcome {
     let key=(job.source_device_id.clone(),job.asset_uuid.clone());
     let Some(f)=grants.get(&key) else {return Outcome::Fail{retryable:false,why:"Выберите USB-файл заново после открытия архива".into()}};
     if job.source!=usb::SOURCE||job.resource_kind!="original"||job.rel_path!=f.rel||job.expected_size!=Some(f.size){
@@ -420,7 +420,7 @@ fn process_usb_claim(job:&ifoto_core::jobs::Job,catalog:&Catalog,store:&Store,gr
 
 /// Shared finalization for both exact Apple transports. Caller must own the
 /// archive writer gate, exact current source candidate and verified stream.
-pub(crate) fn publish_apple_stage(job:&ifoto_core::jobs::Job,catalog:&Catalog,store:&Store,f:&UsbFile,stage:tempfile::NamedTempFile,sha:&str,mut usb_session:Option<&mut usb::TransferSession>)->Outcome {
+pub(crate) fn publish_apple_stage(job:&ipixly_core::jobs::Job,catalog:&Catalog,store:&Store,f:&UsbFile,stage:tempfile::NamedTempFile,sha:&str,mut usb_session:Option<&mut usb::TransferSession>)->Outcome {
     if job.source!=usb::SOURCE||job.resource_kind!="original"||job.asset_uuid!=f.path||job.rel_path!=f.rel||job.expected_size!=Some(f.size){return Outcome::Fail{retryable:false,why:"Несоответствие выбранного Apple-ресурса".into()}}
     // Independently verify exactly the transferred handle before even the
     // duplicate branch. Keep Live metadata from this verified source before a
@@ -487,13 +487,13 @@ fn usb_import_metadata(f:&UsbFile)->ImportMetadata<'_>{
 }
 
 #[cfg(test)]
-fn publish_verified(job:&ifoto_core::jobs::Job,catalog:&Catalog,store:&Store,source:&Path,size:u64,sha:&str,iso:&str)->Outcome {
+fn publish_verified(job:&ipixly_core::jobs::Job,catalog:&Catalog,store:&Store,source:&Path,size:u64,sha:&str,iso:&str)->Outcome {
     publish_verified_with_metadata(job,catalog,store,source,size,sha,ImportMetadata::file_modified(iso))
 }
-fn publish_verified_with_metadata(job:&ifoto_core::jobs::Job,catalog:&Catalog,store:&Store,source:&Path,size:u64,sha:&str,metadata:ImportMetadata<'_>)->Outcome {
+fn publish_verified_with_metadata(job:&ipixly_core::jobs::Job,catalog:&Catalog,store:&Store,source:&Path,size:u64,sha:&str,metadata:ImportMetadata<'_>)->Outcome {
     publish_verified_using(job,catalog,store,size,sha,metadata,|rel|store.publish_checked(std::fs::File::open(source)?,rel,size,sha))
 }
-fn publish_verified_using(job:&ifoto_core::jobs::Job,catalog:&Catalog,store:&Store,size:u64,sha:&str,metadata:ImportMetadata<'_>,mut publish:impl FnMut(&str)->Result<ifoto_core::store::StoredFile,StoreError>)->Outcome{
+fn publish_verified_using(job:&ipixly_core::jobs::Job,catalog:&Catalog,store:&Store,size:u64,sha:&str,metadata:ImportMetadata<'_>,mut publish:impl FnMut(&str)->Result<ipixly_core::store::StoredFile,StoreError>)->Outcome{
     // The same bytes are already catalogued: verify the archive copy is real.
     let previous = match catalog.find_resource_by_hash(&sha) {
         Ok(v) => v,
@@ -605,7 +605,7 @@ fn safe_archive_rel(rel: &str, root: &Path) -> bool {
     true
 }
 
-fn finish_new_asset(job:&ifoto_core::jobs::Job,catalog: &Catalog, rel: &str, size: u64, sha: &str, metadata:ImportMetadata<'_>) -> Outcome {
+fn finish_new_asset(job:&ipixly_core::jobs::Job,catalog: &Catalog, rel: &str, size: u64, sha: &str, metadata:ImportMetadata<'_>) -> Outcome {
     let (source,id,alias)=if job.source==usb::SOURCE {(usb::SOURCE,job.source_device_id.as_str(),"iPhone USB")}else{("safari",DEVICE_ID,"Папка на ПК")};
     let path = Path::new(rel);
     let kind = if is_video(path) { "video" } else { "photo" };
@@ -762,7 +762,7 @@ where E:Fn(ProgressDto)+Send+Sync+'static{
     handle.begin_batch(pending);
     let weak = Arc::downgrade(&handle);
     std::thread::Builder::new()
-        .name("ifoto-importer".into())
+        .name("ipixly-importer".into())
         .spawn(move || {
             let mut transfer=usb::TransferSession::with_cover_cache(meta,&root);
             loop {
@@ -830,6 +830,59 @@ mod tests {
     fn open_set(root: &Path) -> (Catalog, Store, JobManager, BatchStats) {
         let (catalog, store, jobs) = open_worker_set(root).unwrap();
         (catalog, store, jobs, BatchStats::default())
+    }
+
+    #[test]
+    #[ignore = "explicit disk-scale test with 10,000 synthetic PNGs"]
+    fn folder_scale_10000_originals_pause_reopen_and_replay() {
+        const COUNT: u32 = 10_000;
+        let started = std::time::Instant::now();
+        let source = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let independent_archive = tempfile::tempdir().unwrap();
+        for index in 0..COUNT {
+            let mut png = Vec::new();
+            let mut encoder = png::Encoder::new(&mut png, 1, 1);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&index.to_be_bytes()[1..]).unwrap();
+            writer.finish().unwrap();
+            std::fs::write(source.path().join(format!("fixture-{index:05}.png")), png).unwrap();
+        }
+        let approved = [source.path().canonicalize().unwrap()];
+        let (catalog, store, jobs, stats) = open_set(root.path());
+        assert_eq!(enqueue_folder(&jobs, source.path()).unwrap(), COUNT);
+        let half = run_batch(&jobs, &catalog, &store, &stats, &approved,
+            || stats.done.load(Ordering::Relaxed) < COUNT / 2, |_| {});
+        assert_eq!(half, COUNT / 2);
+        jobs.park_folder().unwrap();
+        assert_eq!(jobs.folder_pending().unwrap(), COUNT - half);
+        drop((jobs, catalog, store));
+
+        let (catalog, store, jobs, stats) = open_set(root.path());
+        assert!(jobs.folder_has_paused().unwrap());
+        assert_eq!(run_batch(&jobs, &catalog, &store, &stats, &approved, || true, |_| {}), 0);
+        jobs.resume_folder().unwrap();
+        assert_eq!(run_batch(&jobs, &catalog, &store, &stats, &approved, || true, |_| {}), COUNT - half);
+        let items = catalog.library().unwrap();
+        assert_eq!(items.len(), COUNT as usize);
+        for item in &items {
+            let installed = root.path().join(&item.rel_path);
+            let expected = source.path().join(installed.file_name().unwrap());
+            assert_eq!(std::fs::read(installed).unwrap(), std::fs::read(expected).unwrap());
+        }
+        assert_eq!(jobs.queue_summary().unwrap().done, u64::from(COUNT));
+        assert_eq!(enqueue_folder(&jobs, source.path()).unwrap(), COUNT);
+        let replay = BatchStats::default();
+        assert_eq!(run_batch(&jobs, &catalog, &store, &replay, &approved, || true, |_| {}), COUNT);
+        assert_eq!(replay.imported.load(Ordering::Relaxed), 0);
+        assert_eq!(replay.duplicates.load(Ordering::Relaxed), COUNT);
+        assert_eq!(catalog.library().unwrap().len(), items.len());
+        let (isolated, _, separate_jobs, _) = open_set(independent_archive.path());
+        assert!(isolated.library().unwrap().is_empty());
+        assert_eq!(separate_jobs.queue_summary().unwrap().total, 0);
+        eprintln!("Verified {COUNT} synthetic PNGs and replay in {:.1}s", started.elapsed().as_secs_f64());
     }
 
     #[test]
@@ -1194,13 +1247,13 @@ mod tests {
     fn direct_usb_stage_preserves_catalog_id_on_restore_and_dedup(){
         use std::io::Write;
         let root=tempfile::tempdir().unwrap();let (catalog,store,jobs,_)=open_set(root.path());let data=b"verified stage fixture";
-        let sha=ifoto_core::store::StoredFile{rel_path:String::new(),size:data.len() as u64,sha256:String::new()};
+        let sha=ipixly_core::store::StoredFile{rel_path:String::new(),size:data.len() as u64,sha256:String::new()};
         let rel="imported/2026-12/iphone-IMG_DIRECT.JPG";
         let make=||{let mut f=tempfile::Builder::new().prefix("usb-").suffix(".part").tempfile_in(store.ensure_staging_dir().unwrap()).unwrap();f.write_all(data).unwrap();f.as_file().sync_all().unwrap();f};
         let first=make();let hash=sha256_file(first.path()).unwrap();let id=jobs.enqueue_usb("aabb","/DCIM/100APPLE/IMG_DIRECT.JPG",rel,sha.size).unwrap();
         let job=jobs.claim_folder().unwrap().unwrap();
         let mut stage=store.prepare_usb_stage(first,sha.size,&hash).unwrap();let old=stage.path().to_owned();
-        let run=|stage:&mut ifoto_core::store::VerifiedUsbStage|publish_verified_using(&job,&catalog,&store,sha.size,&hash,ImportMetadata::file_modified("2026-12-23T00:00:00Z"),|r|store.publish_usb_stage(stage,r));
+        let run=|stage:&mut ipixly_core::store::VerifiedUsbStage|publish_verified_using(&job,&catalog,&store,sha.size,&hash,ImportMetadata::file_modified("2026-12-23T00:00:00Z"),|r|store.publish_usb_stage(stage,r));
         assert!(matches!(run(&mut stage),Outcome::Done{duplicate:false,..}));drop(stage);assert!(!old.exists());let asset=catalog.library().unwrap()[0].asset_id;
         let mut dup=store.prepare_usb_stage(make(),sha.size,&hash).unwrap();assert!(matches!(run(&mut dup),Outcome::Done{duplicate:true,..}));drop(dup);
         // Simulate missing original using strictly synthetic file, then restore

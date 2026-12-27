@@ -128,10 +128,10 @@
                     {:else}<p class="muted">Количество объектов пока неизвестно.</p>{/if}
                     {#if current.progress_current===false||unreachable}<small class="progress-prior">По последнему полученному результату.</small>{/if}
                     {#if transfer}
-                        <div class="resource-counts"><span>Новых оригиналов: <b>{fmt(transfer.published_since_connect)}</b></span></div>
+                        <div class="resource-counts"><span>Новых оригиналов (файлы): <b>{fmt(transfer.published_since_connect)}</b></span></div>
                         <small>За текущий запуск синхронизации</small>
                         {#if coverage}
-                            <small>По завершённым частям сверки ({fmt(coverage.covered_objects)} объектов)</small>
+                            <small>По завершённым частям сверки ({fmt(coverage.covered_objects)} объектов) · ресурсы</small>
                             <div class="resource-counts"><span>Уже сохранено: <b>{fmt(coverage.already_saved)}</b></span>
                                 {#if coverage.deferred_scope}<span>Требуют сверки архива: <b>{fmt(coverage.deferred_scope)}</b></span>{/if}
                                 {#if coverage.deferred_unsupported}<span>Неподдерживаемые ресурсы: <b>{fmt(coverage.deferred_unsupported)}</b></span>{/if}

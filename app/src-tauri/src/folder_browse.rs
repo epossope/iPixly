@@ -61,7 +61,7 @@ impl FolderBrowse {
         let snapshot=Arc::new(Mutex::new(Snapshot::default()));
         let stop=Arc::new(AtomicBool::new(false));
         let (r,s,c)=(root.clone(),snapshot.clone(),stop.clone());
-        let spawned=std::thread::Builder::new().name("ifoto-folder-browse".into()).spawn(move||scan_prioritized(&r,&s,&c,&priority));
+        let spawned=std::thread::Builder::new().name("ipixly-folder-browse".into()).spawn(move||scan_prioritized(&r,&s,&c,&priority));
         if spawned.is_err(){if let Ok(mut g)=snapshot.lock(){g.status.done=true;g.status.limited=true;g.status.limit_reason=Some(BrowseLimit::WorkerUnavailable);g.status.revision+=1}}
         Self{root,managed_at_start,session:NEXT_SESSION.fetch_add(1,Ordering::Relaxed),snapshot,stop}
     }
