@@ -49,14 +49,7 @@ foreach($spec in @(@{Dir=$dp;Name='libde265.dll'},@{Dir=$hp;Name='heif.dll'})){
 $imports=@{}
 foreach($n in @('libde265.dll','heif.dll')){
  $log=Join-Path $WorkDirectory ($n+'.imports.txt');& $Dumpbin /DEPENDENTS (Join-Path $out $n) *> $log;if($LASTEXITCODE-ne 0){throw 'Dependency inspection failed'}
- $names=@(Get-Content -LiteralPath $log|ForEach-Object {if($_ -match '^\s+([A-Za-z0-9_.-]+\.dll)\s*
-# Keep the full corresponding official source archives plus license text and
-# recipe. No runtime binaries are published until actual imports are reviewed.
-foreach($p in $packages){Copy-Item -LiteralPath (Join-Path $ArchiveDirectory ($p.Name+'.tar.gz')) -Destination $WorkDirectory;Copy-Item -LiteralPath (Join-Path $WorkDirectory ($p.Name+'/COPYING')) -Destination (Join-Path $out ($p.Name+'-COPYING.txt'))}
-$manifest=@{sources=$packages;generator=$Generator;runtime='MSVC MultiThreaded';imports=$imports;dlls=@(Get-ChildItem -LiteralPath $out -File -Filter '*.dll'|ForEach-Object {@{name=$_.Name;bytes=$_.Length;sha256=(Get-FileHash -LiteralPath $_.FullName).Hash}})}
-$manifest|ConvertTo-Json -Depth 5|Set-Content -LiteralPath (Join-Path $WorkDirectory 'manifest.json') -Encoding utf8
-Get-Content -LiteralPath (Join-Path $WorkDirectory 'manifest.json')
-){$Matches[1].ToLowerInvariant()}}|Sort-Object -Unique)
+ $names=@(Get-Content -LiteralPath $log|ForEach-Object {if($_ -match '^\s+([A-Za-z0-9_.-]+\.dll)\s*$'){$Matches[1].ToLowerInvariant()}}|Sort-Object -Unique)
  $expected=if($n -eq 'heif.dll'){@('kernel32.dll','libde265.dll')}else{@('kernel32.dll')}
  if(($names -join '|') -cne ($expected -join '|')){throw "Unexpected DLL dependency closure: $n"}
  $imports[$n]=$names

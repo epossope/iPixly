@@ -15,7 +15,7 @@ $expected=[ordered]@{
  'libheif-1.23.7.tar.gz'=@(2439383,'f7483e818503ea6224c8863e4a56ac02c7089021a98472c811c12aa19faf2475')
  'libde265-1.1.3.tar.gz'=@(324452,'554228bd17788c99a7e63b37ab5634722190e6e2bf60c1dcb01cef328e133905')
  'manifest.json'=@(1036,'beff0acd6fa800fd2bc3ffa87017c235948c02b6a66a0971de02710fd64dfdad')
- 'build-heif-decoder.ps1'=@(6932,'c7876af671c63d12b43acf16f318e42df0432d9082c591d979f412ef6babdac5')
+ 'build-heif-decoder.ps1'=@(6077,'f58117fad6198626234f4dd7c02a1bcd68fc52fd726e402b0541dc69dd598827')
  'NATIVE_HEIF_DECODER.md'=@(6598,'0fa31b30fbcf05bd21df3aa597be77d34ebb64c7f9190b22913b044e8c2396a7')
 }
 function OrdinaryDirectory([string]$Path){
