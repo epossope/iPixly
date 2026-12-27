@@ -1,7 +1,7 @@
 <script lang="ts">
     import {onDestroy,tick} from 'svelte';
     import PhoneMark from './ipixly-motion/PhoneMark.svelte';
-    import {archiveDisplay,safeDeviceLabel,cloudProgress,cloudControls,scopedStatus,targetMatches,sameScope,type CloudSyncTarget,type CloudSyncStatus,type CloudSyncScope,type CloudSyncAction,type CloudSyncActionKind,type CloudSyncPhase,type CloudFailure,type CloudTargetReason} from './cloudSync';
+    import {archiveDisplay,safeDeviceLabel,cloudProgress,cloudControls,safeTransferSummary,scopedStatus,targetMatches,sameScope,type CloudSyncTarget,type CloudSyncStatus,type CloudSyncScope,type CloudSyncAction,type CloudSyncActionKind,type CloudSyncPhase,type CloudFailure,type CloudTargetReason} from './cloudSync';
     // Deliberately feature-off: cannot mount a live control surface accidentally.
     export let featureEnabled=false;
     export let selectedArchive:string|null=null;
@@ -22,6 +22,8 @@
     $: controls=cloudControls(current);
     $: actionable=featureEnabled&&!!exactTarget&&!!current&&!unreachable&&!busy&&!!onAction;
     $: progress=current?.progress??null;
+    $: transfer=safeTransferSummary(current?.transfer_summary);
+    $: coverage=transfer?.coverage??null;
     $: receipt=current?.session!=='none'||current?.active?cloudProgress(progress):null;
     $: if(confirmScope&&(!featureEnabled||!sameScope(confirmScope,exactTarget?.scope)||!current||unreachable||!controls.disconnect))closeDisconnect();
     const fmt=(n:number)=>n.toLocaleString('ru-RU');
@@ -46,7 +48,7 @@
         if(action)return actionLabels[action];
         if(s.session==='unknown')return 'Проверяем сохранённое подключение';
         if(s.active&&s.phase==='checking'&&s.session==='none')return 'Сохраняем подключение…';
-        if(s.active&&s.phase==='saving'&&r&&s.progress&&r.pending>0)return 'Сохраняем файл '+fmt(s.progress.planned_resources-r.pending+1)+' из '+fmt(s.progress.planned_resources);
+        if(s.active&&s.phase==='saving'&&r&&s.progress&&r.pending>0)return 'Сохраняем оригиналы iCloud';
         if(s.pause_pending)return labels.pausing;
         if(s.active&&s.progress_current!==false&&s.progress?.failure&&r)return 'Завершаем проверку…';
         if(s.scan_kind==='lightweight'&&s.phase==='completed')return 'Проверка iCloud завершена';
@@ -76,6 +78,7 @@
         if(r?.limited)return 'Продолжим с сохранённой позиции.';
         if(r?.reachedProviderEnd&&!r.complete)return 'Каталог прочитан. Полнота архива ещё не подтверждена.';
         if(s.progress?.deferred&&r)return 'Некоторые оригиналы пока недоступны для переноса.';
+        if(s.session==='authenticated'&&s.enabled&&!s.active&&(s.phase==='waiting'||s.phase==='completed'))return 'Новые фото проверяются каждые 10 мин.';
         return '';
     }
     $: stateText=statusText(!!exactTarget,!!selectedArchive,current,unreachable||!!status&&!current,localPending??actionPending,receipt);
@@ -123,10 +126,27 @@
                         {/if}
                     {:else}<p class="muted">Количество объектов пока неизвестно.</p>{/if}
                     {#if current.progress_current===false||unreachable}<small class="progress-prior">По последнему полученному результату.</small>{/if}
+                    {#if transfer}
+                        <div class="resource-counts"><span>Новых оригиналов: <b>{fmt(transfer.published_since_connect)}</b></span></div>
+                        <small>За текущий запуск синхронизации</small>
+                        {#if coverage}
+                            <small>По завершённым частям сверки ({fmt(coverage.covered_objects)} объектов)</small>
+                            <div class="resource-counts"><span>Уже сохранено: <b>{fmt(coverage.already_saved)}</b></span>
+                                {#if coverage.deferred_scope}<span>Требуют сверки архива: <b>{fmt(coverage.deferred_scope)}</b></span>{/if}
+                                {#if coverage.deferred_unsupported}<span>Неподдерживаемые ресурсы: <b>{fmt(coverage.deferred_unsupported)}</b></span>{/if}
+                                {#if coverage.deferred_unavailable}<span>Пока недоступны: <b>{fmt(coverage.deferred_unavailable)}</b></span>{/if}
+                            </div>
+                            {#if coverage.unavailable_objects}<small>Объекты без доступного оригинала: {fmt(coverage.unavailable_objects)}</small>
+                                {#if coverage.gap_reason_counts}<small>{coverage.gap_reason_counts.map((n,i)=>n?`${['нет исходных данных','другой тип ресурса','неподдерживаемый формат','оригинал недоступен','неполное Live Photo'][i]}: ${fmt(n)}`:'').filter(Boolean).join(' · ')}</small>{/if}
+                            {/if}
+                        {/if}
+                        {#if current.active&&current.progress_current!==false&&receipt.pending>0}<small>В текущей части осталось {fmt(receipt.pending)} файлов.</small>{/if}
+                    {:else}
                     {#if receipt.gaps>0}<small>Без доступного оригинала за эту часть сверки — {fmt(receipt.gaps)}</small>{/if}
                     {#if progress.planned_resources>0}
                         <div class="resource-headline">Файлы за последнюю часть сверки</div>
                         <div class="resource-counts">{#if receipt.native}<span>Новых: <b>{fmt(receipt.native.published)}</b></span>{:else}<span>Подтверждено: <b>{fmt(progress.committed)}</b></span>{/if}<span>Уже сохранено: <b>{fmt(progress.skipped_saved)}</b></span>{#if receipt.native?.withoutCopy}<span>Без новой копии: <b>{fmt(receipt.native.withoutCopy)}</b></span>{/if}{#if progress.deferred+progress.failed}<span>Не подтверждено: <b>{fmt(progress.deferred+progress.failed)}</b></span>{/if}</div>
+                    {/if}
                     {/if}
                 </div>
             {/if}
@@ -145,7 +165,7 @@
                     <button type="button" class="icon-button" title="Приостановить iCloud" aria-label="Приостановить iCloud" disabled={!actionable||!controls.pause} on:click={()=>request('pause')}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg></button>
                 {/if}
                 <button type="button" class="icon-button" title="Проверить iCloud сейчас" aria-label="Проверить iCloud сейчас" disabled={!actionable||!controls.sync} on:click={()=>request('sync')}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 5v5h-5M20 10a8 8 0 1 0 .1 4"/></svg></button>
-                <button type="button" class="auto-switch" class:on={current.enabled} role="switch" aria-label="Автосинхронизация iCloud" aria-checked={current.enabled} disabled={!actionable||!controls.set_enabled} on:click={()=>request('set_enabled',!current?.enabled)}><span></span></button>
+                <button type="button" class="auto-switch" class:on={current.enabled} role="switch" title="Первая проверка после запуска примерно через минуту; новые фото проверяются каждые 10 минут" aria-label="Автосинхронизация iCloud" aria-checked={current.enabled} disabled={!actionable||!controls.set_enabled} on:click={()=>request('set_enabled',!current?.enabled)}><span></span></button>
             {/if}
             {#if current&&(current.session==='authenticated'||current.session==='expired'||current.session==='unstored'||current.session==='unknown')}<button type="button" class="icon-button disconnect" title="Отключить iCloud" aria-label="Отключить iCloud" disabled={!actionable||!controls.disconnect} on:click={askDisconnect}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 5H5v14h5M10 12h10m-4-4 4 4-4 4"/></svg></button>{/if}
         </div>

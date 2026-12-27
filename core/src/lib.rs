@@ -45,3 +45,6 @@ pub mod cloud_worker_factory;
 
 #[cfg(all(windows, target_pointer_width = "64", feature = "experimental-cloud-v4-archive"))]
 pub mod cloud_journal;
+
+#[cfg(all(test,feature="experimental-cloud-rendition-ledger"))]
+mod cloud_rendition_ledger_fixture;

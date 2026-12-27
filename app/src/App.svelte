@@ -20,7 +20,7 @@
     import ArchiveGallery from './ArchiveGallery.svelte';
     import PhotoViewer from './PhotoViewer.svelte';
     import QueuePanel from './QueuePanel.svelte';
-    import {RateSampler,pendingCount,queueCanCancel,queueChromeVisible,queueActionFor,type QueueAction,type QueueSummary,type Preparation,type QueueRate,type QueueJob} from './queueStatus';
+    import {RateSampler,pendingCount,queueCanCancel,queueChromeVisible,queueActionFor,isManualQueueJob,type QueueAction,type QueueSummary,type Preparation,type QueueRate,type QueueJob} from './queueStatus';
     import { localDate,archiveDay,sortArchiveItems } from './photoLayout';
     import { invoke, convertFileSrc } from '@tauri-apps/api/core';
     import { listen } from '@tauri-apps/api/event';
@@ -944,7 +944,7 @@
             {:else if section === 'usb'}
                 <!-- Persistent gallery mounted above. -->
             {:else if section === 'queue'}
-                <QueuePanel manual summary={manualSummary} runtime={progress} {preparation} rate={queueRate} jobs={jobs.filter(j=>j.transport!=='apple_wifi')} {retryingIds} refreshKey={cancelRevision} {cancelAvailable} {cancelDisabled} {cancelBusy} {cancelReason} controlError={queueControlError} on:cancel={requestCancelQueue} on:retry={e=>retryJob(e.detail)} on:changed={()=>pollImport()}/>
+                <QueuePanel manual summary={manualSummary} runtime={progress} {preparation} rate={queueRate} jobs={jobs.filter(isManualQueueJob)} {retryingIds} refreshKey={cancelRevision} {cancelAvailable} {cancelDisabled} {cancelBusy} {cancelReason} controlError={queueControlError} on:cancel={requestCancelQueue} on:retry={e=>retryJob(e.detail)} on:changed={()=>pollImport()}/>
             {:else}
                 {#key config.archive+section+":"+galleryEpoch}<ArchiveGallery archivePath={config.archive} section={section} items={visibleItems} {browseStatus} {decoderBootstrap} bind:query on:search={onSearch} on:open={e=>openViewer(e.detail.item,e.detail.siblings)} on:favorite={e=>toggleFav(e.detail)} on:hide={e=>toggleHide(e.detail)} selectionBusy={favoriteBatchBusy} {deleteRevision} {deleteDisabled} on:delete={e=>requestDelete(e.detail)} on:cleanup={openCleanup} on:favoritebatch={e=>favoriteBatch(e.detail)}/>{/key}
             {/if}

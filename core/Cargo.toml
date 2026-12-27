@@ -19,6 +19,8 @@ experimental-cpl-read-plan = []
 experimental-apple-preview-only = []
 
 experimental-cloud-reconciliation = []
+experimental-cloud-rendition-ledger = []
+experimental-cloud-rendition-persistence = ["experimental-cloud-ingestion"]
 experimental-cloud-ingestion = ["experimental-cloud-reconciliation"]
 
 experimental-cloud-session-envelope = []

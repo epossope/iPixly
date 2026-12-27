@@ -51,6 +51,50 @@ class Tests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as temp:
                 with self.assertRaises(Refused):stage_fixture(Response(size,movie=False),res,Path(temp))
                 self.assertEqual(list(Path(temp).iterdir()),[])
+    def test_exact_mp4_original_full_stream_and_negative_type_body_range(self):
+        def box(kind,data):return (8+len(data)).to_bytes(4,"big")+kind+data
+        full=box(b"ftyp",b"mp42\0\0\0\0isom")+box(b"moov",box(b"free",b"fixture"))+box(b"mdat",b"synthetic")
+        a,m=pair();f=m["fields"];f["itemType"]["value"]="public.mpeg-4";f["resOriginalFileType"]["value"]="public.mpeg-4";f["resOriginalRes"]["value"]["size"]=len(full)
+        it=make(1);t=it.accept_page(it.next_request(),page(a,m))[0];res=it.resolve_private(t)
+        self.assertEqual((t.uti,t.role),("public.mpeg-4",Role.VIDEO))
+        class BytesResponse(Response):
+            def __init__(self,body,mime="video/mp4",span=None):
+                super().__init__(len(full),status=206 if span else 200,span=span)
+                self.body=body;self.headers["Content-Type"]=mime
+            def iter_content(self,chunk_size):yield self.body
+        for mime in ("video/mp4","application/octet-stream"):
+            with tempfile.TemporaryDirectory() as temp:
+                p=Path(temp);n,sha=stage_fixture(BytesResponse(full,mime),res,p)
+                self.assertEqual((n,sha),(len(full),hashlib.sha256(full).digest()))
+                self.assertEqual((p/"one-original.stage").read_bytes(),full)
+        for response in (
+            BytesResponse(full,"video/quicktime"),BytesResponse(full[:-1]),
+            BytesResponse(full[:8]+b"qt  "+full[12:]),
+            BytesResponse(full[:8]+b"heic"+full[12:]),
+            BytesResponse(full.replace(b"moov",b"free")),BytesResponse(full.replace(b"mdat",b"free")),
+            BytesResponse(full,span=f"bytes 1-{len(full)-1}/{len(full)}"),
+            BytesResponse(full[:20]+b"\xff\xff\xff\xff"+full[24:]),
+        ):
+            with tempfile.TemporaryDirectory() as temp:
+                p=Path(temp)
+                with self.assertRaises(Refused):stage_fixture(response,res,p)
+                self.assertEqual(list(p.iterdir()),[])
+        # Exact role/itemType mismatch and MP4 Live complement remain unavailable.
+        for motion in (False,True):
+            a,m=pair();f=m["fields"]
+            if motion:
+                f["resOriginalVidComplFileType"]={"value":"public.mpeg-4"}
+                f["resOriginalVidComplRes"]={"value":{"size":len(full),"fileChecksum":"fixture","downloadURL":"https://cvws.icloud-content.com/D/motion-fixture"}}
+            else:f["resOriginalFileType"]["value"]="public.mpeg-4"
+            it=make(1);self.assertEqual(it.accept_page(it.next_request(),page(a,m)),())
+    def test_mp4_wire_id6_exact_video_only(self):
+        import struct
+        from multi_original_wire_v4 import Type,payload,ProtocolError
+        for role in (1,2,3):
+            raw=bytes(range(1,161))+struct.pack("<QBB2s",80,role,6,b"\0"*2)
+            if role==2:payload(Type.TICKET,raw)
+            else:
+                with self.assertRaises(ProtocolError):payload(Type.TICKET,raw)
     def test_partial_bad_signature_and_cancel_cleanup(self):
         size=MAX_CHUNK*3
         for r in (Response(size,short=True),Response(size,wrong=True),Response(size,status=206,span=f"bytes 1-{size-1}/{size}"),Response(size,status=206)):

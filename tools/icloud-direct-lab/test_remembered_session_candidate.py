@@ -72,7 +72,7 @@ class Tests(unittest.TestCase):
         return send
     def test_extended_grant_is_proved_before_seal_and_cannot_replay_a_challenge(self):
         original,scope=self.original()
-        original.session_data.update(account_country="us",trust_token="fixture-extended")
+        original.session_data.update(account_country="deu",trust_token="fixture-extended")
         # These are discarded cookie values in the cookie-free setup grant.
         # The old extractor rejected them before making its independent request.
         original.session.cookies.set_cookie(cookie(s.NAMES[0],"discarded-cookie-"+("x"*3500)))
@@ -82,7 +82,7 @@ class Tests(unittest.TestCase):
                 return metadata(session,req,**kw)
             calls.append("/accountLogin")
             self.assertEqual(req.url,"https://setup.icloud.com/setup/ws/1/accountLogin")
-            self.assertEqual(json.loads(req.body),dict(accountCountryCode="US",dsWebAuthToken="fixture-header-token",
+            self.assertEqual(json.loads(req.body),dict(accountCountryCode="DEU",dsWebAuthToken="fixture-header-token",
                 extended_login=True,trustToken="fixture-extended"))
             self.assertNotIn("Cookie",req.headers)
             self.assertEqual((kw["verify"],kw["allow_redirects"],kw["proxies"]),(True,False,{}))
@@ -97,6 +97,8 @@ class Tests(unittest.TestCase):
             m=s._open(cipher,ENTROPY,scope,NOW+1)
             try:
                 self.assertIsInstance(s._parse(m,scope,NOW+1)[2],s.ExtendedGrant)
+                self.assertEqual(s._parse(m,scope,NOW+1)[2].country,"DEU")
+                self.assertEqual(s.HEADER.unpack_from(m.data)[1],s.EXTENDED_ALPHA3)
                 for excluded in (b"fixture-cookie",b"new-session-cookie",b"excluded",b"fixture@example"):
                     self.assertNotIn(excluded,m.data)
             finally:m.clear()
@@ -124,6 +126,7 @@ class Tests(unittest.TestCase):
             client,token,grant=s._parse(material,scope,NOW)
             self.assertEqual(len(token),5000)
             self.assertEqual(grant.country,"GB")
+            self.assertEqual(s.HEADER.unpack_from(material.data)[1],s.EXTENDED)
             self.assertNotIn(b"x"*3500,material.data)
         finally:material.clear()
         original.session_data["session_token"]="v"*8193
@@ -132,6 +135,35 @@ class Tests(unittest.TestCase):
         original.session_data.update(account_country="",trust_token="",session_token="token")
         with self.assertRaises(s.CandidateRefused):
             s._extract(original,KEY,scope,NOW,base=PyiCloudService)
+
+    def test_scope_failure_categories_refuse_before_network_or_seal(self):
+        cases=(
+            ("version",1,s.SaveReason.COOKIE_PROFILE),
+            ("domain",".fixture.invalid",s.SaveReason.COOKIE_DOMAIN),
+            ("path","/other",s.SaveReason.COOKIE_PATH),
+            ("secure",False,s.SaveReason.COOKIE_TRANSPORT),
+            ("discard",True,s.SaveReason.COOKIE_DISCARD),
+            ("expires",None,s.SaveReason.COOKIE_EXPIRY_TYPE),
+            ("expires",NOW+300,s.SaveReason.COOKIE_EXPIRY_RANGE),
+        )
+        for field,value,reason in cases:
+            with self.subTest(field=field,reason=reason):
+                original,scope=self.original()
+                selected=next(c for c in original.session.cookies if c.name==s.NAMES[0])
+                setattr(selected,field,value)
+                reasons=[]
+                with patch.object(s,"LIVE_REMEMBERED_LOCAL_ENABLED",True),patch("inert_container_child.token_is_container",return_value=True),patch.object(Session,"send",autospec=True) as request,patch.object(s,"_seal") as seal:
+                    result=s.save_local_candidate(original,KEY,scope,ENTROPY,owner_authorized=True,now=NOW,diagnose=reasons.append)
+                    self.assertEqual(result,(s.Status.REFUSED,0,b""))
+                    self.assertEqual(reasons,[reason])
+                    request.assert_not_called();seal.assert_not_called()
+        original,scope=self.original()
+        original.session_data.update(account_country="invalid",trust_token="fixture-extended")
+        reasons=[]
+        with patch.object(s,"LIVE_REMEMBERED_LOCAL_ENABLED",True),patch("inert_container_child.token_is_container",return_value=True),patch.object(Session,"send",autospec=True) as request,patch.object(s,"_seal") as seal:
+            self.assertEqual(s.save_local_candidate(original,KEY,scope,ENTROPY,owner_authorized=True,now=NOW,diagnose=reasons.append),(s.Status.REFUSED,0,b""))
+            self.assertEqual(reasons,[s.SaveReason.GRANT_COUNTRY])
+            request.assert_not_called();seal.assert_not_called()
 
     def test_actual_pinned_validate_and_exact_scope_then_opaque_dpapi(self):
         original,scope=self.original();calls=[]

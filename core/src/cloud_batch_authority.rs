@@ -484,7 +484,7 @@ impl<'a> BatchAuthority<'a>{
         let role=match t.role(){wire::Role::Still=>Role::Still,wire::Role::Video=>Role::Video,
             wire::Role::LiveMotion=>Role::LiveMotion};
         let format=match t.uti(){wire::Uti::Jpeg=>OriginalFormat::Jpeg,wire::Uti::Png=>OriginalFormat::Png,
-            wire::Uti::Heic=>OriginalFormat::Heic,wire::Uti::Heif=>OriginalFormat::Heif,wire::Uti::QuickTime=>OriginalFormat::Mov};
+            wire::Uti::Heic=>OriginalFormat::Heic,wire::Uti::Heif=>OriginalFormat::Heif,wire::Uti::QuickTime=>OriginalFormat::Mov,wire::Uti::Mpeg4=>OriginalFormat::Mp4};
         let c=&owned.context;
         let remote=RemoteRole{account:hex(&c.account),library:hex(&c.library),zone:hex(&c.zone),
             logical_guid:hex(&t.asset()),master:hex(&t.master()),generation:hex(&t.generation()),
@@ -999,7 +999,7 @@ mod tests{
         let entry=crate::cloud_journal::Entry::terminal(unix_now().unwrap(),&Err(factory::Error::WorkerTransport),None);
         for _ in 0..50{store.append_cloud_journal(entry).unwrap();}
         let journal=std::fs::read_to_string(lab.install.join("config/cloud-sync-journal.tsv")).unwrap();
-        assert_eq!(journal.lines().count(),49);assert!(journal.lines().skip(1).all(|r|r.split('\t').count()==19));
+        assert_eq!(journal.lines().count(),49);assert!(journal.lines().skip(1).all(|r|r.split('\t').count()==23));
         assert!(completed);let all=lab.catalog.all_resources().unwrap();assert_eq!(all.len(),66);
         for r in previous{assert!(all.iter().any(|v|v.rel_path==r.rel_path&&v.sha256==r.sha256&&v.size==r.size));}
         let mut received=Vec::new();

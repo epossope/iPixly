@@ -12,7 +12,11 @@ export type RuntimeProgress={total:number;done:number;imported:number;duplicates
 const stateNames:Record<string,string>={discovered:'Обнаружен',queued:'В очереди',copying:'Копируется',verifying:'Проверяется',done:'Готово',cancelled:'Отменено',paused:'На паузе',error:'Ошибка',source_unavailable:'Источник недоступен'};
 export function stateLabel(state:string):string{return stateNames[state]??'Неизвестно'}
 export function sourceLabel(source:string|null|undefined):string{
-    return source==='apple_usb'?'iPhone по USB':source==='icloud_local'?'iCloud (старый импорт)':source==='apple_wifi'?'iPhone по Wi-Fi':source==='localsend'?'Старый импорт':source==='folder'?'Папка Windows':source==='safari'?'Локальный импорт':!source?'—':'Другой источник';
+    return source==='apple_usb'?'iPhone по USB':source==='icloud_native'?'iCloud':source==='icloud_local'?'iCloud (старый импорт)':source==='apple_wifi'?'iPhone по Wi-Fi':source==='localsend'?'Старый импорт':source==='folder'?'Папка Windows':source==='safari'?'Локальный импорт':!source?'—':'Другой источник';
+}
+/** Manual queue is independent of the two automatic import lanes. */
+export function isManualQueueJob(j:Pick<QueueJob,'source'|'transport'>):boolean{
+    return j.source!=='icloud_native'&&!['apple_wifi','icloud_native','icloud_local'].includes(j.transport??'');
 }
 export function friendlyError(raw:string|null|undefined):string {
     if(!raw)return '';

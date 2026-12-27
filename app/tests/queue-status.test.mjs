@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {RateSampler,stateLabel,sourceLabel,statusLabel,pendingCount,queueCanCancel,queueChromeVisible,queueActionFor,queueProgress} from '../src/queueStatus.ts';
+import {RateSampler,stateLabel,sourceLabel,statusLabel,pendingCount,queueCanCancel,queueChromeVisible,queueActionFor,queueProgress,isManualQueueJob} from '../src/queueStatus.ts';
 const paused={total:5352,discovered:0,queued:0,copying:0,verifying:0,done:161,paused:5191,error:0,source_unavailable:0,verified_bytes:16100,known_total_bytes:535200,unknown_sizes:0};
 assert.equal(pendingCount(paused),5191);
 assert.equal(statusLabel(paused,{total:5191,done:0,imported:0,duplicates:0,failed:0,paused:true,running:false,errors:[]},null),'На паузе');
@@ -45,4 +45,9 @@ assert.equal(queueCanCancel(paused,null),true);
 assert.equal(queueChromeVisible(null,null,{active:true,total:10,prepared:3,committed:false}),true);
 assert.equal(queueChromeVisible(null,null,null),false);
 assert.equal(stateLabel('cancelled'),'Отменено');
+assert.equal(sourceLabel('icloud_native'),'iCloud');
+assert(!isManualQueueJob({source:'icloud_native',transport:'icloud_native'}));
+assert(!isManualQueueJob({source:'folder',transport:'icloud_local'}));
+assert(!isManualQueueJob({source:'apple_usb',transport:'apple_wifi'}));
+assert(isManualQueueJob({source:'apple_usb',transport:null}));
 console.log('PASS titlebar hidden for completed/history-only queue, active/paused/prep visible, cancel state label');

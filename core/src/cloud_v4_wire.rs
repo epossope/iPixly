@@ -89,7 +89,7 @@ fn boundary(key:&[u8;32],source:&SourceScope,rank:u32,tickets:&[Ticket])->Result
     let last=tickets.last().ok_or(Error::Protocol)?;
     let mut details=tickets.iter().filter(|t|t.asset==last.asset).map(|t|{
         let role=match t.role{Role::Still=>"original_still",Role::Video=>"original_video",Role::LiveMotion=>"original_live_motion"};
-        let uti=match t.uti{Uti::Jpeg=>"public.jpeg",Uti::Png=>"public.png",Uti::Heic=>"public.heic",Uti::Heif=>"public.heif",Uti::QuickTime=>"com.apple.quicktime-movie"};
+        let uti=match t.uti{Uti::Jpeg=>"public.jpeg",Uti::Png=>"public.png",Uti::Heic=>"public.heic",Uti::Heif=>"public.heif",Uti::QuickTime=>"com.apple.quicktime-movie",Uti::Mpeg4=>"public.mpeg-4"};
         (hex(&t.master),hex(&t.generation),role,t.size,uti)
     }).collect::<Vec<_>>();
     details.sort();
@@ -103,7 +103,7 @@ fn boundary(key:&[u8;32],source:&SourceScope,rank:u32,tickets:&[Ticket])->Result
 pub enum Role{Still=1,Video=2,LiveMotion=3}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 #[repr(u8)]
-pub enum Uti{Jpeg=1,Png=2,Heic=3,Heif=4,QuickTime=5}
+pub enum Uti{Jpeg=1,Png=2,Heic=3,Heif=4,QuickTime=5,Mpeg4=6}
 #[derive(Clone,PartialEq,Eq)]
 pub struct Ticket{
     source:SourceScope,token:[u8;32],asset:[u8;32],master:[u8;32],
@@ -151,6 +151,8 @@ pub struct Progress{
     /// Native in-flight FETCH. Never set by a provider result.
     pub fetching:bool,
     pub save_reason:u8,pub page_reason:u8,pub unavailable_assets:u32,
+    /// Per logical gap, exact validated reason codes 1 through 5.
+    pub unavailable_by_reason:[u32;5],
     pub library_count:Option<u64>,
     pub scanned_assets:u32,
     pub resumed_from:u32,
@@ -204,7 +206,7 @@ pub(super) struct State{
 fn word<const N:usize>(b:&[u8],offset:usize)->[u8;N]{b[offset..offset+N].try_into().expect("validated frame")}
 fn nonzero(b:[u8;32])->Result<[u8;32],Error>{if b==[0;32]{Err(Error::Protocol)}else{Ok(b)}}
 fn role(v:u8)->Result<Role,Error>{Ok(match v{1=>Role::Still,2=>Role::Video,3=>Role::LiveMotion,_=>return Err(Error::Protocol)})}
-fn uti(v:u8)->Result<Uti,Error>{Ok(match v{1=>Uti::Jpeg,2=>Uti::Png,3=>Uti::Heic,4=>Uti::Heif,5=>Uti::QuickTime,_=>return Err(Error::Protocol)})}
+fn uti(v:u8)->Result<Uti,Error>{Ok(match v{1=>Uti::Jpeg,2=>Uti::Png,3=>Uti::Heic,4=>Uti::Heif,5=>Uti::QuickTime,6=>Uti::Mpeg4,_=>return Err(Error::Protocol)})}
 fn ticket(p:&[u8],source:&SourceScope)->Result<Ticket,Error>{
     if !matches!(p.len(),172|184)||p[170..172]!=[0,0]{return Err(Error::Protocol)}
     let capture_utc_ms=if p.len()==172{None}else{
@@ -213,7 +215,7 @@ fn ticket(p:&[u8],source:&SourceScope)->Result<Ticket,Error>{
         match p[180]{0 if ms==0=>None,1 if (-62135596800000..253402300800000).contains(&ms)=>Some(ms),_=>return Err(Error::Protocol)}
     };
     let size=u64::from_le_bytes(word(p,160));let role=role(p[168])?;let uti=uti(p[169])?;
-    if size==0||size>MAX_RESOURCE||(role==Role::Still)==(uti==Uti::QuickTime){return Err(Error::Protocol)}
+    if size==0||size>MAX_RESOURCE||!matches!((role,uti),(Role::Still,Uti::Jpeg|Uti::Png|Uti::Heic|Uti::Heif)|(Role::Video,Uti::QuickTime|Uti::Mpeg4)|(Role::LiveMotion,Uti::QuickTime)){return Err(Error::Protocol)}
     Ok(Ticket{source:source.clone(),token:nonzero(word(p,0))?,asset:nonzero(word(p,32))?,
         master:nonzero(word(p,64))?,generation:nonzero(word(p,96))?,signed_url_grant:nonzero(word(p,128))?,size,role,uti,capture_utc_ms})
 }
@@ -433,6 +435,7 @@ impl<P:PrivatePipe> Session<P>{
             s.progress.scanned_assets+=u32::from(rows);s.progress.planned_resources+=u32::from(n);
             s.progress.unavailable_assets+=gaps.len() as u32;
             for gap in gaps{
+                s.progress.unavailable_by_reason[usize::from(gap.reason-1)]+=1;
                 if s.progress.page_reason==0{s.progress.page_reason=gap.reason}
                 s.assets.insert(gap.asset);
             }
@@ -621,12 +624,25 @@ mod tests{
         assert_eq!(s.v4_page(||true).unwrap().planned_resources,0);
         assert!(s.v4_next_ticket().is_none());assert_eq!(s.v4_checkpoint().unwrap().rank(),1);
         s.v4_page(||true).unwrap();let t=s.v4_next_ticket().unwrap();s.v4_skip(&t,[9;32],||true).unwrap();
-        let p=s.v4_close(||true).unwrap();assert_eq!((p.next_rank,p.unavailable_assets,p.planned_resources,p.skipped_saved),(2,1,1,1));
+        let p=s.v4_close(||true).unwrap();assert_eq!((p.next_rank,p.unavailable_assets,p.planned_resources,p.skipped_saved),(2,1,1,1));assert_eq!(p.unavailable_by_reason,[0,0,1,0,0]);
         for (offset,value) in [(12,1),(13,0),(13,6),(14,99)]{
             let mut bad=f.clone();bad.iter_mut().find(|(k,_)|*k==23).unwrap().1[offset]=value;
             let mut s=session(bad);s.v4_source(||true).unwrap();assert!(s.v4_page(||true).is_err());
             assert!(s.v4_checkpoint().is_none());assert!(s.pipe.killed);
         }
+    }
+    #[test]
+    fn mixed_gap_reasons_count_every_validated_object_once(){
+        let mut f=auth();source(&mut f,4);header(&mut f,0,4,1,2);
+        let h=&mut f.last_mut().unwrap().1;h[9]=3;
+        for (offset,reason,asset) in [(0u8,1u8,10u8),(1,3,11),(2,3,12)]{
+            h.extend([offset,reason]);h.extend([asset;32]);h.extend([asset+30;32]);h.extend([asset+60;32]);
+        }
+        item(&mut f,19,20,30,1,1,8);ack(&mut f,19,1);end(&mut f);
+        let mut s=session(f);s.v4_source(||true).unwrap();s.v4_page(||true).unwrap();
+        let ticket=s.v4_next_ticket().unwrap();s.v4_skip(&ticket,[9;32],||true).unwrap();
+        let p=s.v4_close(||true).unwrap();
+        assert_eq!(p.unavailable_assets,3);assert_eq!(p.unavailable_by_reason,[1,0,2,0,0]);assert_eq!(p.page_reason,1);
     }
     #[test]
     fn page_refusal_reason_is_bounded_and_does_not_expire_session(){
@@ -661,6 +677,19 @@ mod tests{
         let progress=s.v4_close(||true).unwrap();
         assert!(progress.closed&&progress.enumeration_complete);assert_eq!((progress.planned_resources,progress.skipped_saved,progress.staged,progress.committed,progress.failed),(2,1,1,1,0));
         assert_eq!(progress.committed_bytes,data.len()as u64);assert!(s.v4_next_ticket().is_none());
+    }
+    #[test]
+    fn v4_mp4_id6_is_ordinary_video_only(){
+        for role in [1,2,3]{
+            let mut f=auth();source(&mut f,1);header(&mut f,0,1,1,2);
+            item(&mut f,10,20,30,role,6,80);ack(&mut f,10,1);end(&mut f);
+            let mut s=session(f);s.v4_source(||true).unwrap();
+            if role==2{
+                s.v4_page(||true).unwrap();let t=s.v4_next_ticket().unwrap();
+                assert_eq!(t.uti(),Uti::Mpeg4);assert_eq!(t.role(),Role::Video);
+                s.v4_skip(&t,[42;32],||true).unwrap();assert!(s.v4_close(||true).unwrap().closed);
+            }else{assert!(s.v4_page(||true).is_err());assert!(s.pipe.killed);}
+        }
     }
     #[test]
     fn v4_zero_and_budget_are_not_false_whole_archives(){

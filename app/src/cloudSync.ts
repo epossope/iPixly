@@ -20,10 +20,11 @@ export type CloudV4Progress={
 export type CloudSyncPhase='unavailable'|'disconnected'|'connecting'|'authenticating'|'checking'|'syncing'|'saving'|'waiting'|'disabled'|'paused'|'pausing'|'retry'|'network_unavailable'|'archive_unavailable'|'reauthenticate'|'session_not_saved'|'completed'|'partial'|'error'|'disconnecting';
 export type CloudSyncSession='none'|'authenticated'|'expired'|'unknown'|'unstored';
 export type CloudTargetReason='no_archive'|'archive_unavailable'|'binding_unavailable';
+export type CloudTransferSummary={published_since_connect:number;coverage:{library_count:number;from_rank:number;to_rank:number;covered_objects:number;already_saved:number;deferred_unsupported:number;deferred_scope:number;deferred_unavailable:number;unavailable_objects:number;gap_reason_counts?:number[]}|null};
 export type CloudSyncStatus={
     scope:CloudSyncScope;phase:CloudSyncPhase;session:CloudSyncSession;
     enabled:boolean;paused:boolean;active:boolean;pause_pending:boolean;
-    progress:CloudV4Progress|null;progress_current?:boolean;scan_kind?:'full'|'lightweight'|null;
+    progress:CloudV4Progress|null;transfer_summary?:CloudTransferSummary;progress_current?:boolean;scan_kind?:'full'|'lightweight'|null;
 };
 export type CloudSyncAction=
     | {kind:'connect'|'reauthenticate'|'sync'|'pause'|'resume'|'disconnect';scope:CloudSyncScope}
@@ -42,6 +43,20 @@ export function sameScope(a:CloudSyncScope|null|undefined,b:CloudSyncScope|null|
 }
 export function targetMatches(t:CloudSyncTarget|null|undefined,archive:string|null|undefined):t is CloudSyncTarget{
     return !!t&&validScope(t.scope)&&text(t.archive)&&text(archive)&&sameArchive(t.archive,archive);
+}
+export function safeTransferSummary(value:CloudTransferSummary|undefined):CloudTransferSummary|undefined{
+    if(!value||!count(value.published_since_connect))return undefined;
+    const c=value.coverage;
+    if(c===null)return {published_since_connect:value.published_since_connect,coverage:null};
+    if(!c||![c.library_count,c.from_rank,c.to_rank,c.covered_objects,c.already_saved,c.deferred_unsupported,c.deferred_scope,c.deferred_unavailable,c.unavailable_objects].every(count)||
+        c.from_rank>c.to_rank||c.to_rank>c.library_count||c.covered_objects>c.to_rank-c.from_rank||c.unavailable_objects>c.covered_objects||
+        c.already_saved+c.deferred_unsupported+c.deferred_scope+c.deferred_unavailable>2*c.covered_objects)return undefined;
+    const reasons=c.gap_reason_counts;
+    if(reasons!==undefined&&(!Array.isArray(reasons)||reasons.length!==5||!reasons.every(count)||reasons.reduce((a,b)=>a+b,0)!==c.unavailable_objects))return undefined;
+    return {published_since_connect:value.published_since_connect,coverage:{
+        library_count:c.library_count,from_rank:c.from_rank,to_rank:c.to_rank,covered_objects:c.covered_objects,already_saved:c.already_saved,
+        deferred_unsupported:c.deferred_unsupported,deferred_scope:c.deferred_scope,
+        deferred_unavailable:c.deferred_unavailable,unavailable_objects:c.unavailable_objects,gap_reason_counts:reasons?.slice()}};
 }
 export function scopedStatus(t:CloudSyncTarget|null|undefined,archive:string|null|undefined,s:CloudSyncStatus|null|undefined):s is CloudSyncStatus{
     return targetMatches(t,archive)&&!!s&&sameScope(t.scope,s.scope)&&phases.has(s.phase)&&sessions.has(s.session)&&

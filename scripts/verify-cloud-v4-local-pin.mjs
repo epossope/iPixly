@@ -24,7 +24,7 @@ const rt=path.join(packageRoot,'runtime');
 function ordinary(p,isDir){const s=fs.lstatSync(p);assert(!s.isSymbolicLink()&&(isDir?s.isDirectory():s.isFile()),'Invalid provider entry');return s;}
 ordinary(packageRoot,true);ordinary(rt,true);ordinary(path.join(packageRoot,'package-manifest.json'),false);
 const rawManifest=fs.readFileSync(path.join(packageRoot,'package-manifest.json'));
-assert.equal(digest(rawManifest),'9703f1d723fe93b755fc72f5db088ca842285f15984edb64a0ea8d67e841a48f','Unreviewed V4 package manifest');
+assert.equal(digest(rawManifest),'1f42c93383e99d947a147f6eec23760af546b2d8d49e0afe10a9497b025b9e43','Unreviewed V4 package manifest');
 const manifest=JSON.parse(rawManifest.toString('utf8'));
 const sourceRoot=path.join(root,'tools/icloud-direct-lab');
 const sourceManifest=fs.readFileSync(path.join(sourceRoot,'audit/native-provider-v4-manifest.json'));

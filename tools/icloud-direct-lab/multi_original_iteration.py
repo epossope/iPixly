@@ -97,7 +97,7 @@ class Receipt:
         t=self.ticket
         if (type(t) is not Ticket or type(t.scope) is not Scope or not all(_hex(x) for x in (t.scope.account,t.scope.library,t.scope.zone,t.asset,t.master,t.generation))
             or type(t.role) is not Role or type(t.size) is not int or not 0<t.size<=MAX_SIZE
-            or t.uti not in (*STILL,"com.apple.quicktime-movie") or not _hex(self.local_sha256)
+            or not ((t.role is Role.STILL and t.uti in STILL) or (t.role is Role.VIDEO and t.uti in ("com.apple.quicktime-movie","public.mpeg-4")) or (t.role is Role.LIVE_MOTION and t.uti=="com.apple.quicktime-movie")) or not _hex(self.local_sha256)
             or type(self.retained_reverified) is not bool):
             raise Refused("receipt shape")
 
@@ -227,7 +227,7 @@ class Iteration:
         r,uti=source[0];size=r.get("size");signature=r.get("fileChecksum")
         if type(size) is not int or not 0<size<=MAX_SIZE or type(signature) is not str or not 1<=len(signature)<=256 or not signature.isascii() or any(ord(c)<33 or ord(c)>126 for c in signature):
             raise Refused("resource version")
-        if (role is Role.STILL and uti not in STILL) or (role in (Role.VIDEO,Role.LIVE_MOTION) and uti!="com.apple.quicktime-movie"):
+        if (role is Role.STILL and uti not in STILL) or (role is Role.VIDEO and uti not in ("com.apple.quicktime-movie","public.mpeg-4")) or (role is Role.LIVE_MOTION and uti!="com.apple.quicktime-movie"):
             raise Refused("role type")
         aid=_mac(self._key,"asset-v1",self.scope.account,self.scope.zone,_id(asset["recordName"]))
         mid=_mac(self._key,"master-v1",self.scope.account,self.scope.zone,_id(master["recordName"]))
@@ -276,7 +276,7 @@ class Iteration:
                 item=val(mf,"itemType")
                 if type(item) is not str:raise Refused("unsupported source media")
                 if item in STILL:role=Role.STILL
-                elif item=="com.apple.quicktime-movie":role=Role.VIDEO
+                elif item in ("com.apple.quicktime-movie","public.mpeg-4"):role=Role.VIDEO
                 else:raise Refused("unsupported source media")
                 reason=4
                 primary=self._resource(asset,master,af,mf,"resOriginal",role,req.rank+i)

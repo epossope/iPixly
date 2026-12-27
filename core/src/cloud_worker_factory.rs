@@ -41,8 +41,8 @@ const ACTIVE_PROVIDER_V4_PIN:Option<Pin>=None;
 // Exact separately verified local candidate. Public/default builds remain off.
 #[cfg(feature="experimental-cloud-v4-provider-local")]
 const ACTIVE_PROVIDER_V4_PIN:Option<Pin>=Some(Pin{
-    proof:PackageProof{files:2161,directories:206,bytes:45791347},
-    tree:"577bf5ed8b21cc55a9568550f628834f9defd04ca763871f507b538e3b23a6ec",
+    proof:PackageProof{files:2161,directories:206,bytes:45795079},
+    tree:"981bff4c423e0acbd0bbe2809f28d6c41c4fa6d539d658156ec38ac2c280a091",
     dirs:"eb5efa83a9daf7be0a9dd149578097ebfb1740332a126143fd32ed7d4135c28b",
 });
 /// Test-only exact candidate package, never a production activation pin.
@@ -64,8 +64,8 @@ const V4_SYNTHETIC_PIN:Pin=Pin{
 /// Session-aware provider first-prompt proof only; never active provider.
 #[cfg(all(test,feature="experimental-cloud-v4-factory",feature="experimental-cloud-v4-session-wire"))]
 const V4_SESSION_PROMPT_PIN:Pin=Pin{
-    proof:PackageProof{files:2161,directories:206,bytes:45791347},
-    tree:"577bf5ed8b21cc55a9568550f628834f9defd04ca763871f507b538e3b23a6ec",
+    proof:PackageProof{files:2161,directories:206,bytes:45795079},
+    tree:"981bff4c423e0acbd0bbe2809f28d6c41c4fa6d539d658156ec38ac2c280a091",
     dirs:"eb5efa83a9daf7be0a9dd149578097ebfb1740332a126143fd32ed7d4135c28b",
 };
 /// Separate zero-cap synthetic remembered-session child.
@@ -1728,6 +1728,34 @@ mod native {
         if single_stage_id(&f)?!=id||!output_exact(path)||physical_id(held)?!=physical_id(&directory(path)?)?{return Err(Error::Identity)}
         Ok(HeldV4Stage{file:f,id,size,sha})
     }
+    /// Independent bounded container check on the retained, rehashed file.
+    /// This is format evidence, not a claim that every codec is decodable.
+    #[cfg(feature="experimental-cloud-v4-factory")]
+    fn verify_mp4(f:&mut File,size:u64,deadline:Instant,authorized:&mut impl FnMut()->bool)->Result<(),Error>{
+        use std::io::{Read,Seek,SeekFrom};
+        let brand=|b:&[u8]|matches!(b,b"isom"|b"iso2"|b"iso3"|b"iso4"|b"iso5"|b"iso6"|b"iso7"|b"iso8"|b"mp41"|b"mp42"|b"avc1"|b"hev1"|b"hvc1");
+        let(mut at,mut count,mut moov,mut mdat)=(0u64,0u32,false,false);
+        while at<size{
+            if !authorized(){return Err(Error::Stale)}if Instant::now()>=deadline{return Err(Error::Deadline)}
+            count+=1;if count>4096||size-at<8{return Err(Error::Identity)}
+            f.seek(SeekFrom::Start(at)).map_err(|_|Error::Identity)?;
+            let mut h=[0u8;8];f.read_exact(&mut h).map_err(|_|Error::Identity)?;
+            let mut len=u64::from(u32::from_be_bytes(h[..4].try_into().unwrap()));let mut head=8u64;
+            if len==1{let mut x=[0;8];f.read_exact(&mut x).map_err(|_|Error::Identity)?;len=u64::from_be_bytes(x);head=16}
+            else if len==0{len=size-at}
+            if len<head||len>size-at{return Err(Error::Identity)}
+            if at==0{
+                if &h[4..]!=b"ftyp"||head!=8||!(16..=4096).contains(&len)||len%4!=0{return Err(Error::Identity)}
+                let mut major=[0;4];f.read_exact(&mut major).map_err(|_|Error::Identity)?;
+                if !brand(&major){return Err(Error::Identity)}
+            }else if &h[4..]==b"ftyp"{return Err(Error::Identity)}
+            if &h[4..]==b"moov"{if moov||len==head{return Err(Error::Identity)}moov=true}
+            if &h[4..]==b"mdat"{if len==head{return Err(Error::Identity)}mdat=true}
+            at+=len;
+        }
+        if !moov||!mdat||at!=size{return Err(Error::Identity)}
+        f.seek(SeekFrom::Start(0)).map_err(|_|Error::Identity)?;Ok(())
+    }
     #[cfg(feature="experimental-cloud-v4-factory")]
     fn retire_v4_stage(path:&Path,held:&File,stage:HeldV4Stage,authorized:&mut impl FnMut()->bool)->Result<(),Error>{
         if !authorized(){return Err(Error::Stale)}
@@ -1861,6 +1889,7 @@ mod native {
                             if unsafe{WaitForSingleObject(pipe.child.process.get(),0)}!=WAIT_TIMEOUT{return Err(Error::Identity)}
                             hold_v4_stage(path,held,ticket.size(),proof.reported_sha256(),deadline,&mut authorized)?
                         };
+                        if ticket.uti()==v4wire::Uti::Mpeg4{verify_mp4(&mut stage.file,ticket.size(),deadline,&mut authorized)?;}
                         self.session.v4_mark_local_verified(&proof,stage.sha).map_err(|e|self.classify_wire(e))?;
                         if !authorized(){return Err(Error::Stale)}if Instant::now()>=deadline{return Err(Error::Deadline)}
                         let committed=writer.publish_verified(&ticket,&mut stage.file,stage.sha,deadline,&mut authorized)?;
@@ -1995,6 +2024,20 @@ mod native {
         {
             assert!(crate::cloud_reconciliation::ingestion::source_binding::BatchAuthority::provider_available(&current));
             assert!(!crate::cloud_reconciliation::ingestion::source_binding::BatchAuthority::provider_available(&old));
+        }
+    }
+    #[cfg(feature="experimental-cloud-v4-factory")]
+    #[test]
+    fn mp4_retained_shape_refuses_wrong_brand_missing_boxes_and_cancel(){
+        fn atom(kind:&[u8;4],payload:&[u8])->Vec<u8>{let mut v=((payload.len()+8)as u32).to_be_bytes().to_vec();v.extend(kind);v.extend(payload);v}
+        let mut data=atom(b"ftyp",b"mp42\0\0\0\0isom");data.extend(atom(b"moov",&atom(b"free",b"fixture")));data.extend(atom(b"mdat",b"data"));
+        let temp=tempfile::tempdir().unwrap();let p=temp.path().join("synthetic.mp4");
+        for mode in 0..5{
+            let mut candidate=data.clone();
+            if mode==1{candidate[8..12].copy_from_slice(b"qt  ")}else if mode==2{candidate[24..28].copy_from_slice(b"free")}else if mode==3{candidate.pop();}
+            fs::write(&p,&candidate).unwrap();let mut f=File::open(&p).unwrap();
+            let result=verify_mp4(&mut f,candidate.len()as u64,Instant::now()+Duration::from_secs(5),&mut||mode!=4);
+            assert_eq!(result.is_ok(),mode==0);
         }
     }
     #[cfg(all(test,feature="experimental-cloud-v4-factory"))]

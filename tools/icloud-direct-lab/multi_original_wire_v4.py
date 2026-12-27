@@ -22,7 +22,7 @@ class Type(IntEnum):
 PARENT=frozenset((Type.HELLO,Type.SIGN_IN,Type.LOGIN_SECRET,Type.CODE_SECRET,Type.CANCEL,Type.CLOSE,Type.SOURCE,Type.PAGE,Type.SKIP,Type.FETCH,Type.COMMIT,Type.DEFER,Type.RESUME,Type.SAVE_SESSION,Type.RESTORE_BEGIN,Type.RESTORE_CHUNK))
 CHILD=frozenset((Type.HELLO_ACK,Type.PROMPT,Type.RESULT,Type.SOURCE_RESULT,Type.PAGE_HEADER,Type.TICKET,Type.RECEIPT_ACK,Type.PROOF,Type.RESUME_RESULT,Type.CHECKPOINT,Type.SAVE_RESULT,Type.SESSION_CHUNK,Type.RESTORE_RESULT,Type.PAGE_REFUSAL,Type.MEDIA_UNAVAILABLE))
 ROLES={Role.STILL:1,Role.VIDEO:2,Role.LIVE_MOTION:3}
-UTIS={"public.jpeg":1,"public.png":2,"public.heic":3,"public.heif":4,"com.apple.quicktime-movie":5}
+UTIS={"public.jpeg":1,"public.png":2,"public.heic":3,"public.heif":4,"com.apple.quicktime-movie":5,"public.mpeg-4":6}
 def _bytes32(x):
     if type(x) is not bytes or len(x)!=32 or not any(x):raise ProtocolError("wire commitment")
     return x
@@ -64,7 +64,7 @@ def payload(kind,p):
         if len(p)==184:
             ms,known,pad=struct.unpack("<qB3s",p[172:])
             if pad!=b"\0"*3 or not ((known==0 and ms==0) or (known==1 and -62135596800000<=ms<253402300800000)):raise ProtocolError("capture date")
-        if not 0<size<=MAX_SIZE or role not in (1,2,3) or uti not in (1,2,3,4,5) or res!=b"\0"*2 or ((role==1)!=(uti!=5)):raise ProtocolError("ticket")
+        if not 0<size<=MAX_SIZE or role not in (1,2,3) or uti not in (1,2,3,4,5,6) or res!=b"\0"*2 or not ((role==1 and uti in (1,2,3,4)) or (role==2 and uti in (5,6)) or (role==3 and uti==5)):raise ProtocolError("ticket")
     elif kind in (Type.SKIP,Type.COMMIT):
         if len(p)!=64 or not any(p[:32]) or not any(p[32:]):raise ProtocolError("receipt")
     elif kind in (Type.FETCH,Type.MEDIA_UNAVAILABLE):_bytes32(p)
@@ -85,7 +85,7 @@ def payload(kind,p):
         i,n=struct.unpack("<HH",p[:4])
         if not 1<=n<=5 or i>=n:raise ProtocolError("session chunk index")
     elif kind is Type.SAVE_RESULT:
-        if len(p)!=48 or p[0] not in (1,2,3,4) or not (p[1]<=15 or 19<=p[1]<=23) or (p[0]==1 and p[1]) or p[2:4]!=b"\0"*2:raise ProtocolError("save result")
+        if len(p)!=48 or p[0] not in (1,2,3,4) or not (p[1]<=15 or 19<=p[1]<=32) or (p[0]==1 and p[1]) or p[2:4]!=b"\0"*2:raise ProtocolError("save result")
         n,expiry,sha=struct.unpack("<IQ32s",p[4:])
         if p[0]==1:
             if not 0<n<=MAX_CIPHER or not 946684800<=expiry<4102444800 or not any(sha):raise ProtocolError("save metadata")

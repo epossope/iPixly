@@ -48,16 +48,81 @@ impl From<Progress> for Counts{
 }
 #[derive(Clone,Debug,Serialize)]
 pub(crate) struct Status{
+    pub transfer_summary:TransferSummary,
     pub scope:Scope,pub phase:Phase,pub session:Session,pub enabled:bool,pub paused:bool,pub active:bool,pub pause_pending:bool,pub progress:Option<Counts>,pub progress_current:bool,pub scan_kind:Option<ScanKind>,
 }
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 pub(crate) enum StartKind{Connect,Sync}
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 pub(crate) enum RuntimeError{BadScope,Busy,Disabled,NeedsLogin,Stale,Untrusted}
+// Count only actual physical publications once per native operation. The
+// coverage totals describe nonoverlapping closed windows, not a guessed archive
+// size; a retry, changed count or rank-zero audit can never add overlap.
+#[derive(Clone,Debug,Default,Serialize)]
+pub(crate) struct TransferSummary{
+    published_since_connect:u64,coverage:Option<SettledCoverage>,
+}
+#[derive(Clone,Debug,Serialize)]
+struct SettledCoverage{
+    library_count:u64,from_rank:u32,to_rank:u32,covered_objects:u32,already_saved:u64,
+    deferred_unsupported:u64,deferred_scope:u64,deferred_unavailable:u64,unavailable_objects:u64,gap_reason_counts:[u64;5],
+}
+#[derive(Default)]
+struct TransferTally{
+    published:u64,active_published:u32,coverage:Option<SettledCoverage>,active_range_seen:bool,
+}
+impl TransferTally{
+    fn observe(&mut self,v:Progress){
+        self.active_published=self.active_published.max(v.published_originals.min(v.committed));
+        // SOURCE alone has no verified cursor; keep previous totals during
+        // authentication. Once a new range is proven, retire stale coverage.
+        if !self.active_range_seen&&v.library_count.is_some()&&(v.resumed_from>0||v.scanned_assets>0||v.restarted){
+            self.active_range_seen=true;
+            if self.coverage.as_ref().is_some_and(|x|Some(x.library_count)!=v.library_count||x.to_rank>v.resumed_from){
+                self.coverage=None;
+            }
+        }
+    }
+    fn finish(&mut self,v:Option<Progress>){
+        if let Some(p)=v{
+            self.observe(p);
+            let end=p.resumed_from.checked_add(p.scanned_assets);
+            let settled=p.skipped_saved.checked_add(p.committed).and_then(|x|x.checked_add(p.deferred));
+            if let Some(count)=p.library_count.filter(|&c|u64::from(p.next_rank)<=c){
+                if p.closed&&p.failure.is_none()&&p.failed==0&&p.scanned_assets>0&&end==Some(p.next_rank)&&settled==Some(p.planned_resources)
+                    &&p.deferred_unsupported.checked_add(p.deferred_scope).and_then(|x|x.checked_add(p.deferred_unavailable))==Some(p.deferred)
+                    &&p.unavailable_assets<=p.scanned_assets&&p.unavailable_by_reason.iter().try_fold(0u32,|a,&v|a.checked_add(v))==Some(p.unavailable_assets){
+                    if !self.coverage.as_ref().is_some_and(|x|x.library_count==count&&x.to_rank<=p.resumed_from)&&p.resumed_from>0{
+                        self.coverage=None;
+                    }
+                    if p.resumed_from==0||self.coverage.is_none(){
+                        self.coverage=Some(SettledCoverage{library_count:count,from_rank:p.resumed_from,to_rank:p.resumed_from,covered_objects:0,
+                            already_saved:0,deferred_unsupported:0,deferred_scope:0,deferred_unavailable:0,unavailable_objects:0,gap_reason_counts:[0;5]});
+                    }
+                    if let Some(x)=self.coverage.as_mut(){
+                        x.to_rank=p.next_rank;
+                        x.covered_objects=x.covered_objects.saturating_add(p.scanned_assets);
+                        x.already_saved=x.already_saved.saturating_add(u64::from(p.skipped_saved));
+                        x.deferred_unsupported=x.deferred_unsupported.saturating_add(u64::from(p.deferred_unsupported));
+                        x.deferred_scope=x.deferred_scope.saturating_add(u64::from(p.deferred_scope));
+                        x.deferred_unavailable=x.deferred_unavailable.saturating_add(u64::from(p.deferred_unavailable));
+                        x.unavailable_objects=x.unavailable_objects.saturating_add(u64::from(p.unavailable_assets));
+                        for (total,reason) in x.gap_reason_counts.iter_mut().zip(p.unavailable_by_reason){*total=total.saturating_add(u64::from(reason));}
+                    }
+                }
+            }
+        }
+        self.published=self.published.saturating_add(u64::from(self.active_published));
+        self.active_published=0;self.active_range_seen=false;
+    }
+    fn dto(&self)->TransferSummary{
+        TransferSummary{published_since_connect:self.published.saturating_add(u64::from(self.active_published)),coverage:self.coverage.clone()}
+    }
+}
 struct Operation{serial:u64,abort:Arc<AtomicBool>}
-struct Entry{target:Target,session:Session,enabled:bool,paused:bool,phase:Phase,progress:Option<Counts>,progress_current:bool,scan_kind:Option<ScanKind>,running:Option<Operation>,serial:u64}
+struct Entry{target:Target,session:Session,enabled:bool,paused:bool,phase:Phase,progress:Option<Counts>,progress_current:bool,scan_kind:Option<ScanKind>,running:Option<Operation>,serial:u64,tally:TransferTally}
 impl Entry{
-    fn dto(&self)->Status{Status{scope:self.target.scope.clone(),phase:self.phase,session:self.session,enabled:self.enabled,paused:self.paused,active:self.running.is_some(),pause_pending:self.paused&&self.running.is_some(),progress:self.progress.clone(),progress_current:self.progress_current,scan_kind:self.scan_kind}}
+    fn dto(&self)->Status{Status{transfer_summary:self.tally.dto(),scope:self.target.scope.clone(),phase:self.phase,session:self.session,enabled:self.enabled,paused:self.paused,active:self.running.is_some(),pause_pending:self.paused&&self.running.is_some(),progress:self.progress.clone(),progress_current:self.progress_current,scan_kind:self.scan_kind}}
     fn matches(&self,s:&Scope)->bool{self.target.scope==*s}
     fn update_progress(&mut self,v:Progress){
         // SOURCE first reports a factual count with rank zero before durable
@@ -99,7 +164,7 @@ impl CloudSyncRuntime{
             if e.matches(&target.scope){e.target=target;return Ok(e.dto())}
             if let Some(op)=&e.running{op.abort.store(true,Ordering::Release);return Err(RuntimeError::Busy)}
         }else if m.len()>=64{return Err(RuntimeError::Untrusted)}
-        let state=Entry{target,session,enabled,paused:false,phase:match session{Session::None=>Phase::Disconnected,Session::Unstored=>Phase::SessionNotSaved,Session::Expired=>Phase::Reauthenticate,Session::Unknown=>Phase::Retry,Session::Authenticated=>Phase::Waiting},progress:None,progress_current:false,scan_kind:None,running:None,serial:0};
+        let state=Entry{target,session,enabled,paused:false,phase:match session{Session::None=>Phase::Disconnected,Session::Unstored=>Phase::SessionNotSaved,Session::Expired=>Phase::Reauthenticate,Session::Unknown=>Phase::Retry,Session::Authenticated=>Phase::Waiting},progress:None,progress_current:false,scan_kind:None,running:None,serial:0,tally:TransferTally::default()};
         let dto=state.dto();m.insert(key,state);Ok(dto)
     }
     /// Reconcile persisted preferences/session only when no native operation is active.
@@ -132,7 +197,7 @@ impl CloudSyncRuntime{
         let serial=e.serial.checked_add(1).ok_or(RuntimeError::Untrusted)?;e.serial=serial;
         let abort=Arc::new(AtomicBool::new(false));e.running=Some(Operation{serial,abort:abort.clone()});e.paused=false;
         let previous_count=e.progress.as_ref().and_then(|p|p.library_count);
-        e.phase=if kind==StartKind::Connect{Phase::Connecting}else{Phase::Checking};if kind==StartKind::Connect{e.session=Session::None;e.progress=None;}e.progress_current=false;e.scan_kind=Some(ScanKind::Full);
+        e.phase=if kind==StartKind::Connect{Phase::Connecting}else{Phase::Checking};if kind==StartKind::Connect{e.session=Session::None;e.progress=None;e.tally=TransferTally::default();}e.progress_current=false;e.scan_kind=Some(ScanKind::Full);
         Ok(Permit{scope:s.clone(),serial,abort,previous_count})
     }
     fn with_current<T>(&self,p:&Permit,f:impl FnOnce(&mut Entry)->T)->Option<T>{
@@ -155,14 +220,14 @@ impl CloudSyncRuntime{
             if !e.paused{
                 e.phase=if v.fetching{Phase::Saving}else if v.planned_resources>0{Phase::Syncing}else{Phase::Checking};
             }
-            e.update_progress(v);true
+            e.tally.observe(v);e.update_progress(v);true
         }).unwrap_or(false)
     }
     /// Session status comes from actual retained, validated DPAPI session,
     /// never from seeing the login prompt or a numeric provider count.
     pub(crate) fn finish(&self,p:Permit,session:Session,phase:Phase,progress:Option<Progress>)->bool{
         self.with_current(&p,|e|{
-            e.running=None;e.session=session;if let Some(v)=progress{e.update_progress(v)}
+            e.running=None;e.session=session;e.tally.finish(progress);if let Some(v)=progress{e.update_progress(v)}
             e.phase=if e.paused{Phase::Paused}else if !p.current(){Phase::Partial}else if session==Session::Unstored{Phase::SessionNotSaved}else if session==Session::Expired{Phase::Reauthenticate}else if session==Session::Unknown{Phase::Retry}else if !e.enabled&&session==Session::Authenticated{Phase::Disabled}else{
                 // No false completion: require actual native end/close and no unsettled resources. A resumed sweep end is reported partial until durable audit receipt.
                 if phase==Phase::Completed&&!progress.is_some_and(|v|v.closed&&v.enumeration_complete&&v.unavailable_assets==0&&v.deferred==0&&v.failed==0&&v.skipped_saved.checked_add(v.committed)==Some(v.planned_resources)){Phase::Partial}else{phase}
@@ -186,12 +251,48 @@ impl CloudSyncRuntime{
     /// Caller has verified actual durable revoke. Does not touch archive data.
     pub(crate) fn disconnected(&self,s:&Scope)->Result<Status,RuntimeError>{
         let mut m=self.entries.lock().map_err(|_|RuntimeError::Untrusted)?;let e=m.get_mut(&s.binding_token).filter(|e|e.matches(s)).ok_or(RuntimeError::Stale)?;
-        if e.running.is_some(){return Err(RuntimeError::Busy)}e.session=Session::None;e.enabled=false;e.paused=false;e.progress=None;e.progress_current=false;e.scan_kind=None;e.phase=Phase::Disconnected;Ok(e.dto())
+        if e.running.is_some(){return Err(RuntimeError::Busy)}e.session=Session::None;e.enabled=false;e.paused=false;e.progress=None;e.tally=TransferTally::default();e.progress_current=false;e.scan_kind=None;e.phase=Phase::Disconnected;Ok(e.dto())
     }
 }
 #[cfg(test)]mod tests{
     use super::*;
     fn target(epoch:u64)->Target{Target{scope:Scope{binding_token:"a".repeat(64),epoch},archive:"synthetic".into(),device_label:"iCloud".into(),linked_to_phone:false}}
+    #[test]fn publications_and_settled_coverage_accumulate_without_overlap(){
+        let mut t=TransferTally::default();
+        let window=|start,published,skipped,deferred|Progress{library_count:Some(96),resumed_from:start,next_rank:start+32,scanned_assets:32,
+            planned_resources:32,committed:32-skipped-deferred,published_originals:published,skipped_saved:skipped,
+            deferred,deferred_scope:deferred,closed:true,..Default::default()};
+        let a=window(0,20,10,2);
+        t.observe(a);t.observe(a);assert_eq!(t.dto().published_since_connect,20);
+        t.finish(Some(a));assert_eq!(t.dto().published_since_connect,20);
+        let b=window(32,25,5,2);t.observe(b);assert_eq!(t.dto().published_since_connect,45);
+        t.finish(Some(b));
+        let s=t.dto();assert_eq!(s.published_since_connect,45);let c=s.coverage.unwrap();
+        assert_eq!((c.from_rank,c.to_rank,c.already_saved,c.deferred_scope),(0,64,15,4));
+        // A repeated/overlapping scan never doubles coverage. A failed,
+        // partially committed operation counts only actual publications.
+        t.finish(Some(Progress{library_count:Some(96),resumed_from:64,scanned_assets:16,committed:3,published_originals:3,..Default::default()}));
+        assert_eq!(t.dto().published_since_connect,48);assert_eq!(t.dto().coverage.unwrap().to_rank,64);
+        // Resume beyond a partially settled window preserves earlier actual
+        // totals but reports fewer covered objects than the cursor span.
+        let mut gap=window(80,8,6,2);gap.library_count=Some(96);gap.scanned_assets=16;gap.next_rank=96;gap.planned_resources=16;gap.committed=8;
+        t.finish(Some(gap));let c=t.dto().coverage.unwrap();
+        assert_eq!((c.from_rank,c.to_rank,c.covered_objects,c.deferred_scope),(0,96,80,6));
+        t.finish(Some(window(32,0,30,2)));
+        let c=t.dto().coverage.unwrap();assert_eq!((c.from_rank,c.to_rank,c.already_saved,c.deferred_scope),(32,64,30,2));
+        t.finish(Some(window(0,0,32,0)));
+        let c=t.dto().coverage.unwrap();assert_eq!((c.from_rank,c.to_rank,c.deferred_scope),(0,32,0));
+    }
+    #[test]fn settled_gap_reasons_are_exact_and_nonoverlapping(){
+        let mut t=TransferTally::default();
+        let a=Progress{library_count:Some(8),resumed_from:0,next_rank:4,scanned_assets:4,planned_resources:2,skipped_saved:2,unavailable_assets:2,unavailable_by_reason:[1,0,1,0,0],closed:true,..Default::default()};
+        let b=Progress{resumed_from:4,next_rank:8,unavailable_by_reason:[0,0,1,1,0],..a};
+        t.finish(Some(a));t.finish(Some(b));let c=t.dto().coverage.unwrap();
+        assert_eq!(c.unavailable_objects,4);assert_eq!(c.gap_reason_counts,[1,0,2,1,0]);
+        t.finish(Some(a));let c=t.dto().coverage.unwrap();assert_eq!(c.gap_reason_counts,[1,0,1,0,0]);
+        let invalid=Progress{unavailable_by_reason:[0;5],..b};t.finish(Some(invalid));
+        assert_eq!(t.dto().coverage.unwrap().gap_reason_counts,[1,0,1,0,0]);
+    }
     #[test]fn lifecycle_inhibits_new_work_and_waits_for_existing(){let r=CloudSyncRuntime::default();let a=target(1);r.register(a.clone(),Session::Authenticated,true).unwrap();let p=r.begin(&a.scope,StartKind::Sync,false).unwrap();assert!(r.busy());assert!(r.inhibit(false).is_err());let guard=r.inhibit(true).unwrap();assert!(!p.current());assert!(r.finish(p,Session::Authenticated,Phase::Partial,None));assert!(!r.busy());assert!(matches!(r.begin(&a.scope,StartKind::Sync,false),Err(RuntimeError::Busy)));drop(guard);assert!(r.begin(&a.scope,StartKind::Sync,false).is_ok());}
     #[test]fn no_implicit_login_and_no_duplicate_operation(){let r=CloudSyncRuntime::default();let t=target(1);r.register(t.clone(),Session::None,true).unwrap();assert!(matches!(r.begin(&t.scope,StartKind::Connect,false),Err(RuntimeError::Untrusted)));assert!(matches!(r.begin(&t.scope,StartKind::Sync,true),Err(RuntimeError::NeedsLogin)));let p=r.begin(&t.scope,StartKind::Connect,true).unwrap();assert!(matches!(r.begin(&t.scope,StartKind::Connect,true),Err(RuntimeError::Busy)));assert!(r.finish(p,Session::None,Phase::Partial,None));}
     #[test]fn pause_then_stale_epoch(){let r=CloudSyncRuntime::default();let a=target(1);r.register(a.clone(),Session::Authenticated,true).unwrap();let p=r.begin(&a.scope,StartKind::Sync,false).unwrap();assert!(r.pause(&a.scope).unwrap().pause_pending);assert!(!p.current());let b=target(2);assert!(matches!(r.register(b.clone(),Session::None,true),Err(RuntimeError::Busy)));assert!(r.finish(p,Session::Authenticated,Phase::Completed,None));assert_eq!(r.status(&a.scope).unwrap().phase,Phase::Paused);r.register(b.clone(),Session::None,true).unwrap();assert!(r.status(&a.scope).is_none());}

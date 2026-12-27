@@ -570,6 +570,7 @@ pub mod provider_material {
         const LOCAL_MAGIC: &[u8; 8] = b"IPXSMT02";
         const LOCAL_PROFILE: u8 = 1;
         const EXTENDED_PROFILE: u8 = 2;
+        const EXTENDED_ALPHA3_PROFILE: u8 = 3;
         const MIN_UTC: u64 = 946684800;
         const MAX_UTC: u64 = 4102444800;
         /// Stable native physical enrollment entropy, never operation nonce.
@@ -611,7 +612,7 @@ pub mod provider_material {
                 return Err(Error::InvalidFixture);
             }
             let profile = c.byte()?;
-            if !matches!(profile, LOCAL_PROFILE | EXTENDED_PROFILE) {
+            if !matches!(profile, LOCAL_PROFILE | EXTENDED_PROFILE | EXTENDED_ALPHA3_PROFILE) {
                 return Err(Error::InvalidFixture);
             }
             let issued = c.u64()?;
@@ -634,16 +635,17 @@ pub mod provider_material {
             let client_len = usize::from(c.u16()?);
             let token_len = usize::from(c.u16()?);
             let count = c.byte()?;
-            if !matches!((profile, count), (LOCAL_PROFILE, 3) | (EXTENDED_PROFILE, 0))
+            if !matches!((profile, count), (LOCAL_PROFILE, 3) | (EXTENDED_PROFILE, 0) | (EXTENDED_ALPHA3_PROFILE, 0))
                 || !client_id(c.take(client_len)?)
-                || !visible(c.take(token_len)?, if profile == EXTENDED_PROFILE { 8192 } else { 4096 }, false)
+                || !visible(c.take(token_len)?, if matches!(profile, EXTENDED_PROFILE | EXTENDED_ALPHA3_PROFILE) { 8192 } else { 4096 }, false)
             {
                 return Err(Error::InvalidFixture);
             }
-            if profile == EXTENDED_PROFILE {
+            if matches!(profile, EXTENDED_PROFILE | EXTENDED_ALPHA3_PROFILE) {
                 // The app's own completed setup grant carries no cookie jar.
                 // Cap it at the earliest of the three server-issued lifetimes.
-                if !c.take(2)?.iter().all(u8::is_ascii_uppercase) {
+                let country_len = if profile == EXTENDED_ALPHA3_PROFILE { 3 } else { 2 };
+                if !c.take(country_len)?.iter().all(u8::is_ascii_uppercase) {
                     return Err(Error::InvalidFixture);
                 }
                 let n = usize::from(c.u16()?);
@@ -907,6 +909,32 @@ pub mod provider_material {
                 for extra in [90000,90100,90200] {m.0.extend((NOW+extra).to_le_bytes());}
                 m.0.extend(std::iter::repeat_n(b't',3000));
                 assert_eq!(parse(&m.0,&g,NOW+1),Ok(NOW+90000));
+                let v=inspect(&g,seal_fixture(&g,m),NOW+1,NOW+90000).unwrap();
+                assert_eq!(v.expires(),NOW+90000);
+            }
+            #[test]
+            fn alpha3_grant_preserves_exact_country_and_rejects_invalid_shape() {
+                let g=grant(1,true);
+                let mut m=material();
+                let count=8+1+8+8+96+2+2;
+                m.0[8]=EXTENDED_ALPHA3_PROFILE;
+                m.0[count]=0;
+                m.0.truncate(count+1+41+b"fixture-header-token".len());
+                let country=m.0.len();
+                m.0.extend(b"DEU");
+                m.0.extend(16u16.to_le_bytes());
+                for extra in [90000,90100,90200] {m.0.extend((NOW+extra).to_le_bytes());}
+                m.0.extend(b"fixture-extended");
+                assert_eq!(parse(&m.0,&g,NOW+1),Ok(NOW+90000));
+                for invalid_byte in [b'0',b'u',0xff] {
+                    let mut invalid=m.0.clone();invalid[country+2]=invalid_byte;
+                    assert!(parse(&invalid,&g,NOW+1).is_err());
+                }
+                let mut wrong_profile=m.0.clone();wrong_profile[8]=EXTENDED_PROFILE;
+                assert!(parse(&wrong_profile,&g,NOW+1).is_err());
+                let mut truncated=m.0.clone();truncated.remove(country+2);
+                assert!(parse(&truncated,&g,NOW+1).is_err());
+                assert_eq!(parse(&m.0,&g,NOW+90000),Err(Error::Expired));
                 let v=inspect(&g,seal_fixture(&g,m),NOW+1,NOW+90000).unwrap();
                 assert_eq!(v.expires(),NOW+90000);
             }

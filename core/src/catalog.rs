@@ -1101,3 +1101,7 @@ mod tests {
         assert_eq!(version, SCHEMA_VERSION);
     }
 }
+
+#[cfg(all(windows,feature="experimental-cloud-rendition-persistence"))]
+#[path="cloud_rendition_persist.rs"]
+pub(crate) mod cloud_rendition_persist;

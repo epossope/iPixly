@@ -20,9 +20,12 @@ MAGIC=b"IPXSMT02"
 ENVELOPE=b"IPXSME01"
 PROFILE=1
 EXTENDED=2
+EXTENDED_ALPHA3=3
+EXTENDED_PROFILES=(EXTENDED,EXTENDED_ALPHA3)
 # Pinned service's own completed extended-login grant. No cookie values,
 # password, SRP fields, session ID or verification code in this profile.
 GRANT=struct.Struct("<2sHQQQ")
+GRANT_ALPHA3=struct.Struct("<3sHQQQ")
 MAX_PLAIN=12*1024
 MAX_CIPHER=16*1024
 MAX_GRANT_FIELD=8192 # same bounded header limit as earlier native session parser
@@ -66,6 +69,15 @@ class SaveReason(IntEnum):
     SETUP_UNTRUSTED=21
     SETUP_CHALLENGE=22
     SETUP=23
+    COOKIE_PROFILE=24
+    COOKIE_DOMAIN=25
+    COOKIE_PATH=26
+    COOKIE_TRANSPORT=27
+    COOKIE_DISCARD=28
+    COOKIE_EXPIRY_TYPE=29
+    COOKIE_EXPIRY_RANGE=30
+    GRANT_COUNTRY=31
+    GRANT_LIMITS=32
 class CandidateRefused(Refused):pass
 class Reauthentication(Refused):pass
 class CandidateUnavailable(Refused):pass
@@ -129,13 +141,22 @@ def _scope(service,key,base,restored_type=None):
     root=service._get_webservice_url("ckdatabasews")
     return Iteration(service_root=root,params=service.params,authenticated_dsid=dsid,binding_key=_word(key),count=0).scope
 def _cookie_fields(cookie,now,*,include_value=True):
-    if (type(cookie) is not Cookie or cookie.name not in NAMES or cookie.domain!=DOMAIN or
-        cookie.path!=PATH or cookie.version!=0 or cookie.domain_specified is not True or
-        type(cookie.domain_initial_dot) is not bool or type(cookie.path_specified) is not bool or
-        cookie.secure is not True or cookie.discard is not False or
-        cookie.port is not None or cookie.port_specified is not False or
-        type(cookie.expires) is not int or not now+300<cookie.expires<MAX_UTC):
-        raise CandidateRefused("cookie scope")
+    # Same exact refusal policy, but separate fixed diagnostic categories.
+    # No provider values, names or dates cross the worker boundary.
+    if type(cookie) is not Cookie or cookie.name not in NAMES or cookie.version!=0:
+        raise CandidateRefused("cookie profile")
+    if cookie.domain!=DOMAIN or cookie.domain_specified is not True or type(cookie.domain_initial_dot) is not bool:
+        raise CandidateRefused("cookie domain")
+    if cookie.path!=PATH or type(cookie.path_specified) is not bool:
+        raise CandidateRefused("cookie path")
+    if cookie.secure is not True or cookie.port is not None or cookie.port_specified is not False:
+        raise CandidateRefused("cookie transport")
+    if cookie.discard is not False:
+        raise CandidateRefused("cookie discard")
+    if type(cookie.expires) is not int:
+        raise CandidateRefused("cookie expiry type")
+    if not now+300<cookie.expires<MAX_UTC:
+        raise CandidateRefused("cookie expiry range")
     attrs=cookie._rest
     if type(attrs) is not dict or any(type(k) is not str or not k.isascii() for k in attrs):
         raise CandidateRefused("cookie flags")
@@ -173,10 +194,10 @@ class ExtendedGrant:
     limits:tuple
 
 def _extended(country,trust,limits,now):
-    if (type(country) is not str or len(country)!=2 or not country.isascii()
-            or not country.isalpha()
-            or len(limits)!=3 or any(type(x) is not int or not now<x<MAX_UTC for x in limits)):
-        raise CandidateRefused("grant shape")
+    if (type(country) is not str or len(country) not in (2,3) or not country.isascii() or not country.isalpha()):
+        raise CandidateRefused("grant country")
+    if len(limits)!=3 or any(type(x) is not int or not now<x<MAX_UTC for x in limits):
+        raise CandidateRefused("grant limits")
     _field(trust,MAX_GRANT_FIELD)
     return ExtendedGrant(country.upper(),trust,limits)
 
@@ -216,9 +237,13 @@ def _extract(service,key,expected,now,*,base,restored_type=None):
         grant=_extended(sd.get("account_country"),sd.get("trust_token"),limits,now)
         expires=min(limits)
         trust=grant.trust.encode("ascii")
-        out=bytearray(HEADER.pack(MAGIC,EXTENDED,now,expires,_scope_bytes(expected),len(client),len(token),0))
+        # The upstream account-country header uses alpha-3 as well as legacy
+        # alpha-2. Preserve every letter; never guess or map account region.
+        # Distinct encrypted profile preserves the old reader's fixed format.
+        profile,layout=(EXTENDED_ALPHA3,GRANT_ALPHA3) if len(grant.country)==3 else (EXTENDED,GRANT)
+        out=bytearray(HEADER.pack(MAGIC,profile,now,expires,_scope_bytes(expected),len(client),len(token),0))
         out.extend(client);out.extend(token)
-        out.extend(GRANT.pack(grant.country.encode("ascii"),len(trust),*limits));out.extend(trust)
+        out.extend(layout.pack(grant.country.encode("ascii"),len(trust),*limits));out.extend(trust)
         if len(out)>MAX_PLAIN:raise CandidateRefused("material budget")
         return Material(out,expires)
     expires=min(limits)
@@ -240,15 +265,17 @@ def _parse(material,expected,now):
         if not 0<=n<=len(v)-off:raise CandidateRefused("material truncated")
         p=v[off:off+n];off+=n;return p
     magic,profile,issued,expires,scope,cl,tl,count=HEADER.unpack(take(HEADER.size))
-    if (magic!=MAGIC or (profile,count) not in ((PROFILE,len(NAMES)),(EXTENDED,0)) or expires!=material.expires or
+    if (magic!=MAGIC or (profile,count) not in ((PROFILE,len(NAMES)),(EXTENDED,0),(EXTENDED_ALPHA3,0)) or expires!=material.expires or
         not 946684800<=issued<=now<expires<MAX_UTC or
         not hmac.compare_digest(scope,_scope_bytes(expected))):
         raise CandidateRefused("material expired or mismatched")
     try:
         client=take(cl).tobytes().decode("ascii");token=take(tl).tobytes().decode("ascii")
-        _client(client);_field(token,MAX_GRANT_FIELD if profile==EXTENDED else 4096)
-        if profile==EXTENDED:
-            country,n,*limits=GRANT.unpack(take(GRANT.size))
+        _client(client);_field(token,MAX_GRANT_FIELD if profile in EXTENDED_PROFILES else 4096)
+        if profile in EXTENDED_PROFILES:
+            layout=GRANT_ALPHA3 if profile==EXTENDED_ALPHA3 else GRANT
+            country,n,*limits=layout.unpack(take(layout.size))
+            if not country.isalpha() or country.upper()!=country:raise CandidateRefused("grant country")
             trust=take(n).tobytes().decode("ascii")
             if off!=len(v) or min(limits)!=expires:raise CandidateRefused("grant limits")
             return client,token,_extended(country.decode("ascii"),trust,tuple(limits),now)
@@ -417,7 +444,7 @@ def _validate_reduced(original,key,expected,now,*,restored_type=None,step=lambda
         for attempt in range(2):
             fresh=None;check=None
             try:
-                step(SaveReason.SETUP if HEADER.unpack_from(material.data)[1]==EXTENDED else SaveReason.VALIDATE)
+                step(SaveReason.SETUP if HEADER.unpack_from(material.data)[1] in EXTENDED_PROFILES else SaveReason.VALIDATE)
                 fresh,gate,kind=_fresh_service(material,key,expected,now)
                 dsid=_trusted(fresh,PyiCloudService,kind)
                 step(SaveReason.INDEX)
@@ -501,9 +528,12 @@ def save_local_candidate(original,key,expected,entropy,*,owner_authorized,now=No
         reason={"same client type":SaveReason.CLIENT,"same client isolation":SaveReason.ISOLATION,
             "client id":SaveReason.CLIENT,"client mismatch":SaveReason.CLIENT,
             "required cookie missing":SaveReason.MISSING,"duplicate cookie":SaveReason.MISSING,
-            "cookie scope":SaveReason.SCOPE,"cookie flags":SaveReason.FLAGS,
+            "cookie profile":SaveReason.COOKIE_PROFILE,"cookie domain":SaveReason.COOKIE_DOMAIN,
+            "cookie path":SaveReason.COOKIE_PATH,"cookie transport":SaveReason.COOKIE_TRANSPORT,
+            "cookie discard":SaveReason.COOKIE_DISCARD,"cookie expiry type":SaveReason.COOKIE_EXPIRY_TYPE,
+            "cookie expiry range":SaveReason.COOKIE_EXPIRY_RANGE,"cookie flags":SaveReason.FLAGS,
             "cookie octets":SaveReason.OCTETS,"material field":SaveReason.OCTETS,
-            "grant shape":SaveReason.SCOPE,"session fields":SaveReason.CLIENT,"saved session rejected":SaveReason.REJECTED,
+            "grant country":SaveReason.GRANT_COUNTRY,"grant limits":SaveReason.GRANT_LIMITS,"session fields":SaveReason.CLIENT,"saved session rejected":SaveReason.REJECTED,
             "owner reauthentication":challenge,"source mismatch":SaveReason.DIFFERENT_SOURCE}.get(str(error),stage)
         diagnose(reason)
         return (Status.REAUTH_REQUIRED if isinstance(error,Reauthentication) else Status.REFUSED),0,b""

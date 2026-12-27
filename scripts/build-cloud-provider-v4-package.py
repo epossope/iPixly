@@ -6,9 +6,9 @@ HERE=Path(__file__).resolve().parent
 spec=importlib.util.spec_from_file_location("v3_builder",HERE/"build-cloud-provider-package.py")
 base=importlib.util.module_from_spec(spec);spec.loader.exec_module(base)
 ROOT=base.ROOT;LAB=base.LAB
-V4_MANIFEST="f425dc519a0a5ff895cabd3c51aa9e36ad5de22111f8895524670a5879b8c5f4"
-DISABLED={"files":2161,"directories":206,"bytes":45791296,"tree":"74ca0b3ce4bbb9c08b3bf8558a4f43b6c14b632053d0715b3f2c4cfbdae00eb9","dirs":"eb5efa83a9daf7be0a9dd149578097ebfb1740332a126143fd32ed7d4135c28b"}
-ACTIVE={"files":2161,"directories":206,"bytes":45791347,"tree":"577bf5ed8b21cc55a9568550f628834f9defd04ca763871f507b538e3b23a6ec","dirs":"eb5efa83a9daf7be0a9dd149578097ebfb1740332a126143fd32ed7d4135c28b"}
+V4_MANIFEST="a8b1bdfc78cb65f11ad85f13b832edebf25c86e205933e43a06941605c8bb492"
+DISABLED={"files":2161,"directories":206,"bytes":45795028,"tree":"6cbafca0713e41c96756c38fdccb4558d6add929adfaaaebe30e04f2a15f339d","dirs":"eb5efa83a9daf7be0a9dd149578097ebfb1740332a126143fd32ed7d4135c28b"}
+ACTIVE={"files":2161,"directories":206,"bytes":45795079,"tree":"981bff4c423e0acbd0bbe2809f28d6c41c4fa6d539d658156ec38ac2c280a091","dirs":"eb5efa83a9daf7be0a9dd149578097ebfb1740332a126143fd32ed7d4135c28b"}
 CHILDREN={"multi_original_iteration.py","multi_original_stream.py","multi_original_broker.py","multi_original_wire_v4.py","remembered_session_candidate.py"}
 ACTIVATE={"metadata_probe.py":b"LIVE_METADATA_ENABLED","multi_original_wire_v4.py":b"LIVE_V4_NATIVE_ENABLED","remembered_session_candidate.py":b"LIVE_REMEMBERED_LOCAL_ENABLED"}
 def verify():

@@ -2,7 +2,7 @@
     import {onMount,onDestroy} from 'svelte';
     import {invoke} from '@tauri-apps/api/core';
     import CloudSyncCard from './CloudSyncCard.svelte';
-    import {cloudControls,cloudProgress,safeDeviceLabel,sameScope,scopedStatus,targetMatches,type CloudSyncTarget,type CloudSyncStatus,type CloudSyncAction,type CloudSyncActionKind,type CloudV4Progress,type CloudTargetReason} from './cloudSync';
+    import {cloudControls,cloudProgress,safeTransferSummary,safeDeviceLabel,sameScope,scopedStatus,targetMatches,type CloudSyncTarget,type CloudSyncStatus,type CloudSyncAction,type CloudSyncActionKind,type CloudV4Progress,type CloudTargetReason} from './cloudSync';
     export let archive:string|null=null;
     export let visible=false;
     type Mode='checking'|'unavailable'|'native';
@@ -68,7 +68,7 @@
         const s=envelope.status;
         target=cleanTarget;targetReason=null;
         status={scope:{binding_token:s.scope.binding_token,epoch:s.scope.epoch},phase:s.phase,session:s.session,
-            enabled:s.enabled,paused:s.paused,active:s.active,pause_pending:s.pause_pending,progress_current:s.progress_current,scan_kind:s.scan_kind??null,progress:onlyProgress(s.progress)};
+            enabled:s.enabled,paused:s.paused,active:s.active,pause_pending:s.pause_pending,progress_current:s.progress_current,scan_kind:s.scan_kind??null,progress:onlyProgress(s.progress),transfer_summary:safeTransferSummary(s.transfer_summary)};
         unreachable=false;
     }
     async function refresh(){

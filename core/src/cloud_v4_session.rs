@@ -64,7 +64,7 @@ impl<P:PrivatePipe> Session<P>{
             self.send(34,&scope.entropy)?;
             let (kind,p)=self.receive()?;
             if !authorized(){return Err(Error::Stale)}
-            if kind!=35||p.len()!=48||!matches!(p[1],0..=15|19..=23)||p[2..4]!=[0;2]||(p[0]==1&&p[1]!=0){return Err(Error::Protocol)}
+            if kind!=35||p.len()!=48||!matches!(p[1],0..=15|19..=32)||p[2..4]!=[0;2]||(p[0]==1&&p[1]!=0){return Err(Error::Protocol)}
             let status=status(p[0])?;
             if status!=SessionStatus::Ready{
                 if p[4..].iter().any(|&x|x!=0){return Err(Error::Protocol)}
@@ -199,10 +199,10 @@ mod tests{
     }
     #[test]
     fn setup_reasons_cannot_claim_native_persistence(){
-        for code in [15,16,17,18,19,20,21,22,23,24,255]{
+        for code in [15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,255]{
             let mut p=save_result(4,&[],0,[0;32]);p[1]=code;
             let mut s=save_session(vec![(35,p)]);
-            assert_eq!(s.v4_save_session(&scope(),NOW,||true).is_ok(),matches!(code,15|19..=23));
+            assert_eq!(s.v4_save_session(&scope(),NOW,||true).is_ok(),matches!(code,15|19..=32));
         }
     }
     #[test]

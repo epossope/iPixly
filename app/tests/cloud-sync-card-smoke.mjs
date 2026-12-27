@@ -68,6 +68,15 @@ try{
  assert((await text()).includes('Проверено 64 из 5 665 объектов iCloud'));
  assert((await text()).includes('Подтверждено: 22')&&(await text()).includes('Уже сохранено: 30')&&(await text()).includes('Не подтверждено: 8'));
  assert(!(await text()).includes('Новых:'),'Legacy ACK cannot claim new physical files');
+ const coverage={library_count:5665,from_rank:0,to_rank:64,covered_objects:64,already_saved:30,deferred_unsupported:1,deferred_scope:3,deferred_unavailable:4,unavailable_objects:1,gap_reason_counts:[0,0,1,0,0]};
+ await set({status:{...base,phase:'syncing',active:true,progress:{...progress,failed:0,failure:null},transfer_summary:{published_since_connect:69,coverage}}});
+ await wait("document.querySelector('.resource-counts')?.innerText.includes('Новых оригиналов: 69')");
+ assert((await text()).includes('Требуют сверки архива: 3')&&(await text()).includes('Объекты без доступного оригинала: 1'));
+ assert((await text()).includes('неподдерживаемый формат: 1'));
+ await set({status:{...base,phase:'checking',active:true,progress_current:false,progress:{...progress,failed:0,failure:null},transfer_summary:{published_since_connect:69,coverage}}});
+ await wait("document.querySelector('.resource-counts')?.innerText.includes('Новых оригиналов: 69')");
+ assert(!(await text()).includes('В текущей части осталось'));
+ await set({status:{...base,phase:'syncing',active:true,progress:{...progress,failed:0,failure:null}}});
  const nativeProgress={...progress,failed:0,failure:null,published_originals:4,content_aliases:10,recovered_receipts:8};
  await set({status:{...base,phase:'syncing',active:true,progress:nativeProgress}});
  await wait("document.querySelector('.resource-counts')?.innerText.includes('Новых: 4')");
@@ -139,7 +148,7 @@ try{
  assert(!(await text()).includes('Войти снова'));
  await capture('cloud-session-not-saved');
  await set({status:{...base,phase:'saving',active:true,progress:{...progress,failed:0,failure:null,staged:22}}});
- await wait("document.querySelector('.cloud-status').innerText.includes('Сохраняем файл 61 из 96')");
+ await wait("document.querySelector('.cloud-status').innerText.includes('Сохраняем оригиналы iCloud')");
  const complete={...progress,library_count:2,scanned_assets:2,planned_resources:3,skipped_saved:1,deferred:0,deferred_unsupported:0,deferred_scope:0,deferred_unavailable:0,staged:2,committed:2,failed:0,staged_bytes:200000,committed_bytes:200000,closed:true,enumeration_complete:true,failure:null};
  await set({status:{...base,phase:'completed',progress:{...complete,scanned_assets:3,library_count:3,unavailable_assets:1}}});
  await wait("document.querySelector('.cloud-coverage')?.innerText.includes('Без доступного оригинала')");
@@ -174,6 +183,8 @@ try{
  await set({selectedArchive:target.archive,target:{...target,scope:{...scope,epoch:2}}});
  assert(!await ev("document.querySelector('.cloud-coverage')"));
  await set({target,status:base});
+ await wait("document.querySelector('.auto-switch')?.title.includes('10 минут')");
+ assert((await text()).includes('Новые фото проверяются каждые 10 мин.'));
  await wait("document.querySelector('[aria-label=\"Отключить iCloud\"]:not(:disabled)')");
  await click(button('Отключить iCloud'));await wait("document.querySelector('.disconnect-dialog[open]')");
  await capture('cloud-disconnect-confirm');

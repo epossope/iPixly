@@ -339,7 +339,7 @@ impl JobManager {
                 COALESCE(SUM(CASE WHEN state='done' THEN bytes_done ELSE 0 END),0),
                 COALESCE(SUM(CASE WHEN state='done' THEN bytes_done WHEN expected_size>=0 THEN expected_size ELSE 0 END),0),
                 COALESCE(SUM(CASE WHEN state!='done' AND (expected_size IS NULL OR expected_size<0) THEN 1 ELSE 0 END),0)
-             ,(SELECT COUNT(*) FROM jobs j JOIN queue_acknowledged a ON a.job_id=j.id WHERE j.state='done' AND (NOT ?1 OR COALESCE(j.transport,'')!='apple_wifi'))+(SELECT COUNT(*) FROM queue_history WHERE state='done' AND (NOT ?1 OR COALESCE(transport,'')!='apple_wifi')),(SELECT COUNT(*) FROM queue_history WHERE state IN ('error','source_unavailable') AND (NOT ?1 OR COALESCE(transport,'')!='apple_wifi')),(SELECT COUNT(*) FROM queue_history WHERE state='cancelled' AND (NOT ?1 OR COALESCE(transport,'')!='apple_wifi')) FROM jobs WHERE state!='cancelled' AND (state!='done' OR id NOT IN (SELECT job_id FROM queue_acknowledged)) AND (NOT ?1 OR COALESCE(transport,'')!='apple_wifi')",params![manual],|r|{
+             ,(SELECT COUNT(*) FROM jobs j JOIN queue_acknowledged a ON a.job_id=j.id WHERE j.state='done' AND (NOT ?1 OR (COALESCE(j.transport,'') NOT IN ('apple_wifi','icloud_native','icloud_local') AND j.source!='icloud_native' AND j.source_device_id NOT LIKE 'icloud-local:%')))+(SELECT COUNT(*) FROM queue_history WHERE state='done' AND (NOT ?1 OR (COALESCE(transport,'') NOT IN ('apple_wifi','icloud_native','icloud_local') AND source!='icloud_native'))),(SELECT COUNT(*) FROM queue_history WHERE state IN ('error','source_unavailable') AND (NOT ?1 OR (COALESCE(transport,'') NOT IN ('apple_wifi','icloud_native','icloud_local') AND source!='icloud_native'))),(SELECT COUNT(*) FROM queue_history WHERE state='cancelled' AND (NOT ?1 OR (COALESCE(transport,'') NOT IN ('apple_wifi','icloud_native','icloud_local') AND source!='icloud_native'))) FROM jobs WHERE state!='cancelled' AND (state!='done' OR id NOT IN (SELECT job_id FROM queue_acknowledged)) AND (NOT ?1 OR (COALESCE(transport,'') NOT IN ('apple_wifi','icloud_native','icloud_local') AND source!='icloud_native' AND source_device_id NOT LIKE 'icloud-local:%'))",params![manual],|r|{
                 let get=|index:usize|->rusqlite::Result<u64>{
                     let n:i64=r.get(index)?;
                     u64::try_from(n).map_err(|_|rusqlite::Error::IntegralValueOutOfRange(index,n))
@@ -381,7 +381,7 @@ impl JobManager {
         self.db.execute("INSERT OR IGNORE INTO queue_acknowledged(job_id) SELECT id FROM jobs WHERE state='done' AND verified_sha256 IS NOT NULL",[]).map_err(JobError::from)
     }
     pub fn acknowledge_manual_done(&self)->Result<usize,JobError>{
-        self.db.execute("INSERT OR IGNORE INTO queue_acknowledged(job_id) SELECT id FROM jobs WHERE state='done' AND verified_sha256 IS NOT NULL AND COALESCE(transport,'')!='apple_wifi'",[]).map_err(JobError::from)
+        self.db.execute("INSERT OR IGNORE INTO queue_acknowledged(job_id) SELECT id FROM jobs WHERE state='done' AND verified_sha256 IS NOT NULL AND COALESCE(transport,'') NOT IN ('apple_wifi','icloud_native','icloud_local') AND source!='icloud_native' AND source_device_id NOT LIKE 'icloud-local:%'",[]).map_err(JobError::from)
     }
     pub fn journal_page(&self,filter:&str,before:Option<i64>,limit:u32)->Result<Vec<JobRecord>,JobError>{self.scoped_journal_page(filter,before,limit,false)}
     pub fn manual_journal_page(&self,filter:&str,before:Option<i64>,limit:u32)->Result<Vec<JobRecord>,JobError>{self.scoped_journal_page(filter,before,limit,true)}
@@ -398,8 +398,8 @@ impl JobManager {
         // They cannot be mistaken for retryable current job IDs. Existing
         // acknowledged done rows remain browseable until explicit re-selection.
         let sql=if filter=="history"{
-            "SELECT * FROM (SELECT id,state,source,rel_path,expected_size,attempts,bytes_done,verified_sha256,CASE WHEN source_device_id LIKE 'icloud-local:%' THEN 'icloud_local' ELSE transport END AS transport,last_error,updated_at FROM jobs WHERE state='done' AND id IN (SELECT job_id FROM queue_acknowledged) UNION ALL SELECT -event_id AS id,state,source,rel_path,expected_size,attempts,bytes_done,verified_sha256,transport,last_error,updated_at FROM queue_history) WHERE (?1 IS NULL OR id>?1) AND (NOT ?3 OR COALESCE(transport,'')!='apple_wifi') ORDER BY id ASC LIMIT ?2".to_owned()
-        }else{format!("SELECT id,state,source,rel_path,expected_size,attempts,bytes_done,verified_sha256,CASE WHEN source_device_id LIKE 'icloud-local:%' THEN 'icloud_local' ELSE transport END AS transport,last_error,updated_at FROM jobs WHERE ({predicate}) AND (?1 IS NULL OR id<?1) AND (NOT ?3 OR COALESCE(transport,'')!='apple_wifi') ORDER BY id DESC LIMIT ?2")};
+            "SELECT * FROM (SELECT id,state,source,rel_path,expected_size,attempts,bytes_done,verified_sha256,CASE WHEN source_device_id LIKE 'icloud-local:%' THEN 'icloud_local' ELSE transport END AS transport,last_error,updated_at FROM jobs WHERE state='done' AND id IN (SELECT job_id FROM queue_acknowledged) UNION ALL SELECT -event_id AS id,state,source,rel_path,expected_size,attempts,bytes_done,verified_sha256,transport,last_error,updated_at FROM queue_history) WHERE (?1 IS NULL OR id>?1) AND (NOT ?3 OR (COALESCE(transport,'') NOT IN ('apple_wifi','icloud_native','icloud_local') AND source!='icloud_native')) ORDER BY id ASC LIMIT ?2".to_owned()
+        }else{format!("SELECT id,state,source,rel_path,expected_size,attempts,bytes_done,verified_sha256,CASE WHEN source_device_id LIKE 'icloud-local:%' THEN 'icloud_local' ELSE transport END AS transport,last_error,updated_at FROM jobs WHERE ({predicate}) AND (?1 IS NULL OR id<?1) AND (NOT ?3 OR (COALESCE(transport,'') NOT IN ('apple_wifi','icloud_native','icloud_local') AND source!='icloud_native' AND source_device_id NOT LIKE 'icloud-local:%')) ORDER BY id DESC LIMIT ?2")};
         let mut stmt=self.db.prepare(&sql)?;
         let rows=stmt.query_map(params![before,limit.clamp(1,51),manual],|row|Ok(JobRecord{
             id:row.get(0)?,state:row.get(1)?,source:row.get(2)?,rel_path:row.get(3)?,expected_size:row.get::<_,Option<i64>>(4)?.and_then(|n|u64::try_from(n).ok()),attempts:row.get(5)?,bytes_done:row.get::<_,Option<i64>>(6)?.and_then(|n|u64::try_from(n).ok()).unwrap_or(0),verified_sha256:row.get(7)?,transport:row.get(8)?,last_error:row.get(9)?,updated_at:row.get(10)?,
@@ -427,11 +427,11 @@ impl JobManager {
         let tx=rusqlite::Transaction::new_unchecked(&self.db,rusqlite::TransactionBehavior::Immediate)?;
         if !tx.query_row("SELECT EXISTS(SELECT 1 FROM queue_reset_intent WHERE id=1)",[],|r|r.get::<_,bool>(0))?{return Ok(CancelledQueue::default())}
         if tx.query_row("SELECT EXISTS(SELECT 1 FROM jobs WHERE state IN ('copying','verifying'))",[],|r|r.get::<_,bool>(0))?{return Err(JobError::Sql(rusqlite::Error::InvalidParameterName("Cannot reset an unsettled lease".into())))}
-        let errors:i64=tx.query_row("SELECT COUNT(*) FROM jobs WHERE state IN ('error','source_unavailable') AND COALESCE(transport,'')!='apple_wifi'",[],|r|r.get(0))?;
-        let cancelled:i64=tx.query_row("SELECT COUNT(*) FROM jobs WHERE state IN ('discovered','queued','paused') AND COALESCE(transport,'')!='apple_wifi'",[],|r|r.get(0))?;
-        tx.execute("INSERT INTO queue_history(job_id,state,source,rel_path,expected_size,attempts,bytes_done,verified_sha256,transport,last_error,updated_at) SELECT id,CASE WHEN state IN ('error','source_unavailable') THEN state ELSE 'cancelled' END,source,rel_path,expected_size,attempts,0,NULL,CASE WHEN source_device_id LIKE 'icloud-local:%' THEN 'icloud_local' ELSE transport END,last_error,CURRENT_TIMESTAMP FROM jobs WHERE state IN ('discovered','queued','paused','error','source_unavailable') AND COALESCE(transport,'')!='apple_wifi'",[])?;
-        tx.execute("UPDATE jobs SET state='cancelled',updated_at=CURRENT_TIMESTAMP WHERE state IN ('discovered','queued','paused','error','source_unavailable') AND COALESCE(transport,'')!='apple_wifi'",[])?;
-        let done=tx.execute("INSERT OR IGNORE INTO queue_acknowledged(job_id) SELECT id FROM jobs WHERE state='done' AND COALESCE(transport,'')!='apple_wifi'",[])?;
+        let errors:i64=tx.query_row("SELECT COUNT(*) FROM jobs WHERE state IN ('error','source_unavailable') AND COALESCE(transport,'') NOT IN ('apple_wifi','icloud_native','icloud_local') AND source!='icloud_native' AND source_device_id NOT LIKE 'icloud-local:%'",[],|r|r.get(0))?;
+        let cancelled:i64=tx.query_row("SELECT COUNT(*) FROM jobs WHERE state IN ('discovered','queued','paused') AND COALESCE(transport,'') NOT IN ('apple_wifi','icloud_native','icloud_local') AND source!='icloud_native' AND source_device_id NOT LIKE 'icloud-local:%'",[],|r|r.get(0))?;
+        tx.execute("INSERT INTO queue_history(job_id,state,source,rel_path,expected_size,attempts,bytes_done,verified_sha256,transport,last_error,updated_at) SELECT id,CASE WHEN state IN ('error','source_unavailable') THEN state ELSE 'cancelled' END,source,rel_path,expected_size,attempts,0,NULL,CASE WHEN source_device_id LIKE 'icloud-local:%' THEN 'icloud_local' ELSE transport END,last_error,CURRENT_TIMESTAMP FROM jobs WHERE state IN ('discovered','queued','paused','error','source_unavailable') AND COALESCE(transport,'') NOT IN ('apple_wifi','icloud_native','icloud_local') AND source!='icloud_native' AND source_device_id NOT LIKE 'icloud-local:%'",[])?;
+        tx.execute("UPDATE jobs SET state='cancelled',updated_at=CURRENT_TIMESTAMP WHERE state IN ('discovered','queued','paused','error','source_unavailable') AND COALESCE(transport,'') NOT IN ('apple_wifi','icloud_native','icloud_local') AND source!='icloud_native' AND source_device_id NOT LIKE 'icloud-local:%'",[])?;
+        let done=tx.execute("INSERT OR IGNORE INTO queue_acknowledged(job_id) SELECT id FROM jobs WHERE state='done' AND COALESCE(transport,'') NOT IN ('apple_wifi','icloud_native','icloud_local') AND source!='icloud_native' AND source_device_id NOT LIKE 'icloud-local:%'",[])?;
         tx.execute("DELETE FROM queue_reset_intent WHERE id=1",[])?;tx.commit()?;
         self.synchronize_pause(false);Ok(CancelledQueue{cancelled:cancelled as u64,archived_done:done as u64,archived_errors:errors as u64})
     }
@@ -1577,6 +1577,32 @@ mod tests {
         j.done_apple(wifi.id,"apple_wifi",4,&"a".repeat(64),1,None).unwrap();
         assert_eq!(j.acknowledge_manual_done().unwrap(),0);
         assert_eq!(j.queue_summary().unwrap().done,1);
+        assert_eq!(j.manual_queue_summary().unwrap().done,0);
+    }
+    #[test]
+    fn manual_queue_never_shows_or_mutates_cloud_reservation(){
+        let t=tempfile::tempdir().unwrap();let j=JobManager::open(&t.path().join("queue.db")).unwrap();
+        let manual=j.enqueue_usb("aa","/DCIM/1/manual.jpg","imported/manual.jpg",4).unwrap();
+        let mut cloud=Vec::new();
+        for (i,source,device,transport,state) in [
+            (1,"icloud_native","fixture-cloud",Some("icloud_native"),"source_unavailable"),
+            (2,"icloud_native","fixture-cloud",Some("icloud_native"),"done"),
+            (3,"folder","icloud-local:fixture",None,"source_unavailable"),
+            (4,"folder","fixture-old",Some("icloud_local"),"done")]{
+            let id:i64=j.db.query_row("INSERT INTO jobs(source,source_device_id,asset_uuid,resource_kind,rel_path,expected_size,state,transport,verified_sha256) VALUES(?1,?2,?3,'original',?4,4,?5,?6,?7) RETURNING id",
+                params![source,device,format!("fixture-cloud-{i}"),format!("imported/cloud-{i}.jpg"),state,transport,if state=="done"{Some("a".repeat(64))}else{None}],|r|r.get(0)).unwrap();
+            cloud.push((id,state));
+        }
+        assert_eq!(j.queue_summary().unwrap().source_unavailable,2);
+        assert_eq!(j.manual_queue_summary().unwrap().source_unavailable,0);
+        assert_eq!(j.manual_queue_summary().unwrap().total,1);
+        assert_eq!(j.manual_journal_page("all",None,51).unwrap().iter().map(|x|x.id).collect::<Vec<_>>(),vec![manual]);
+        assert_eq!(j.journal_page("problems",None,51).unwrap().len(),2);
+        assert_eq!(j.acknowledge_manual_done().unwrap(),0);
+        j.request_cancel().unwrap();let reset=j.settle_cancel().unwrap();assert_eq!(reset.cancelled,1);assert_eq!(reset.archived_errors,0);
+        assert_eq!(j.state_of(manual).unwrap(),"cancelled");
+        for (id,state) in cloud{assert_eq!(j.state_of(id).unwrap(),state);}
+        assert_eq!(j.queue_summary().unwrap().done,2);
         assert_eq!(j.manual_queue_summary().unwrap().done,0);
     }
     #[test]
