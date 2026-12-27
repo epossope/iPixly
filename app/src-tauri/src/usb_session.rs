@@ -151,10 +151,10 @@ async fn cancelled(flag:&AtomicBool){
         // its scratch and bounds reads, which disappear when it returns.
         rt.block_on(async{
             tokio::select!{
-                _=cancelled(&cancel)=>None,
-                value=async{let afc=usb::connect(&device).await.ok()?;crate::apple_photo_acquisition::read_apple_photo_index(afc).await.ok()}=>value
+                _=cancelled(&cancel)=>Ok(None),
+                value=async{let afc=usb::connect(&device).await?;Ok::<_,String>(crate::apple_photo_acquisition::read_apple_photo_index(afc).await.ok())}=>value
             }
-        })
+        })?
     };
     {
         let mut r=reg.lock().map_err(|_|"Scan unavailable")?;

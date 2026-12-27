@@ -1,0 +1,10 @@
+import assert from 'node:assert/strict';
+import {appleServiceUnavailable,usbCoverageIncomplete} from '../src/usbSetup.ts';
+assert.equal(appleServiceUnavailable('Apple Mobile Device Service недоступен'),true);
+for(const error of ['', 'AFC недоступен', 'Не удалось получить список USB', 'USB timeout'])assert.equal(appleServiceUnavailable(error),false);
+assert.equal(usbCoverageIncomplete(true,{visible_db_missing:8,excluded_or_unknown:0}),true);
+assert.equal(usbCoverageIncomplete(true,{non_dcim_visible_rows:8,excluded_or_unknown:0}),true);
+assert.equal(usbCoverageIncomplete(true,{excluded_or_unknown:8}),true);
+assert.equal(usbCoverageIncomplete(true,{visible_db_missing:0,excluded_or_unknown:0}),false);
+assert.equal(usbCoverageIncomplete(false,{visible_db_missing:8,excluded_or_unknown:0}),false);
+console.log('PASS explicit service setup and completed coverage classification');

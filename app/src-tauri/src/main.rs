@@ -167,6 +167,7 @@ fn main() {
             commands::pick_folder,
             commands::import_folder,
             commands::usb_devices,
+            commands::usb_open_apple_devices,
             commands::usb_folders,
             commands::usb_scan,
             commands::usb_gallery,

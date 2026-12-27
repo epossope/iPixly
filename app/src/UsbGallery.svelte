@@ -1,5 +1,6 @@
 <script lang="ts">
     import FriendlyError from './FriendlyError.svelte';
+    import {appleServiceUnavailable as serviceUnavailable,usbCoverageIncomplete} from './usbSetup';
     import { onDestroy, createEventDispatcher } from 'svelte';
     import { invoke, convertFileSrc } from '@tauri-apps/api/core';
     import { listen } from '@tauri-apps/api/event';
@@ -16,6 +17,12 @@
     export let decoderBootstrap='';
     export let active=true;
     const dispatch=createEventDispatcher();
+    let storeError='';
+    $: appleServiceUnavailable=serviceUnavailable(discoveryError);
+    async function openAppleDevices(){
+        storeError='';
+        try{await invoke('usb_open_apple_devices')}catch{storeError='Откройте Microsoft Store и найдите Apple Devices от Apple.'}
+    }
     type UsbFile={path:string;name:string;size:number;modified:number;rel:string;iso:string};
     type Meta={favorite:boolean|null;live_photo:boolean;companion:string|null;captured:number|null;timezone:number|null;local_iso:string|null;primary?:boolean};
     type Phase='idle'|'metadata'|'scanning'|'done'|'needs_raw'|'error'|'cancelled';
@@ -348,7 +355,7 @@
         <div class="rescan-confirm" role="status"><span>Повторное сканирование заменит текущий список, выбор и позицию прокрутки. Файлы на iPhone и ПК не изменятся.</span><button type="button" class="btn" on:click={()=>rescanConfirm=false}>Отмена</button><button type="button" class="btn primary" on:click={()=>start(false)}>Начать заново</button></div>
     {/if}
     {#if !device}
-        <div class="gallery-empty"><div class="empty-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M10 4h4M10 19h4"/></svg></div><h2>{discovering?'Ищем iPhone…':'Подключите iPhone'}</h2><p>Подключите кабель и разблокируйте iPhone. Нажмите «Доверять», если появится запрос.</p>{#if discoveryError}<FriendlyError message={discoveryError} fallback="Не удалось подключиться к iPhone."/>{/if}</div>
+        <div class="gallery-empty"><div class="empty-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M10 4h4M10 19h4"/></svg></div><h2>{discovering?'Ищем устройство…':'Подключите iPhone или iPad'}</h2><p>Подключите кабель iPhone или iPad, разблокируйте устройство и нажмите «Доверять», если появится запрос.</p>{#if appleServiceUnavailable}<p>Служба Apple недоступна. Установите или откройте бесплатный Apple Devices, затем подключите iPhone / iPad.</p><button type="button" class="btn primary" on:click={openAppleDevices}>Открыть Microsoft Store</button>{#if storeError}<p>{storeError}</p>{/if}{:else if discoveryError}<FriendlyError message={discoveryError} fallback="Не удалось подключиться к устройству."/>{/if}<button type="button" class="btn" disabled={discovering} on:click={()=>dispatch('discover')}>Проверить подключение</button></div>
     {:else if phase==='needs_raw'}
         <div class="gallery-empty"><div class="empty-icon">!</div><h2>Не удалось открыть медиатеку</h2><p>Можно открыть файлы напрямую, но среди них могут быть скрытые и недавно удалённые снимки.</p><button class="btn primary" on:click={()=>start(true)}>Показать все файлы</button></div>
     {:else}
@@ -382,7 +389,7 @@
         {#if counts&&showScanDetails}
             <section class="scan-details" aria-label="Подробности чтения iPhone">
                 <div class="scan-details-top"><strong>Подробности чтения iPhone</strong><button type="button" class="scan-details-close" aria-label="Закрыть подробности" on:click={()=>showScanDetails=false}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
-                <dl><div><dt>Доступные файлы камеры</dt><dd>{counts.loaded_resources.toLocaleString('ru-RU')}</dd></div><div><dt>Фото / видео (файлы)</dt><dd>{counts.loaded_photos.toLocaleString('ru-RU')} / {counts.loaded_videos.toLocaleString('ru-RU')}</dd></div>
+                <dl><div><dt>Доступные файлы камеры</dt><dd>{counts.loaded_resources.toLocaleString('ru-RU')}</dd></div><div><dt>Проверено файлов камеры</dt><dd>{counts.scanned_candidates.toLocaleString('ru-RU')}</dd></div>{#if counts.excluded_or_unknown>0}<div><dt>Без подтверждённого соответствия или исключено</dt><dd>{counts.excluded_or_unknown.toLocaleString('ru-RU')}</dd></div>{/if}<div><dt>Фото / видео (файлы)</dt><dd>{counts.loaded_photos.toLocaleString('ru-RU')} / {counts.loaded_videos.toLocaleString('ru-RU')}</dd></div>
                 {#if counts.visible_db_rows!=null}<div><dt>Видимых записей Apple в папках камеры</dt><dd>{counts.visible_db_rows.toLocaleString('ru-RU')}</dd></div><div><dt>Сопоставлено с оригиналами</dt><dd>{(counts.loaded_primary_db_rows??counts.loaded_items).toLocaleString('ru-RU')}</dd></div>
                 {#if counts.visible_db_missing!=null}<div><dt>Не сопоставлено с доступными файлами</dt><dd>{counts.visible_db_missing.toLocaleString('ru-RU')}</dd></div>{/if}                {#if counts.visible_db_not_listed!=null}<div><dt>Из них нет в USB-списке папок камеры</dt><dd>{counts.visible_db_not_listed.toLocaleString('ru-RU')}</dd></div>{/if}{#if counts.visible_db_listed_not_importable!=null}<div><dt>Из них в списке есть, но не готовы к импорту</dt><dd>{counts.visible_db_listed_not_importable.toLocaleString('ru-RU')}</dd></div>{/if}
                 <div><dt>Скрытые, удалённые или исключённые записи</dt><dd>{(counts.excluded_db_rows??0).toLocaleString('ru-RU')}</dd></div>{#if (counts.non_dcim_visible_rows??0)>0}<div><dt>Видимых записей за пределами папок камеры</dt><dd>{(counts.non_dcim_visible_rows??0).toLocaleString('ru-RU')}</dd></div>{/if}{/if}</dl>
@@ -391,7 +398,7 @@
                 {#if (counts.visible_db_missing??0)>0||(counts.non_dcim_visible_rows??0)>0}<p>Чтобы получить максимально полный архив, убедитесь, что оригиналы загружены на iPhone, разблокируйте его и при необходимости повторите сканирование. Проверка не удаляет фотографии.</p>{/if}
             </section>
         {/if}
-        <footer class="gallery-footer"><span>{filtered.length.toLocaleString('ru-RU')} {filter==='files'?'файлов':filter==='all'?'объектов':'в фильтре'}</span><span>{scanning?'Загрузка…':allLoaded?'Список загружен':phase==='error'||phase==='cancelled'?'Частичный список':''}</span>{#if counts}<button class="scan-details-toggle" class:warn={!scanning&&((counts.visible_db_missing??0)>0||(counts.non_dcim_visible_rows??0)>0)} aria-expanded={showScanDetails} on:click={()=>showScanDetails=!showScanDetails}>{!scanning&&((counts.visible_db_missing??0)>0||(counts.non_dcim_visible_rows??0)>0)?'Не все записи доступны':'Подробности'} <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/></svg></button>{/if}</footer>
+        <footer class="gallery-footer"><span>{filtered.length.toLocaleString('ru-RU')} {filter==='files'?'файлов':filter==='all'?'объектов':'в фильтре'}</span><span>{scanning?'Загрузка…':allLoaded?'Список загружен':phase==='error'||phase==='cancelled'?'Частичный список':''}</span>{#if counts}<button class="scan-details-toggle" class:warn={usbCoverageIncomplete(allLoaded,counts)} aria-expanded={showScanDetails} on:click={()=>showScanDetails=!showScanDetails}>{usbCoverageIncomplete(allLoaded,counts)?'Не все записи доступны':'Подробности'} <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/></svg></button>{/if}</footer>
     {/if}
 </div>
 {#if active && deleteDialog}

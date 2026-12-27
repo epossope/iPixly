@@ -102,7 +102,7 @@ pub(crate) fn valid_file(s: &str) -> bool {
 
 async fn listed() -> Result<Vec<UsbmuxdDevice>, String> {
     let addr = local_addr();
-    let mut mux = timed(addr.connect(0), "Apple Mobile Device Service недоступен").await?;
+    let mut mux = timed(addr.connect(0), "Apple Mobile Device Service недоступен").await.map_err(|_|"Apple Mobile Device Service недоступен".to_string())?;
     let devices = timed(mux.get_devices(), "Не удалось получить список USB").await?;
     Ok(devices
         .into_iter()
@@ -128,7 +128,7 @@ pub async fn connect(udid: &str) -> Result<AfcClient, String> {
     }
     let provider = device.to_provider(local_addr(), "ifoto-usb");
     // IdeviceService::connect reads the OS pairing record; no Pair call.
-    timed(AfcClient::connect(&provider), "AFC недоступен").await
+    timed(AfcClient::connect(&provider), "Не удалось открыть файлы Apple: разблокируйте устройство и подтвердите доверие в Apple Devices").await
 }
 
 pub(crate) type Meta = std::collections::HashMap<String, String>;

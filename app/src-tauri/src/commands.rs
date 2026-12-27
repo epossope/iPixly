@@ -249,6 +249,22 @@ pub async fn usb_devices()->Result<Vec<String>,String>{
         .await.map_err(|e|e.to_string())?
 }
 
+/// Explicit fixed official Store page, never downloads or installs drivers.
+#[tauri::command]
+pub async fn usb_open_apple_devices(window:tauri::WebviewWindow)->Result<(),String>{
+    if window.label()!="main"{return Err("Недоступно".into())}
+    tauri::async_runtime::spawn_blocking(|| {
+        use windows::{core::{PCWSTR,w},Win32::{System::Com::{CoInitializeEx,CoUninitialize,COINIT_APARTMENTTHREADED,COINIT_DISABLE_OLE1DDE},UI::{Shell::ShellExecuteW,WindowsAndMessaging::SW_SHOWNORMAL}}};
+        unsafe{
+            CoInitializeEx(None,COINIT_APARTMENTTHREADED|COINIT_DISABLE_OLE1DDE).ok().map_err(|_|"Не удалось открыть Microsoft Store".to_string())?;
+            let result=ShellExecuteW(None,w!("open"),w!("https://apps.microsoft.com/detail/9NP83LWLPZ9K"),PCWSTR::null(),PCWSTR::null(),SW_SHOWNORMAL);
+            CoUninitialize();
+            if result.0 as isize<=32{return Err("Не удалось открыть Microsoft Store".into())}
+        }
+        Ok(())
+    }).await.map_err(|_|"Не удалось открыть Microsoft Store".to_string())?
+}
+
 #[tauri::command]
 pub async fn usb_folders(device:String)->Result<Vec<String>,String>{
     tauri::async_runtime::spawn_blocking(move || crate::usb::runtime()?.block_on(crate::usb::folders(&device)))
