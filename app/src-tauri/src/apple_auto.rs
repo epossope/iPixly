@@ -2727,7 +2727,7 @@ mod tests {
     #[test]
     fn runtime_experiment_requires_explicit_exact_held_lab_archive(){
         let d=tempfile::tempdir().unwrap();
-        let a=d.path().join("iPixly-AFC-Lab-1234abcd");let b=d.path().join("iPixly-AFC-Lab-1234abce");let ordinary=d.path().join("TataiPhone");
+        let a=d.path().join("iPixly-AFC-Lab-1234abcd");let b=d.path().join("iPixly-AFC-Lab-1234abce");let ordinary=d.path().join("ordinary-archive");
         for p in [&a,&b,&ordinary]{std::fs::create_dir(p).unwrap()}
         let held=ArchiveGuard::open(&a).unwrap();
         assert!(!experimental_archive_matches(&held,None,Some(&a)));

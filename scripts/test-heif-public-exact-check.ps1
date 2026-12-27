@@ -1,5 +1,5 @@
 #requires -Version 7.0
-param([string]$Compiler='C:\Users\tanke\AppData\Local\tauri\NSIS-3.13\makensis.exe',
+param([string]$Compiler=(Join-Path $env:LOCALAPPDATA 'tauri\NSIS-3.13\makensis.exe'),
       [Parameter(Mandatory)][string]$TestWorkspace)
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
